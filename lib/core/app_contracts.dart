@@ -105,3 +105,13 @@ class HelpRequestModel {
   final HelpRequestStatus status;
   final bool isFaceBlurEnabled; // تفعيل التشويش التلقائي للوجوه لحماية خصوصية الأسرة
   final DateTime createdAt;
+
+
+  HelpRequestModel({
+    required this.requestId,
+    required this.blindUserId,
+    required this.status,
+    required this.isFaceBlurEnabled,
+    required this.createdAt,
+  });
+}
