@@ -1,10 +1,9 @@
-import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
-import '../core/app_contracts.dart';
-import '../services/cloud_ai_service.dart';
+import '../services/cloud_assistant_service.dart';
 
 class TestCloudAiScreen extends StatefulWidget {
   const TestCloudAiScreen({super.key});
@@ -14,15 +13,16 @@ class TestCloudAiScreen extends StatefulWidget {
 }
 
 class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
-  final CloudAiService _cloudAiService = CloudAiService();
+  final CloudAssistantService _cloudAssistantService = CloudAssistantService();
   final ImagePicker _imagePicker = ImagePicker();
   final TextEditingController _questionController = TextEditingController(
-    text: 'ما هذا الدواء ومتى ينتهي؟',
+    text: 'ماذا يوجد أمامي؟',
   );
 
-  File? _selectedImage;
+  Uint8List? _selectedImageBytes;
   bool _isLoading = false;
-  CloudAiResponse? _lastResponse;
+  String? _lastResponseText;
+  String? _lastActionTitle;
 
   @override
   void dispose() {
@@ -34,9 +34,12 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
     try {
       final XFile? pickedFile = await _imagePicker.pickImage(source: source);
       if (pickedFile != null) {
+        final Uint8List bytes = await pickedFile.readAsBytes();
+        if (!mounted) return;
         setState(() {
-          _selectedImage = File(pickedFile.path);
-          _lastResponse = null;
+          _selectedImageBytes = bytes;
+          _lastResponseText = null;
+          _lastActionTitle = null;
         });
       }
     } catch (e) {
@@ -47,38 +50,56 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
     }
   }
 
-  Future<void> _analyzeImage() async {
-    final File? imageFile = _selectedImage;
-    final String question = _questionController.text.trim();
-
-    if (imageFile == null) {
+  bool _ensureImageSelected() {
+    if (_selectedImageBytes == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('يرجى التقاط أو اختيار صورة أولاً')),
       );
-      return;
+      return false;
     }
+    return true;
+  }
 
-    if (question.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('يرجى كتابة سؤال أولاً')),
-      );
-      return;
-    }
+  Future<void> _handleReadText() async {
+    if (!_ensureImageSelected()) return;
 
     setState(() {
       _isLoading = true;
-      _lastResponse = null;
+      _lastResponseText = null;
+      _lastActionTitle = 'قراءة النص';
     });
 
-    final CloudAiResponse response = await _cloudAiService.analyzeImage(
-      imageFile: imageFile,
-      userQuestion: question,
+    final String responseText = await _cloudAssistantService.readText(
+      _selectedImageBytes!,
     );
 
     if (!mounted) return;
     setState(() {
       _isLoading = false;
-      _lastResponse = response;
+      _lastResponseText = responseText;
+    });
+  }
+
+  Future<void> _handleDescribeScene() async {
+    if (!_ensureImageSelected()) return;
+
+    final String question = _questionController.text.trim();
+
+    setState(() {
+      _isLoading = true;
+      _lastResponseText = null;
+      _lastActionTitle = 'وصف المشهد';
+    });
+
+    final String responseText = await _cloudAssistantService.describeScene(
+      _selectedImageBytes!,
+      question: question.isNotEmpty ? question : null,
+    );
+
+    if (!mounted) return;
+    setState(() {
+      _isLoading = false;
+      _lastResponseText = responseText;
     });
   }
 
@@ -88,7 +109,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
       textDirection: TextDirection.rtl,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('اختبار الذكاء السحابي (Groq Vision)'),
+          title: const Text('اختبار المساعد البصري السحابي (Gemini Vision)'),
           centerTitle: true,
         ),
         body: SingleChildScrollView(
@@ -128,9 +149,9 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                   border: Border.all(color: Colors.grey.shade400),
                 ),
                 clipBehavior: Clip.antiAlias,
-                child: _selectedImage != null
-                    ? Image.file(
-                        _selectedImage!,
+                child: _selectedImageBytes != null
+                    ? Image.memory(
+                        _selectedImageBytes!,
                         fit: BoxFit.contain,
                       )
                     : const Center(
@@ -153,7 +174,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                 controller: _questionController,
                 enabled: !_isLoading,
                 decoration: const InputDecoration(
-                  labelText: 'سؤال المستخدم',
+                  labelText: 'سؤال المستخدم (اختياري لوصف المشهد)',
                   hintText: 'مثال: ماذا يوجد في الصورة؟',
                   border: OutlineInputBorder(),
                 ),
@@ -164,35 +185,61 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                 spacing: 8,
                 children: [
                   ActionChip(
-                    label: const Text('ما هذا الدواء ومتى ينتهي؟'),
+                    label: const Text('ماذا يوجد أمامي؟'),
+                    onPressed: _isLoading
+                        ? null
+                        : () {
+                            _questionController.text = 'ماذا يوجد أمامي؟';
+                          },
+                  ),
+                  ActionChip(
+                    label: const Text('هل الطريق أمامي خالٍ من العوائق؟'),
                     onPressed: _isLoading
                         ? null
                         : () {
                             _questionController.text =
-                                'ما هذا الدواء ومتى ينتهي؟';
-                          },
-                  ),
-                  ActionChip(
-                    label: const Text('ماذا يوجد في الصورة؟'),
-                    onPressed: _isLoading
-                        ? null
-                        : () {
-                            _questionController.text = 'ماذا يوجد في الصورة؟';
+                                'هل الطريق أمامي خالٍ من العوائق؟';
                           },
                   ),
                 ],
               ),
               const SizedBox(height: 16),
-              FilledButton.icon(
-                onPressed: _isLoading ? null : _analyzeImage,
-                icon: const Icon(Icons.auto_awesome),
-                label: const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 12),
-                  child: Text(
-                    'تحليل الصورة',
-                    style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _isLoading ? null : _handleReadText,
+                      icon: const Icon(Icons.text_snippet_outlined),
+                      label: const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: Text(
+                          'قراءة النص',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton.tonalIcon(
+                      onPressed: _isLoading ? null : _handleDescribeScene,
+                      icon: const Icon(Icons.visibility_outlined),
+                      label: const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: Text(
+                          'وصف المشهد',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 20),
               if (_isLoading)
@@ -203,12 +250,13 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                       children: [
                         CircularProgressIndicator(),
                         SizedBox(height: 12),
-                        Text('جاري ضغط الصورة وتحليلها عبر Groq API...'),
+                        Text('جاري تحليل الصورة عبر Gemini Vision...'),
                       ],
                     ),
                   ),
                 ),
-              if (_lastResponse != null) _buildResultBox(_lastResponse!),
+              if (_lastResponseText != null)
+                _buildResultBox(_lastResponseText!),
             ],
           ),
         ),
@@ -216,19 +264,13 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
     );
   }
 
-  Widget _buildResultBox(CloudAiResponse response) {
-    final bool isSuccess = response.isSuccess;
-    final Color borderColor =
-        isSuccess ? Colors.green.shade600 : Colors.red.shade600;
-    final Color bgColor =
-        isSuccess ? Colors.green.shade50 : Colors.red.shade50;
-
+  Widget _buildResultBox(String responseText) {
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: bgColor,
+        color: Colors.green.shade50,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: borderColor, width: 1.5),
+        border: Border.all(color: Colors.green.shade600, width: 1.5),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -236,50 +278,27 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
           Row(
             children: [
               Icon(
-                isSuccess ? Icons.check_circle : Icons.error,
-                color: borderColor,
+                Icons.volume_up_rounded,
+                color: Colors.green.shade700,
               ),
               const SizedBox(width: 8),
               Text(
-                isSuccess ? 'نجح الطلب (isSuccess: true)' : 'فشل الطلب (isSuccess: false)',
+                _lastActionTitle != null
+                    ? 'نتيجة ($_lastActionTitle):'
+                    : 'الإجابة الموجهة للنطق:',
                 style: TextStyle(
                   fontWeight: FontWeight.bold,
-                  color: borderColor,
+                  color: Colors.green.shade800,
                   fontSize: 16,
                 ),
               ),
             ],
           ),
           const Divider(height: 24),
-          const Text(
-            'الإجابة الموجهة للنطق (answerText):',
-            style: TextStyle(fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 6),
           SelectableText(
-            response.answerText,
+            responseText,
             style: const TextStyle(fontSize: 16, height: 1.5),
           ),
-          if (response.errorMessage != null &&
-              response.errorMessage!.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            Text(
-              'تفاصيل الخطأ التقني (errorMessage):',
-              style: TextStyle(
-                fontWeight: FontWeight.bold,
-                color: Colors.red.shade800,
-              ),
-            ),
-            const SizedBox(height: 6),
-            SelectableText(
-              response.errorMessage!,
-              style: TextStyle(
-                fontSize: 13,
-                color: Colors.red.shade900,
-                fontFamily: 'monospace',
-              ),
-            ),
-          ],
         ],
       ),
     );
