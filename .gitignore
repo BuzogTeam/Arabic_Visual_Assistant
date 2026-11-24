@@ -44,9 +44,11 @@ app.*.map.json
 /android/app/profile
 /android/app/release
 
-# Environment variables
+# Environment variables & API Keys
 .env
 backend/.env
 backend/node_modules/
+lib/config/api_keys.dart
+
 
 

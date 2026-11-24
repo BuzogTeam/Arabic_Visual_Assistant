@@ -21,6 +21,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
 
   Uint8List? _selectedImageBytes;
   bool _isLoading = false;
+  bool _forceGroq = false;
   String? _lastResponseText;
   String? _lastActionTitle;
 
@@ -40,6 +41,8 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
           _selectedImageBytes = bytes;
           _lastResponseText = null;
           _lastActionTitle = null;
+          _cloudAssistantService.lastError = null;
+          _cloudAssistantService.lastProvider = null;
         });
       }
     } catch (e) {
@@ -67,10 +70,13 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
       _isLoading = true;
       _lastResponseText = null;
       _lastActionTitle = 'قراءة النص';
+      _cloudAssistantService.lastError = null;
+      _cloudAssistantService.lastProvider = null;
     });
 
     final String responseText = await _cloudAssistantService.readText(
       _selectedImageBytes!,
+      forceGroq: _forceGroq,
     );
 
     if (!mounted) return;
@@ -89,11 +95,14 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
       _isLoading = true;
       _lastResponseText = null;
       _lastActionTitle = 'وصف المشهد';
+      _cloudAssistantService.lastError = null;
+      _cloudAssistantService.lastProvider = null;
     });
 
     final String responseText = await _cloudAssistantService.describeScene(
       _selectedImageBytes!,
       question: question.isNotEmpty ? question : null,
+      forceGroq: _forceGroq,
     );
 
     if (!mounted) return;
@@ -109,7 +118,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
       textDirection: TextDirection.rtl,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('اختبار المساعد البصري السحابي (Gemini Vision)'),
+          title: const Text('اختبار المساعد البصري السحابي (Gemini & Groq)'),
           centerTitle: true,
         ),
         body: SingleChildScrollView(
@@ -168,6 +177,29 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                           ],
                         ),
                       ),
+              ),
+              const SizedBox(height: 16),
+              SwitchListTile(
+                title: const Text(
+                  'اختبار Groq مباشرة',
+                  style: TextStyle(fontWeight: FontWeight.bold),
+                ),
+                subtitle: const Text(
+                  'تمرير forceGroq: true لتجاوز Gemini والاتصال بـ Groq Vision مباشرة',
+                ),
+                value: _forceGroq,
+                onChanged: _isLoading
+                    ? null
+                    : (bool value) {
+                        setState(() {
+                          _forceGroq = value;
+                        });
+                      },
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(color: Colors.grey.shade400),
+                ),
               ),
               const SizedBox(height: 16),
               TextField(
@@ -243,20 +275,28 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
               ),
               const SizedBox(height: 20),
               if (_isLoading)
-                const Center(
+                Center(
                   child: Padding(
-                    padding: EdgeInsets.all(16),
+                    padding: const EdgeInsets.all(16),
                     child: Column(
                       children: [
-                        CircularProgressIndicator(),
-                        SizedBox(height: 12),
-                        Text('جاري تحليل الصورة عبر Gemini Vision...'),
+                        const CircularProgressIndicator(),
+                        const SizedBox(height: 12),
+                        Text(
+                          _forceGroq
+                              ? 'جاري تحليل الصورة عبر Groq Vision...'
+                              : 'جاري تحليل الصورة عبر المساعد السحابي...',
+                        ),
                       ],
                     ),
                   ),
                 ),
               if (_lastResponseText != null)
                 _buildResultBox(_lastResponseText!),
+              if (_cloudAssistantService.lastError != null) ...[
+                const SizedBox(height: 12),
+                _buildErrorBox(_cloudAssistantService.lastError!),
+              ],
             ],
           ),
         ),
@@ -264,7 +304,54 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
     );
   }
 
+  Widget _buildErrorBox(String errorText) {
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.red.shade50,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.red.shade700, width: 1.5),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.error_outline_rounded,
+                color: Colors.red.shade800,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'تنبيه الخطأ التشخيصي (lastError):',
+                  style: TextStyle(
+                    fontWeight: FontWeight.bold,
+                    color: Colors.red.shade900,
+                    fontSize: 15,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const Divider(height: 20),
+          SelectableText(
+            errorText,
+            style: TextStyle(
+              fontSize: 15,
+              height: 1.5,
+              color: Colors.red.shade900,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildResultBox(String responseText) {
+    final String? provider = _cloudAssistantService.lastProvider;
+
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -275,6 +362,35 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (provider != null) ...[
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: Colors.green.shade700,
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.cloud_done_rounded,
+                    color: Colors.white,
+                    size: 18,
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    'المزوّد: $provider',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.bold,
+                      fontSize: 14,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           Row(
             children: [
               Icon(

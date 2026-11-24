@@ -1,34 +1,51 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_image_compress/flutter_image_compress.dart';
 import 'package:http/http.dart' as http;
 
-/// خدمة المساعد البصري السحابي المعتمدة على Gemini Vision
+import '../config/api_keys.dart';
+
+/// خدمة المساعد البصري السحابي المعتمدة على Gemini Vision مع Fallback تلقائي إلى Groq Vision
 /// متوافقة مع الويب (Chrome) والموبايل باستخدام [Uint8List] بدون الاعتماد على dart:io.
 class CloudAssistantService {
-  /// مفتاح الاتصال السحابي يُقرأ عبر `--dart-define=CLOUD_API_KEY=...` (بدون قيمة افتراضية للأمان)
-  static const String apiKey = String.fromEnvironment('CLOUD_API_KEY');
+  /// مفتاح Gemini السحابي يُقرأ من `--dart-define=CLOUD_API_KEY=...` أو من [ApiKeys.geminiApiKey]
+  static const String apiKey = String.fromEnvironment(
+    'CLOUD_API_KEY',
+    defaultValue: ApiKeys.geminiApiKey,
+  );
 
-  /// اسم النموذج الافتراضي يُقرأ عبر `--dart-define=CLOUD_MODEL=...`
+  /// مفتاح Groq السحابي يُقرأ من `--dart-define=GROQ_API_KEY=...` أو من [ApiKeys.groqApiKey]
+  static const String groqApiKey = String.fromEnvironment(
+    'GROQ_API_KEY',
+    defaultValue: ApiKeys.groqApiKey,
+  );
+
+  /// اسم النموذج الأساسي في Gemini
   static const String defaultModel = String.fromEnvironment(
     'CLOUD_MODEL',
     defaultValue: 'gemini-3.8-flash',
   );
 
-  /// رابط Gemini API الافتراضي يُقرأ عبر `--dart-define=CLOUD_API_URL=...`
+  /// رابط Gemini API الافتراضي
   static const String defaultApiUrl = String.fromEnvironment(
     'CLOUD_API_URL',
     defaultValue:
         'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent',
   );
 
-  /// سلسلة النماذج البديلة (Fallback Chain) عند حدوث ضغط مؤقت (503 أو 429)
+  /// رابط Groq Chat Completions API
+  static const String groqApiUrl =
+      'https://api.groq.com/openai/v1/chat/completions';
+
+  /// نموذج الرؤية في Groq
+  static const String groqVisionModel = 'qwen/qwen3.8-27b';
+
+  /// سلسلة نماذج Gemini بالترتيب: الأساسي ثم البديل
   static const List<String> _fallbackModels = <String>[
     'gemini-3.8-flash',
-    'gemini-3.7-flash',
-    'gemini-flash-latest',
+    'gemini-flash-lite-latest',
   ];
 
   /// التوجيه الصارم للنظام (System Instruction) المخصص للمكفوفين والنطق الصوتي
@@ -40,22 +57,33 @@ class CloudAssistantService {
   /// مهلة الانتظار القصوى لكل طلب شبكي
   static const Duration requestTimeout = Duration(seconds: 10);
 
-  /// الرد التجريبي (Mock Response) لدالة قراءة النصوص عند غياب المفتاح أو فشل الشبكة
-  static const String mockReadTextResponse =
-      'هذا دواء باراسيتامول خمسمئة ملليغرام، وتاريخ انتهاء الصلاحية هو شهر ديسمبر ألفين وسبعة وعشرين.';
+  /// رسائل الخطأ العربية الموجهة للنطق الصوتي عند فشل جميع المحاولات
+  static const String networkErrorMessage =
+      'تعذر الاتصال بالإنترنت، يرجى التحقق من الشبكة والمحاولة مرة أخرى.';
 
-  /// الرد التجريبي (Mock Response) لدالة وصف المشهد عند غياب المفتاح أو فشل الشبكة
-  static const String mockDescribeSceneResponse =
-      'أمامك طاولة خشبية عليها كوب ماء وعلبة دواء على بعد خطوة واحدة، والطريق أمامك خالٍ من العوائق.';
+  static const String serverBusyErrorMessage =
+      'الخدمة مشغولة حالياً، يرجى المحاولة بعد قليل.';
+
+  static const String generalErrorMessage =
+      'حدث خطأ أثناء تحليل الصورة، يرجى المحاولة مرة أخرى.';
 
   final http.Client _httpClient;
+
+  /// آخر خطأ تشخيصي حدث أثناء الاتصال بالسحابة (يُصفّر في بداية كل طلب)
+  String? lastError;
+
+  /// اسم المزوّد الذي نجح في الرد ('Gemini 3.8 Flash' أو 'Gemini Flash Lite' أو 'Groq Vision')
+  String? lastProvider;
 
   CloudAssistantService({http.Client? httpClient})
     : _httpClient = httpClient ?? http.Client();
 
   /// قراءة النصوص من الصورة (علب الأدوية، تواريخ الانتهاء، الفواتير، اللوحات)
   /// وإرجاع نص عربي مختصر جاهز للنطق الصوتي.
-  Future<String> readText(Uint8List imageBytes) async {
+  Future<String> readText(
+    Uint8List imageBytes, {
+    bool forceGroq = false,
+  }) async {
     const String prompt =
         'اقرأ النص الموجود في هذه الصورة مثل اسم الدواء وتاريخ الانتهاء أو إجمالي الفاتورة أو اللوحة، '
         'ولخصه باللغة العربية بوضوح في جملة إلى جملتين.';
@@ -63,7 +91,7 @@ class CloudAssistantService {
     return _sendVisionRequest(
       imageBytes: imageBytes,
       prompt: prompt,
-      mockFallbackResponse: mockReadTextResponse,
+      forceGroq: forceGroq,
     );
   }
 
@@ -71,6 +99,7 @@ class CloudAssistantService {
   Future<String> describeScene(
     Uint8List imageBytes, {
     String? question,
+    bool forceGroq = false,
   }) async {
     final String trimmedQuestion = (question ?? '').trim();
     final String prompt = trimmedQuestion.isNotEmpty
@@ -80,20 +109,27 @@ class CloudAssistantService {
     return _sendVisionRequest(
       imageBytes: imageBytes,
       prompt: prompt,
-      mockFallbackResponse: mockDescribeSceneResponse,
+      forceGroq: forceGroq,
     );
   }
 
-  /// إرسال الصورة بصيغة Base64 إلى Gemini Vision مع معالجة الضغط (503 / 429) والـ Fallback التلقائي
+  /// إرسال الصورة المضغوطة وفق تسلسل المحاولات:
+  /// 1) Gemini 3.8 Flash -> 2) Gemini Flash Lite -> 3) Groq Vision
   Future<String> _sendVisionRequest({
     required Uint8List imageBytes,
     required String prompt,
-    required String mockFallbackResponse,
+    bool forceGroq = false,
   }) async {
-    final String trimmedKey = apiKey.trim();
-    if (trimmedKey.isEmpty || imageBytes.isEmpty) {
-      return _cleanMarkdown(mockFallbackResponse);
+    lastError = null;
+    lastProvider = null;
+
+    if (imageBytes.isEmpty) {
+      lastError = 'فحص الصورة: بيانات الصورة فارغة';
+      debugPrint(lastError);
+      return generalErrorMessage;
     }
+
+    String fallbackErrorMessage = generalErrorMessage;
 
     try {
       final Uint8List optimizedBytes = await _compressImageIfPossible(
@@ -101,87 +137,237 @@ class CloudAssistantService {
       );
       final String base64Image = base64Encode(optimizedBytes);
 
-      final Map<String, dynamic> requestPayload = <String, dynamic>{
-        'system_instruction': <String, dynamic>{
-          'parts': <Map<String, dynamic>>[
-            <String, dynamic>{'text': systemInstruction},
-          ],
-        },
-        'contents': <Map<String, dynamic>>[
-          <String, dynamic>{
-            'parts': <Map<String, dynamic>>[
-              <String, dynamic>{'text': prompt},
+      // أ + ب) تجربة Gemini أولاً إذا لم يكن forceGroq مفعلاً
+      if (!forceGroq) {
+        final String trimmedGeminiKey = apiKey.trim();
+        if (trimmedGeminiKey.isEmpty) {
+          lastError = 'فحص المفتاح: CLOUD_API_KEY فارغ ولم يُمرر أثناء التشغيل';
+          debugPrint(lastError);
+        } else {
+          final Map<String, dynamic> geminiPayload = <String, dynamic>{
+            'systemInstruction': <String, dynamic>{
+              'parts': <Map<String, dynamic>>[
+                <String, dynamic>{'text': systemInstruction},
+              ],
+            },
+            'contents': <Map<String, dynamic>>[
               <String, dynamic>{
-                'inline_data': <String, dynamic>{
-                  'mime_type': 'image/jpeg',
-                  'data': base64Image,
-                },
+                'role': 'user',
+                'parts': <Map<String, dynamic>>[
+                  <String, dynamic>{'text': prompt},
+                  <String, dynamic>{
+                    'inlineData': <String, dynamic>{
+                      'mimeType': 'image/jpeg',
+                      'data': base64Image,
+                    },
+                  },
+                ],
               },
             ],
-          },
-        ],
-        'generationConfig': <String, dynamic>{
-          'temperature': 0.2,
-          'maxOutputTokens': 120,
-        },
-      };
+            'generationConfig': <String, dynamic>{
+              'temperature': 0.2,
+              'maxOutputTokens': 512,
+            },
+          };
 
-      final String encodedBody = jsonEncode(requestPayload);
-      final List<String> modelsToTry = _buildModelSequence();
+          final String encodedGeminiBody = jsonEncode(geminiPayload);
+          final List<String> modelsToTry = _buildModelSequence();
 
-      for (int i = 0; i < modelsToTry.length; i++) {
-        final String currentModel = modelsToTry[i];
-        final Uri endpointUri = _buildEndpointUri(
-          model: currentModel,
-          key: trimmedKey,
-          isPrimaryModel: i == 0,
-        );
-
-        try {
-          final http.Response response = await _httpClient
-              .post(
-                endpointUri,
-                headers: const <String, String>{
-                  'Content-Type': 'application/json; charset=utf-8',
-                },
-                body: encodedBody,
-              )
-              .timeout(requestTimeout);
-
-          if (response.statusCode == 200) {
-            final String? extractedText = _extractTextFromResponse(
-              response.bodyBytes,
+          for (int i = 0; i < modelsToTry.length; i++) {
+            final String currentModel = modelsToTry[i];
+            final Uri endpointUri = _buildEndpointUri(
+              model: currentModel,
+              key: trimmedGeminiKey,
+              isPrimaryModel: i == 0,
             );
-            if (extractedText != null && extractedText.isNotEmpty) {
-              return extractedText;
+
+            try {
+              final http.Response response = await _httpClient
+                  .post(
+                    endpointUri,
+                    headers: <String, String>{
+                      'Content-Type': 'application/json; charset=utf-8',
+                      'X-goog-api-key': trimmedGeminiKey,
+                    },
+                    body: encodedGeminiBody,
+                  )
+                  .timeout(requestTimeout);
+
+              if (response.statusCode == 200) {
+                final String? extractedText = _extractTextFromResponse(
+                  response.bodyBytes,
+                );
+                if (extractedText != null && extractedText.isNotEmpty) {
+                  lastError = null;
+                  lastProvider = _providerNameForGeminiModel(currentModel);
+                  return extractedText;
+                }
+                final String finishReason = _extractFinishReason(
+                  response.bodyBytes,
+                );
+                lastError = 'فحص الاستجابة: الرد فارغ بسبب $finishReason';
+                debugPrint(lastError);
+                fallbackErrorMessage = generalErrorMessage;
+                continue;
+              }
+
+              final String errorMessage = _extractErrorMessage(
+                response.bodyBytes,
+                response.body,
+              );
+              lastError = 'فحص السيرفر (${response.statusCode}): $errorMessage';
+              debugPrint(lastError);
+
+              if (response.statusCode == 503 ||
+                  response.statusCode == 429 ||
+                  response.statusCode >= 500) {
+                fallbackErrorMessage = serverBusyErrorMessage;
+              } else {
+                fallbackErrorMessage = generalErrorMessage;
+              }
+              // الانتقال تلقائياً للنموذج البديل التالي في سلسلة Gemini ثم Groq
+              continue;
+            } on TimeoutException catch (e) {
+              lastError = 'فحص الشبكة/VPN: $e';
+              debugPrint(lastError);
+              fallbackErrorMessage = networkErrorMessage;
+              continue;
+            } catch (e) {
+              lastError = 'فحص الشبكة/VPN: $e';
+              debugPrint(lastError);
+              fallbackErrorMessage = networkErrorMessage;
+              continue;
             }
-            // إذا كان الرد فارغاً نجرّب النموذج البديل التالي إن وُجد
-            continue;
           }
-
-          // في حال وجود ضغط مؤقت (503 أو 429) أو عدم توفر النموذج، ننتقل تلقائياً للنموذج البديل التالي
-          if (_shouldRetryWithFallbackModel(response.statusCode)) {
-            continue;
-          }
-
-          // أي خطأ آخر غير قابل لإعادة المحاولة ينتقل للرد التجريبي
-          break;
-        } on TimeoutException {
-          // عند انتهاء المهلة على النموذج الحالي، نجرّب النموذج البديل التالي أو نعود للرد التجريبي
-          continue;
-        } catch (_) {
-          // عند انقطاع الإنترنت أو حدوث خطأ شبكي، نخرج لإرجاع الرد التجريبي بأمان
-          break;
         }
       }
-    } catch (_) {
-      // حماية شاملة لمنع رمي أي استثناء يكسر واجهة المستخدم
+
+      // ج) الانتقال تلقائياً إلى Groq Vision (سواء عند فشل Gemini أو عند تفعيل forceGroq)
+      final String? groqText = await _sendGroqVisionRequest(
+        base64Image: base64Image,
+        prompt: prompt,
+        onStatusError: (int statusCode) {
+          if (statusCode == 503 || statusCode == 429 || statusCode >= 500) {
+            fallbackErrorMessage = serverBusyErrorMessage;
+          } else {
+            fallbackErrorMessage = generalErrorMessage;
+          }
+        },
+        onNetworkError: () {
+          fallbackErrorMessage = networkErrorMessage;
+        },
+      );
+
+      if (groqText != null && groqText.isNotEmpty) {
+        lastError = null;
+        lastProvider = 'Groq Vision';
+        return groqText;
+      }
+    } catch (e) {
+      lastError = 'فحص الشبكة/VPN: $e';
+      debugPrint(lastError);
+      fallbackErrorMessage = networkErrorMessage;
     }
 
-    return _cleanMarkdown(mockFallbackResponse);
+    return fallbackErrorMessage;
   }
 
-  /// بناء قائمة النماذج بالترتيب: النموذج الأساسي (gemini-3.8-flash) ثم gemini-3.7-flash ثم gemini-flash-latest
+  /// إرسال الطلب إلى Groq Vision باستخدام نموذج qwen/qwen3.8-27b
+  Future<String?> _sendGroqVisionRequest({
+    required String base64Image,
+    required String prompt,
+    required void Function(int statusCode) onStatusError,
+    required VoidCallback onNetworkError,
+  }) async {
+    final String trimmedGroqKey = groqApiKey.trim();
+    if (trimmedGroqKey.isEmpty) {
+      lastError = 'فحص المفتاح: GROQ_API_KEY فارغ';
+      debugPrint(lastError);
+      return null;
+    }
+
+    final Map<String, dynamic> groqPayload = <String, dynamic>{
+      'model': groqVisionModel,
+      'messages': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'role': 'system',
+          'content': systemInstruction,
+        },
+        <String, dynamic>{
+          'role': 'user',
+          'content': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'type': 'text',
+              'text': prompt,
+            },
+            <String, dynamic>{
+              'type': 'image_url',
+              'image_url': <String, dynamic>{
+                'url': 'data:image/jpeg;base64,$base64Image',
+              },
+            },
+          ],
+        },
+      ],
+      'temperature': 0.2,
+      'max_completion_tokens': 512,
+      'reasoning_effort': 'none',
+    };
+
+    try {
+      final http.Response response = await _httpClient
+          .post(
+            Uri.parse(groqApiUrl),
+            headers: <String, String>{
+              'Content-Type': 'application/json; charset=utf-8',
+              'Authorization': 'Bearer $trimmedGroqKey',
+            },
+            body: jsonEncode(groqPayload),
+          )
+          .timeout(requestTimeout);
+
+      if (response.statusCode == 200) {
+        final String? extracted = _extractTextFromGroqResponse(
+          response.bodyBytes,
+        );
+        if (extracted != null && extracted.isNotEmpty) {
+          return extracted;
+        }
+        lastError = 'فحص الاستجابة (Groq): الرد فارغ';
+        debugPrint(lastError);
+        return null;
+      }
+
+      final String errorMessage = _extractErrorMessage(
+        response.bodyBytes,
+        response.body,
+      );
+      lastError = 'فحص السيرفر (${response.statusCode}): $errorMessage';
+      debugPrint(lastError);
+      onStatusError(response.statusCode);
+      return null;
+    } on TimeoutException catch (e) {
+      lastError = 'فحص الشبكة/VPN: $e';
+      debugPrint(lastError);
+      onNetworkError();
+      return null;
+    } catch (e) {
+      lastError = 'فحص الشبكة/VPN: $e';
+      debugPrint(lastError);
+      onNetworkError();
+      return null;
+    }
+  }
+
+  /// تحديد اسم المزوّد المقابل لنموذج Gemini
+  String _providerNameForGeminiModel(String model) {
+    if (model.contains('lite')) {
+      return 'Gemini Flash Lite';
+    }
+    return 'Gemini 3.8 Flash';
+  }
+
+  /// بناء قائمة النماذج بالترتيب: النموذج الأساسي (gemini-3.8-flash) ثم النموذج البديل (gemini-flash-lite-latest)
   List<String> _buildModelSequence() {
     final List<String> sequence = <String>[];
     final String primary = defaultModel.trim().isNotEmpty
@@ -226,14 +412,6 @@ class CloudAssistantService {
     )..['key'] = key;
 
     return parsed.replace(queryParameters: queryParams);
-  }
-
-  /// تحديد ما إذا كان كود الاستجابة يستدعي تجربة النموذج البديل التالي
-  bool _shouldRetryWithFallbackModel(int statusCode) {
-    return statusCode == 503 ||
-        statusCode == 429 ||
-        statusCode == 404 ||
-        statusCode >= 500;
   }
 
   /// استخراج النص العربي من استجابة Gemini وتنظيفه من رموز Markdown
@@ -285,14 +463,115 @@ class CloudAssistantService {
     }
   }
 
-  /// ضغط الصورة في الذاكرة لتسريع الإرسال إن أمكن، مع العودة للبيانات الأصلية بأمان على المنصات غير المدعومة
+  /// استخراج النص العربي من استجابة Groq (OpenAI Chat Completions format)
+  String? _extractTextFromGroqResponse(Uint8List bodyBytes) {
+    try {
+      final String decodedBody = utf8.decode(bodyBytes);
+      final Object? decodedJson = jsonDecode(decodedBody);
+      if (decodedJson is! Map<String, dynamic>) {
+        return null;
+      }
+
+      final Object? choicesObj = decodedJson['choices'];
+      if (choicesObj is! List || choicesObj.isEmpty) {
+        return null;
+      }
+
+      final Object? firstChoice = choicesObj.first;
+      if (firstChoice is! Map<String, dynamic>) {
+        return null;
+      }
+
+      final Object? messageObj = firstChoice['message'];
+      if (messageObj is! Map<String, dynamic>) {
+        return null;
+      }
+
+      final Object? contentObj = messageObj['content'];
+      if (contentObj is String && contentObj.trim().isNotEmpty) {
+        final String cleaned = _cleanMarkdown(contentObj);
+        return cleaned.isNotEmpty ? cleaned : null;
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// استخراج سبب انتهاء التوليد (finishReason) عند ورود استجابة 200 بدون نص
+  String _extractFinishReason(Uint8List bodyBytes) {
+    try {
+      final String decodedBody = utf8.decode(bodyBytes);
+      final Object? decodedJson = jsonDecode(decodedBody);
+      if (decodedJson is Map<String, dynamic>) {
+        final Object? candidatesObj = decodedJson['candidates'];
+        if (candidatesObj is List && candidatesObj.isNotEmpty) {
+          final Object? firstCandidate = candidatesObj.first;
+          if (firstCandidate is Map<String, dynamic>) {
+            final Object? finishReason = firstCandidate['finishReason'];
+            if (finishReason is String && finishReason.trim().isNotEmpty) {
+              return finishReason.trim();
+            }
+          }
+        }
+        final Object? promptFeedback = decodedJson['promptFeedback'];
+        if (promptFeedback is Map<String, dynamic>) {
+          final Object? blockReason = promptFeedback['blockReason'];
+          if (blockReason is String && blockReason.trim().isNotEmpty) {
+            return 'BLOCK_REASON: ${blockReason.trim()}';
+          }
+        }
+      }
+    } catch (_) {
+      // تجاهل أخطاء تحليل JSON وإرجاع القيمة الافتراضية
+    }
+    return 'UNKNOWN';
+  }
+
+  /// استخراج رسالة الخطأ الدقيقة (error.message) من JSON الخاص بالسيرفر
+  String _extractErrorMessage(Uint8List bodyBytes, String fallbackBody) {
+    try {
+      final String decodedBody = utf8.decode(bodyBytes);
+      final Object? decodedJson = jsonDecode(decodedBody);
+      if (decodedJson is Map<String, dynamic>) {
+        final Object? errorObj = decodedJson['error'];
+        if (errorObj is Map<String, dynamic>) {
+          final Object? message = errorObj['message'];
+          if (message is String && message.trim().isNotEmpty) {
+            return message.trim();
+          }
+        }
+        final Object? directMessage = decodedJson['message'];
+        if (directMessage is String && directMessage.trim().isNotEmpty) {
+          return directMessage.trim();
+        }
+      } else if (decodedJson is List && decodedJson.isNotEmpty) {
+        final Object? firstItem = decodedJson.first;
+        if (firstItem is Map<String, dynamic>) {
+          final Object? errorObj = firstItem['error'];
+          if (errorObj is Map<String, dynamic>) {
+            final Object? message = errorObj['message'];
+            if (message is String && message.trim().isNotEmpty) {
+              return message.trim();
+            }
+          }
+        }
+      }
+    } catch (_) {
+      // في حال لم يكن الرد بصيغة JSON صالحة نعود للنص الخام
+    }
+    final String trimmedFallback = fallbackBody.trim();
+    return trimmedFallback.isNotEmpty ? trimmedFallback : 'خطأ غير معروف';
+  }
+
+  /// ضغط الصورة في الذاكرة قبل الإرسال (عرض أقصى 1024 بكسل وجودة 75%) لتسريع الرد
   Future<Uint8List> _compressImageIfPossible(Uint8List imageBytes) async {
     try {
       final Uint8List compressed = await FlutterImageCompress.compressWithList(
         imageBytes,
-        minWidth: 800,
-        minHeight: 800,
-        quality: 70,
+        minWidth: 1024,
+        minHeight: 1024,
+        quality: 75,
         format: CompressFormat.jpeg,
       );
       if (compressed.isNotEmpty) {
