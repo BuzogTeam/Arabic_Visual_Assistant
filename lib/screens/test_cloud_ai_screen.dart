@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../services/cloud_assistant_service.dart';
+import '../services/stt_service.dart';
+import '../services/tts_service.dart';
 
 class TestCloudAiScreen extends StatefulWidget {
   const TestCloudAiScreen({super.key});
@@ -14,6 +16,8 @@ class TestCloudAiScreen extends StatefulWidget {
 
 class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
   final CloudAssistantService _cloudAssistantService = CloudAssistantService();
+  final TtsService _ttsService = TtsService();
+  final SttService _sttService = SttService();
   final ImagePicker _imagePicker = ImagePicker();
   final TextEditingController _questionController = TextEditingController(
     text: 'ماذا يوجد أمامي؟',
@@ -21,12 +25,16 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
 
   Uint8List? _selectedImageBytes;
   bool _isLoading = false;
+  bool _isListening = false;
   bool _forceGemini = false;
+  String _spokenText = '';
   String? _lastResponseText;
   String? _lastActionTitle;
 
   @override
   void dispose() {
+    _ttsService.stop();
+    _sttService.stopListening();
     _questionController.dispose();
     super.dispose();
   }
@@ -55,16 +63,85 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
 
   bool _ensureImageSelected() {
     if (_selectedImageBytes == null) {
+      const String alertMessage = 'يرجى التقاط أو اختيار صورة أولاً';
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('يرجى التقاط أو اختيار صورة أولاً')),
+        const SnackBar(content: Text(alertMessage)),
       );
+      _ttsService.speak(alertMessage);
       return false;
     }
     return true;
   }
 
+  Future<void> _handleVoiceQuestion() async {
+    if (_isLoading) return;
+
+    if (_isListening) {
+      await _sttService.stopListening();
+      return;
+    }
+
+    await _ttsService.stop();
+
+    final bool micReady = await _sttService.init();
+    if (!mounted) return;
+    if (!micReady) {
+      const String micError = 'تعذر تفعيل الميكروفون، يرجى التحقق من الصلاحية';
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text(micError)),
+      );
+      await _ttsService.speak(micError);
+      return;
+    }
+
+    _spokenText = '';
+    setState(() {
+      _isListening = true;
+      _questionController.clear();
+    });
+
+    await _sttService.startListening(
+      onResult: (String text) {
+        if (!mounted) return;
+        _spokenText = text;
+        setState(() {
+          _questionController.text = text;
+          _questionController.selection = TextSelection.fromPosition(
+            TextPosition(offset: _questionController.text.length),
+          );
+        });
+      },
+      onDone: () {
+        if (!mounted) return;
+        final String capturedQuestion = _spokenText.trim();
+        setState(() {
+          _isListening = false;
+        });
+        if (capturedQuestion.isNotEmpty) {
+          _submitDescribeScene(userQuestion: capturedQuestion);
+        }
+      },
+    );
+  }
+
+  Future<void> _cancelActiveListeningIfNeeded() async {
+    if (_isListening) {
+      _spokenText = '';
+      await _sttService.stopListening();
+      if (mounted) {
+        setState(() {
+          _isListening = false;
+        });
+      }
+    }
+  }
+
   Future<void> _handleReadText() async {
+    await _cancelActiveListeningIfNeeded();
     if (!_ensureImageSelected()) return;
+
+    await _ttsService.stop();
+    if (!mounted) return;
 
     setState(() {
       _isLoading = true;
@@ -74,22 +151,35 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
       _cloudAssistantService.lastProvider = null;
     });
 
-    final String responseText = await _cloudAssistantService.readText(
+    final Future<String> requestFuture = _cloudAssistantService.readText(
       _selectedImageBytes!,
       forceGemini: _forceGemini,
     );
 
+    await _ttsService.speak('جاري تحليل الصورة');
+    final String result = await requestFuture;
+
     if (!mounted) return;
     setState(() {
       _isLoading = false;
-      _lastResponseText = responseText;
+      _lastResponseText = result;
     });
+
+    await _ttsService.speak(result);
   }
 
   Future<void> _handleDescribeScene() async {
+    await _cancelActiveListeningIfNeeded();
+    await _submitDescribeScene(userQuestion: _questionController.text);
+  }
+
+  Future<void> _submitDescribeScene({String? userQuestion}) async {
     if (!_ensureImageSelected()) return;
 
-    final String question = _questionController.text.trim();
+    final String trimmedQuestion = (userQuestion ?? '').trim();
+
+    await _ttsService.stop();
+    if (!mounted) return;
 
     setState(() {
       _isLoading = true;
@@ -99,17 +189,27 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
       _cloudAssistantService.lastProvider = null;
     });
 
-    final String responseText = await _cloudAssistantService.describeScene(
+    final Future<String> requestFuture = _cloudAssistantService.describeScene(
       _selectedImageBytes!,
-      question: question.isNotEmpty ? question : null,
+      userQuestion: trimmedQuestion.isNotEmpty ? trimmedQuestion : null,
       forceGemini: _forceGemini,
     );
+
+    if (trimmedQuestion.isNotEmpty) {
+      await _ttsService.speak('سؤالك هو: $trimmedQuestion. جاري التحليل');
+    } else {
+      await _ttsService.speak('جاري تحليل الصورة');
+    }
+
+    final String result = await requestFuture;
 
     if (!mounted) return;
     setState(() {
       _isLoading = false;
-      _lastResponseText = responseText;
+      _lastResponseText = result;
     });
+
+    await _ttsService.speak(result);
   }
 
   @override
@@ -126,11 +226,25 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              OutlinedButton.icon(
+                onPressed: () => _ttsService.stop(),
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.red.shade700,
+                  side: BorderSide(color: Colors.red.shade400, width: 1.5),
+                  padding: const EdgeInsets.symmetric(vertical: 12),
+                ),
+                icon: const Icon(Icons.stop_circle_outlined),
+                label: const Text(
+                  'إيقاف الصوت',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+              ),
+              const SizedBox(height: 16),
               Row(
                 children: [
                   Expanded(
                     child: ElevatedButton.icon(
-                      onPressed: _isLoading
+                      onPressed: (_isLoading || _isListening)
                           ? null
                           : () => _pickImage(ImageSource.camera),
                       icon: const Icon(Icons.camera_alt),
@@ -140,7 +254,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                   const SizedBox(width: 12),
                   Expanded(
                     child: OutlinedButton.icon(
-                      onPressed: _isLoading
+                      onPressed: (_isLoading || _isListening)
                           ? null
                           : () => _pickImage(ImageSource.gallery),
                       icon: const Icon(Icons.photo_library),
@@ -188,7 +302,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                   'تمرير forceGemini: true لتجاوز Groq والاتصال بـ Gemini مباشرة',
                 ),
                 value: _forceGemini,
-                onChanged: _isLoading
+                onChanged: (_isLoading || _isListening)
                     ? null
                     : (bool value) {
                         setState(() {
@@ -199,6 +313,31 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
                   side: BorderSide(color: Colors.grey.shade400),
+                ),
+              ),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: _isLoading ? null : _handleVoiceQuestion,
+                style: FilledButton.styleFrom(
+                  backgroundColor: _isListening
+                      ? Colors.red.shade600
+                      : Colors.deepPurple,
+                  foregroundColor: Colors.white,
+                  padding: const EdgeInsets.symmetric(vertical: 18),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(14),
+                  ),
+                ),
+                icon: Icon(
+                  _isListening ? Icons.graphic_eq_rounded : Icons.mic_rounded,
+                  size: 28,
+                ),
+                label: Text(
+                  _isListening ? 'جاري الاستماع...' : 'اسأل بصوتك',
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.bold,
+                  ),
                 ),
               ),
               const SizedBox(height: 16),
@@ -218,7 +357,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                 children: [
                   ActionChip(
                     label: const Text('ماذا يوجد أمامي؟'),
-                    onPressed: _isLoading
+                    onPressed: (_isLoading || _isListening)
                         ? null
                         : () {
                             _questionController.text = 'ماذا يوجد أمامي؟';
@@ -226,7 +365,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                   ),
                   ActionChip(
                     label: const Text('هل الطريق أمامي خالٍ من العوائق؟'),
-                    onPressed: _isLoading
+                    onPressed: (_isLoading || _isListening)
                         ? null
                         : () {
                             _questionController.text =

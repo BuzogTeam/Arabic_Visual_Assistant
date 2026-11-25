@@ -99,9 +99,10 @@ class CloudAssistantService {
   Future<String> describeScene(
     Uint8List imageBytes, {
     String? question,
+    String? userQuestion,
     bool forceGemini = false,
   }) async {
-    final String trimmedQuestion = (question ?? '').trim();
+    final String trimmedQuestion = (userQuestion ?? question ?? '').trim();
     final String prompt = trimmedQuestion.isNotEmpty
         ? 'صف المشهد أمامي باختصار وأجب بوضوح على هذا السؤال: $trimmedQuestion'
         : 'صف المشهد والأشياء المهمة أو العوائق الموجودة أمامي في هذه الصورة باختصار ووضوح في جملة إلى جملتين.';
