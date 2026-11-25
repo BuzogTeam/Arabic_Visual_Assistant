@@ -21,7 +21,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
 
   Uint8List? _selectedImageBytes;
   bool _isLoading = false;
-  bool _forceGroq = false;
+  bool _forceGemini = false;
   String? _lastResponseText;
   String? _lastActionTitle;
 
@@ -76,7 +76,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
 
     final String responseText = await _cloudAssistantService.readText(
       _selectedImageBytes!,
-      forceGroq: _forceGroq,
+      forceGemini: _forceGemini,
     );
 
     if (!mounted) return;
@@ -102,7 +102,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
     final String responseText = await _cloudAssistantService.describeScene(
       _selectedImageBytes!,
       question: question.isNotEmpty ? question : null,
-      forceGroq: _forceGroq,
+      forceGemini: _forceGemini,
     );
 
     if (!mounted) return;
@@ -118,7 +118,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
       textDirection: TextDirection.rtl,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('اختبار المساعد البصري السحابي (Gemini & Groq)'),
+          title: const Text('اختبار المساعد البصري السحابي (Groq & Gemini)'),
           centerTitle: true,
         ),
         body: SingleChildScrollView(
@@ -181,18 +181,18 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
               const SizedBox(height: 16),
               SwitchListTile(
                 title: const Text(
-                  'اختبار Groq مباشرة',
+                  'اختبار Gemini مباشرة',
                   style: TextStyle(fontWeight: FontWeight.bold),
                 ),
                 subtitle: const Text(
-                  'تمرير forceGroq: true لتجاوز Gemini والاتصال بـ Groq Vision مباشرة',
+                  'تمرير forceGemini: true لتجاوز Groq والاتصال بـ Gemini مباشرة',
                 ),
-                value: _forceGroq,
+                value: _forceGemini,
                 onChanged: _isLoading
                     ? null
                     : (bool value) {
                         setState(() {
-                          _forceGroq = value;
+                          _forceGemini = value;
                         });
                       },
                 contentPadding: const EdgeInsets.symmetric(horizontal: 12),
@@ -283,8 +283,8 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                         const CircularProgressIndicator(),
                         const SizedBox(height: 12),
                         Text(
-                          _forceGroq
-                              ? 'جاري تحليل الصورة عبر Groq Vision...'
+                          _forceGemini
+                              ? 'جاري تحليل الصورة عبر Gemini...'
                               : 'جاري تحليل الصورة عبر المساعد السحابي...',
                         ),
                       ],

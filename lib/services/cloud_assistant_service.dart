@@ -7,7 +7,7 @@ import 'package:http/http.dart' as http;
 
 import '../config/api_keys.dart';
 
-/// خدمة المساعد البصري السحابي المعتمدة على Gemini Vision مع Fallback تلقائي إلى Groq Vision
+/// خدمة المساعد البصري السحابي المعتمدة على Groq Vision كأساسي مع Fallback تلقائي إلى Gemini Vision
 /// متوافقة مع الويب (Chrome) والموبايل باستخدام [Uint8List] بدون الاعتماد على dart:io.
 class CloudAssistantService {
   /// مفتاح Gemini السحابي يُقرأ من `--dart-define=CLOUD_API_KEY=...` أو من [ApiKeys.geminiApiKey]
@@ -72,7 +72,7 @@ class CloudAssistantService {
   /// آخر خطأ تشخيصي حدث أثناء الاتصال بالسحابة (يُصفّر في بداية كل طلب)
   String? lastError;
 
-  /// اسم المزوّد الذي نجح في الرد ('Gemini 3.8 Flash' أو 'Gemini Flash Lite' أو 'Groq Vision')
+  /// اسم المزوّد الذي نجح في الرد ('Groq Vision' أو 'Gemini 3.8 Flash' أو 'Gemini Flash Lite')
   String? lastProvider;
 
   CloudAssistantService({http.Client? httpClient})
@@ -82,7 +82,7 @@ class CloudAssistantService {
   /// وإرجاع نص عربي مختصر جاهز للنطق الصوتي.
   Future<String> readText(
     Uint8List imageBytes, {
-    bool forceGroq = false,
+    bool forceGemini = false,
   }) async {
     const String prompt =
         'اقرأ النص الموجود في هذه الصورة مثل اسم الدواء وتاريخ الانتهاء أو إجمالي الفاتورة أو اللوحة، '
@@ -91,7 +91,7 @@ class CloudAssistantService {
     return _sendVisionRequest(
       imageBytes: imageBytes,
       prompt: prompt,
-      forceGroq: forceGroq,
+      forceGemini: forceGemini,
     );
   }
 
@@ -99,7 +99,7 @@ class CloudAssistantService {
   Future<String> describeScene(
     Uint8List imageBytes, {
     String? question,
-    bool forceGroq = false,
+    bool forceGemini = false,
   }) async {
     final String trimmedQuestion = (question ?? '').trim();
     final String prompt = trimmedQuestion.isNotEmpty
@@ -109,16 +109,16 @@ class CloudAssistantService {
     return _sendVisionRequest(
       imageBytes: imageBytes,
       prompt: prompt,
-      forceGroq: forceGroq,
+      forceGemini: forceGemini,
     );
   }
 
   /// إرسال الصورة المضغوطة وفق تسلسل المحاولات:
-  /// 1) Gemini 3.8 Flash -> 2) Gemini Flash Lite -> 3) Groq Vision
+  /// 1) Groq Vision -> 2) Gemini 3.8 Flash -> 3) Gemini Flash Lite
   Future<String> _sendVisionRequest({
     required Uint8List imageBytes,
     required String prompt,
-    bool forceGroq = false,
+    bool forceGemini = false,
   }) async {
     lastError = null;
     lastProvider = null;
@@ -137,131 +137,132 @@ class CloudAssistantService {
       );
       final String base64Image = base64Encode(optimizedBytes);
 
-      // أ + ب) تجربة Gemini أولاً إذا لم يكن forceGroq مفعلاً
-      if (!forceGroq) {
-        final String trimmedGeminiKey = apiKey.trim();
-        if (trimmedGeminiKey.isEmpty) {
-          lastError = 'فحص المفتاح: CLOUD_API_KEY فارغ ولم يُمرر أثناء التشغيل';
-          debugPrint(lastError);
-        } else {
-          final Map<String, dynamic> geminiPayload = <String, dynamic>{
-            'systemInstruction': <String, dynamic>{
-              'parts': <Map<String, dynamic>>[
-                <String, dynamic>{'text': systemInstruction},
-              ],
-            },
-            'contents': <Map<String, dynamic>>[
-              <String, dynamic>{
-                'role': 'user',
-                'parts': <Map<String, dynamic>>[
-                  <String, dynamic>{'text': prompt},
-                  <String, dynamic>{
-                    'inlineData': <String, dynamic>{
-                      'mimeType': 'image/jpeg',
-                      'data': base64Image,
-                    },
-                  },
-                ],
-              },
-            ],
-            'generationConfig': <String, dynamic>{
-              'temperature': 0.2,
-              'maxOutputTokens': 512,
-            },
-          };
-
-          final String encodedGeminiBody = jsonEncode(geminiPayload);
-          final List<String> modelsToTry = _buildModelSequence();
-
-          for (int i = 0; i < modelsToTry.length; i++) {
-            final String currentModel = modelsToTry[i];
-            final Uri endpointUri = _buildEndpointUri(
-              model: currentModel,
-              key: trimmedGeminiKey,
-              isPrimaryModel: i == 0,
-            );
-
-            try {
-              final http.Response response = await _httpClient
-                  .post(
-                    endpointUri,
-                    headers: <String, String>{
-                      'Content-Type': 'application/json; charset=utf-8',
-                      'X-goog-api-key': trimmedGeminiKey,
-                    },
-                    body: encodedGeminiBody,
-                  )
-                  .timeout(requestTimeout);
-
-              if (response.statusCode == 200) {
-                final String? extractedText = _extractTextFromResponse(
-                  response.bodyBytes,
-                );
-                if (extractedText != null && extractedText.isNotEmpty) {
-                  lastError = null;
-                  lastProvider = _providerNameForGeminiModel(currentModel);
-                  return extractedText;
-                }
-                final String finishReason = _extractFinishReason(
-                  response.bodyBytes,
-                );
-                lastError = 'فحص الاستجابة: الرد فارغ بسبب $finishReason';
-                debugPrint(lastError);
-                fallbackErrorMessage = generalErrorMessage;
-                continue;
-              }
-
-              final String errorMessage = _extractErrorMessage(
-                response.bodyBytes,
-                response.body,
-              );
-              lastError = 'فحص السيرفر (${response.statusCode}): $errorMessage';
-              debugPrint(lastError);
-
-              if (response.statusCode == 503 ||
-                  response.statusCode == 429 ||
-                  response.statusCode >= 500) {
-                fallbackErrorMessage = serverBusyErrorMessage;
-              } else {
-                fallbackErrorMessage = generalErrorMessage;
-              }
-              // الانتقال تلقائياً للنموذج البديل التالي في سلسلة Gemini ثم Groq
-              continue;
-            } on TimeoutException catch (e) {
-              lastError = 'فحص الشبكة/VPN: $e';
-              debugPrint(lastError);
-              fallbackErrorMessage = networkErrorMessage;
-              continue;
-            } catch (e) {
-              lastError = 'فحص الشبكة/VPN: $e';
-              debugPrint(lastError);
-              fallbackErrorMessage = networkErrorMessage;
-              continue;
+      // أ) تجربة Groq Vision أولاً إذا لم يكن forceGemini مفعلاً
+      if (!forceGemini) {
+        final String? groqText = await _sendGroqVisionRequest(
+          base64Image: base64Image,
+          prompt: prompt,
+          onStatusError: (int statusCode) {
+            if (statusCode == 503 || statusCode == 429 || statusCode >= 500) {
+              fallbackErrorMessage = serverBusyErrorMessage;
+            } else {
+              fallbackErrorMessage = generalErrorMessage;
             }
-          }
+          },
+          onNetworkError: () {
+            fallbackErrorMessage = networkErrorMessage;
+          },
+        );
+
+        if (groqText != null && groqText.isNotEmpty) {
+          lastError = null;
+          lastProvider = 'Groq Vision';
+          return groqText;
         }
       }
 
-      // ج) الانتقال تلقائياً إلى Groq Vision (سواء عند فشل Gemini أو عند تفعيل forceGroq)
-      final String? groqText = await _sendGroqVisionRequest(
-        base64Image: base64Image,
-        prompt: prompt,
-        onStatusError: (int statusCode) {
-          if (statusCode == 503 || statusCode == 429 || statusCode >= 500) {
-            fallbackErrorMessage = serverBusyErrorMessage;
-          } else {
-            fallbackErrorMessage = generalErrorMessage;
-          }
-        },
-        onNetworkError: () {
-          fallbackErrorMessage = networkErrorMessage;
-        },
-      );
+      // ب + ج) الانتقال تلقائياً إلى Gemini (gemini-3.8-flash ثم gemini-flash-lite-latest)
+      // سواء عند فشل Groq أو عند تفعيل forceGemini
+      final String trimmedGeminiKey = apiKey.trim();
+      if (trimmedGeminiKey.isEmpty) {
+        lastError = 'فحص المفتاح: CLOUD_API_KEY فارغ ولم يُمرر أثناء التشغيل';
+        debugPrint(lastError);
+      } else {
+        final Map<String, dynamic> geminiPayload = <String, dynamic>{
+          'systemInstruction': <String, dynamic>{
+            'parts': <Map<String, dynamic>>[
+              <String, dynamic>{'text': systemInstruction},
+            ],
+          },
+          'contents': <Map<String, dynamic>>[
+            <String, dynamic>{
+              'role': 'user',
+              'parts': <Map<String, dynamic>>[
+                <String, dynamic>{'text': prompt},
+                <String, dynamic>{
+                  'inlineData': <String, dynamic>{
+                    'mimeType': 'image/jpeg',
+                    'data': base64Image,
+                  },
+                },
+              ],
+            },
+          ],
+          'generationConfig': <String, dynamic>{
+            'temperature': 0.2,
+            'maxOutputTokens': 512,
+          },
+        };
 
-      if (groqText != null && groqText.isNotEmpty) {
-        lastError = null;
-        lastProvider = 'Groq Vision';
-        return groqText;
+        final String encodedGeminiBody = jsonEncode(geminiPayload);
+        final List<String> modelsToTry = _buildModelSequence();
+
+        for (int i = 0; i < modelsToTry.length; i++) {
+          final String currentModel = modelsToTry[i];
+          final Uri endpointUri = _buildEndpointUri(
+            model: currentModel,
+            key: trimmedGeminiKey,
+            isPrimaryModel: i == 0,
+          );
+
+          try {
+            final http.Response response = await _httpClient
+                .post(
+                  endpointUri,
+                  headers: <String, String>{
+                    'Content-Type': 'application/json; charset=utf-8',
+                    'X-goog-api-key': trimmedGeminiKey,
+                  },
+                  body: encodedGeminiBody,
+                )
+                .timeout(requestTimeout);
+
+            if (response.statusCode == 200) {
+              final String? extractedText = _extractTextFromResponse(
+                response.bodyBytes,
+              );
+              if (extractedText != null && extractedText.isNotEmpty) {
+                lastError = null;
+                lastProvider = _providerNameForGeminiModel(currentModel);
+                return extractedText;
+              }
+              final String finishReason = _extractFinishReason(
+                response.bodyBytes,
+              );
+              lastError = 'فحص الاستجابة: الرد فارغ بسبب $finishReason';
+              debugPrint(lastError);
+              fallbackErrorMessage = generalErrorMessage;
+              continue;
+            }
+
+            final String errorMessage = _extractErrorMessage(
+              response.bodyBytes,
+              response.body,
+            );
+            lastError = 'فحص السيرفر (${response.statusCode}): $errorMessage';
+            debugPrint(lastError);
+
+            if (response.statusCode == 503 ||
+                response.statusCode == 429 ||
+                response.statusCode >= 500) {
+              fallbackErrorMessage = serverBusyErrorMessage;
+            } else {
+              fallbackErrorMessage = generalErrorMessage;
+            }
+            // الانتقال تلقائياً للنموذج البديل التالي في سلسلة Gemini
+            continue;
+          } on TimeoutException catch (e) {
+            lastError = 'فحص الشبكة/VPN: $e';
+            debugPrint(lastError);
+            fallbackErrorMessage = networkErrorMessage;
+            continue;
+          } catch (e) {
+            lastError = 'فحص الشبكة/VPN: $e';
+            debugPrint(lastError);
+            fallbackErrorMessage = networkErrorMessage;
+            continue;
+          }
+        }
       }
     } catch (e) {
       lastError = 'فحص الشبكة/VPN: $e';
@@ -269,6 +270,7 @@ class CloudAssistantService {
       fallbackErrorMessage = networkErrorMessage;
     }
 
+    // د) إرجاع رسالة خطأ عربية واضحة ومناسبة للنطق الصوتي عند فشل جميع المحاولات
     return fallbackErrorMessage;
   }
 
