@@ -7,31 +7,30 @@ environment:
   sdk: ">=3.3.0 <4.0.0"
   flutter: ">=3.22.0"
 
-dev_dependencies:
-  flutter_test:
-    sdk: flutter
-    
 dependencies:
   flutter:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
 
-  # --- النطق والاهتزاز (TTS + Haptics) ---
-  flutter_tts: ^4.2.0
+  cupertino_icons: ^1.0.8
 
-  # --- الكاميرا والأذونات ---
+  # --- الشبكة (المساعد السحابي) ---
+  http: ^1.6.0
+
+  # --- النطق والاهتزاز والصوت (TTS + STT + Audio) ---
+  flutter_tts: ^4.2.5
+  speech_to_text: ^7.4.0
+  audioplayers: ^6.1.0
+
+  # --- الكاميرا، الصور والأذونات ---
   camera: ^0.11.0+2
+  image_picker: ^1.1.2
+  flutter_image_compress: ^2.5.1
   permission_handler: ^11.3.1
-
-  # --- إدخال صوتي لسؤال المساعد السحابي ---
-  speech_to_text: ^7.0.0
 
   # --- تخزين الإعدادات وقائمة العائلة محلياً ---
   shared_preferences: ^2.3.3
-
-  # --- الشبكة (المساعد السحابي) ---
-  http: ^1.2.2
 
   # --- العون العائلي: اتصال / رسالة / مشاركة رمز الدعوة / الموقع ---
   url_launcher: ^6.3.1
@@ -46,16 +45,22 @@ dependencies:
   # ---------------------------------------------------------------------------
   # tflite_flutter: ^0.11.0
 
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+
 flutter:
   uses-material-design: true
 
+  assets:
+    - assets/audio/
   # ---------------------------------------------------------------------------
-  # TODO (الأصول assets): لا يوجد مجلد assets في هذا المستودع عمداً حتى لا يفشل
-  # البناء. عند جاهزية النموذج:
+  # TODO (الأصول assets):
+  # عند جاهزية النموذج:
   #   1) أنشئ المجلد:  assets/models/
   #   2) ضع داخله الملفين:  model.tflite  و  labels.txt  (اسم فئة في كل سطر)
   #   3) فك التعليق عن الأسطر التالية ثم نفّذ flutter pub get
   # ---------------------------------------------------------------------------
-  # assets:
   #   - assets/models/model.tflite
   #   - assets/models/labels.txt
