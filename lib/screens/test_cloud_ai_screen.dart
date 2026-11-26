@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../services/cloud_assistant_service.dart';
+import '../services/local_audio_alert_service.dart';
 import '../services/stt_service.dart';
 import '../services/tts_service.dart';
 
@@ -18,6 +19,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
   final CloudAssistantService _cloudAssistantService = CloudAssistantService();
   final TtsService _ttsService = TtsService();
   final SttService _sttService = SttService();
+  final LocalAudioAlertService _audioAlertService = LocalAudioAlertService();
   final ImagePicker _imagePicker = ImagePicker();
   final TextEditingController _questionController = TextEditingController(
     text: 'ماذا يوجد أمامي؟',
@@ -36,6 +38,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
     _ttsService.stop();
     _sttService.stopListening();
     _questionController.dispose();
+    _audioAlertService.dispose();
     super.dispose();
   }
 
@@ -55,6 +58,12 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
       }
     } catch (e) {
       if (!mounted) return;
+      await _audioAlertService.playAlertThenSpeak(
+        'assets/audio/error_alert.wav',
+        'تعذر اختيار الصورة',
+        _ttsService,
+      );
+      if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content: Text('تعذر اختيار الصورة: $e')),
       );
@@ -67,7 +76,11 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text(alertMessage)),
       );
-      _ttsService.speak(alertMessage);
+      _audioAlertService.playAlertThenSpeak(
+        'assets/audio/error_alert.wav',
+        alertMessage,
+        _ttsService,
+      );
       return false;
     }
     return true;
@@ -90,9 +103,16 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text(micError)),
       );
-      await _ttsService.speak(micError);
+      await _audioAlertService.playAlertThenSpeak(
+        'assets/audio/error_alert.wav',
+        micError,
+        _ttsService,
+      );
       return;
     }
+
+    // تشغيل نغمة بدء الاستماع
+    await _audioAlertService.playAlert('assets/audio/listen_start.wav');
 
     _spokenText = '';
     setState(() {
@@ -111,9 +131,14 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
           );
         });
       },
-      onDone: () {
+      onDone: () async {
         if (!mounted) return;
         final String capturedQuestion = _spokenText.trim();
+
+        // تشغيل نغمة انتهاء الاستماع
+        await _audioAlertService.playAlert('assets/audio/listen_stop.wav');
+
+        if (!mounted) return;
         setState(() {
           _isListening = false;
         });
@@ -136,7 +161,12 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
     }
   }
 
-  Future<void> _handleReadText() async {
+  /// تنفيذ طلب تحليل صورة عام مع تشغيل نغمات التنبيه ومعالجة الأخطاء صوتياً
+  Future<void> _executeAnalysis({
+    required String actionTitle,
+    required Future<String> Function() analysisCall,
+    String? spokenPreMessage,
+  }) async {
     await _cancelActiveListeningIfNeeded();
     if (!_ensureImageSelected()) return;
 
@@ -146,17 +176,19 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
     setState(() {
       _isLoading = true;
       _lastResponseText = null;
-      _lastActionTitle = 'قراءة النص';
+      _lastActionTitle = actionTitle;
       _cloudAssistantService.lastError = null;
       _cloudAssistantService.lastProvider = null;
     });
 
-    final Future<String> requestFuture = _cloudAssistantService.readText(
-      _selectedImageBytes!,
-      forceGemini: _forceGemini,
+    // تشغيل نغمة التحليل ثم نطق رسالة ما قبل التحليل
+    final Future<String> requestFuture = analysisCall();
+    await _audioAlertService.playAlertThenSpeak(
+      'assets/audio/processing.wav',
+      spokenPreMessage ?? 'جاري التحليل',
+      _ttsService,
     );
 
-    await _ttsService.speak('جاري تحليل الصورة');
     final String result = await requestFuture;
 
     if (!mounted) return;
@@ -165,7 +197,31 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
       _lastResponseText = result;
     });
 
-    await _ttsService.speak(result);
+    // التحقق من كونها رسالة خطأ (فشل اتصال أو خدمة مشغولة)
+    final bool isError = result == CloudAssistantService.networkErrorMessage ||
+        result == CloudAssistantService.serverBusyErrorMessage ||
+        result == CloudAssistantService.generalErrorMessage;
+
+    if (isError) {
+      await _audioAlertService.playAlertThenSpeak(
+        'assets/audio/error_alert.wav',
+        result,
+        _ttsService,
+      );
+    } else {
+      await _ttsService.speak(result);
+    }
+  }
+
+  Future<void> _handleReadText() async {
+    await _executeAnalysis(
+      actionTitle: 'قراءة النص',
+      analysisCall: () => _cloudAssistantService.readText(
+        _selectedImageBytes!,
+        forceGemini: _forceGemini,
+      ),
+      spokenPreMessage: 'جاري تحليل الصورة',
+    );
   }
 
   Future<void> _handleDescribeScene() async {
@@ -174,42 +230,41 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
   }
 
   Future<void> _submitDescribeScene({String? userQuestion}) async {
-    if (!_ensureImageSelected()) return;
-
     final String trimmedQuestion = (userQuestion ?? '').trim();
 
-    await _ttsService.stop();
-    if (!mounted) return;
-
-    setState(() {
-      _isLoading = true;
-      _lastResponseText = null;
-      _lastActionTitle = 'وصف المشهد';
-      _cloudAssistantService.lastError = null;
-      _cloudAssistantService.lastProvider = null;
-    });
-
-    final Future<String> requestFuture = _cloudAssistantService.describeScene(
-      _selectedImageBytes!,
-      userQuestion: trimmedQuestion.isNotEmpty ? trimmedQuestion : null,
-      forceGemini: _forceGemini,
+    await _executeAnalysis(
+      actionTitle: 'وصف المشهد',
+      analysisCall: () => _cloudAssistantService.describeScene(
+        _selectedImageBytes!,
+        userQuestion: trimmedQuestion.isNotEmpty ? trimmedQuestion : null,
+        forceGemini: _forceGemini,
+      ),
+      spokenPreMessage: trimmedQuestion.isNotEmpty
+          ? 'سؤالك هو: $trimmedQuestion. جاري التحليل'
+          : 'جاري تحليل الصورة',
     );
+  }
 
-    if (trimmedQuestion.isNotEmpty) {
-      await _ttsService.speak('سؤالك هو: $trimmedQuestion. جاري التحليل');
-    } else {
-      await _ttsService.speak('جاري تحليل الصورة');
-    }
+  Future<void> _handleReadMedicine() async {
+    await _executeAnalysis(
+      actionTitle: 'قراءة دواء',
+      analysisCall: () => _cloudAssistantService.readMedicine(
+        _selectedImageBytes!,
+        forceGemini: _forceGemini,
+      ),
+      spokenPreMessage: 'جاري قراءة علبة الدواء',
+    );
+  }
 
-    final String result = await requestFuture;
-
-    if (!mounted) return;
-    setState(() {
-      _isLoading = false;
-      _lastResponseText = result;
-    });
-
-    await _ttsService.speak(result);
+  Future<void> _handleReadInvoice() async {
+    await _executeAnalysis(
+      actionTitle: 'قراءة فاتورة',
+      analysisCall: () => _cloudAssistantService.readInvoice(
+        _selectedImageBytes!,
+        forceGemini: _forceGemini,
+      ),
+      spokenPreMessage: 'جاري قراءة الفاتورة',
+    );
   }
 
   @override
@@ -375,6 +430,7 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                 ],
               ),
               const SizedBox(height: 16),
+              // الصف الأول: قراءة النص + وصف المشهد
               Row(
                 children: [
                   Expanded(
@@ -402,6 +458,53 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                         padding: EdgeInsets.symmetric(vertical: 12),
                         child: Text(
                           'وصف المشهد',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              // الصف الثاني: قراءة دواء + قراءة فاتورة
+              Row(
+                children: [
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _isLoading ? null : _handleReadMedicine,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.teal,
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: const Icon(Icons.medication_outlined),
+                      label: const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: Text(
+                          'قراءة دواء',
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton.icon(
+                      onPressed: _isLoading ? null : _handleReadInvoice,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: Colors.indigo,
+                        foregroundColor: Colors.white,
+                      ),
+                      icon: const Icon(Icons.receipt_long_outlined),
+                      label: const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 12),
+                        child: Text(
+                          'قراءة فاتورة',
                           style: TextStyle(
                             fontSize: 16,
                             fontWeight: FontWeight.bold,
