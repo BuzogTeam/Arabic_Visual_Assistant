@@ -35,22 +35,25 @@
    - `families/{familyId}`: رمز الدعوة `inviteCode`، معرّف الكفيف `blindUserId`، وقائمة الأعضاء.
    - `help_requests/{requestId}`: الطلبات النشطة وحالاتها (`pending`, `accepted`, `blind_approved`, `connected`, `timeout`, `ended`).
 
-### 4. تفعيل الإشعارات (Firebase Cloud Messaging - FCM)
-1. في **Project Settings -> Cloud Messaging**: تأكد من تفعيل **Cloud Messaging API (V1)**.
-2. **صوت الإشعار المميز (مهم جداً):**
-   - جهّز ملف صوتي واضح ومميز بصيغة `.mp3` أو `.wav` (مثلاً `family_alert.mp3` مدته 3-5 ثوانٍ).
+### 4. تفعيل الإشعارات عبر OneSignal (بدلاً من Cloud Functions — مجاني 100% بدون بطاقة)
+> باستخدام **OneSignal**، يبقى مشروع Firebase على الخطة المجانية (**Spark Plan**) دون الحاجة لترقية الحساب أو كتابة Cloud Functions.
+
+1. أنشئ حساباً مجانياً في [OneSignal](https://onesignal.com/) وأنشئ تطبيقاً جديداً (مثلاً `Basira Family`).
+2. **ربط Android بـ OneSignal:**
+   - من Firebase Console: ادخل إلى **Project Settings -> Service Accounts -> Generate new private key** لتحميل ملف JSON الخاص بحساب الخدمة.
+   - في OneSignal: اختر **Google Android (FCM)** وارفع ملف JSON.
+3. **ربط iOS بـ OneSignal (عند البناء لـ iOS):**
+   - ارفع شهادة **APNs Key (.p8)** من حساب Apple Developer داخل إعدادات Apple iOS في OneSignal.
+4. **إعداد الصوت المميز للإشعار:**
+   - جهّز ملفاً صوتياً واضحاً ومميزاً (مثل `family_alert.mp3` أو `.wav` مدته 3-5 ثوانٍ).
    - لـ **Android**: ضع الملف داخل `android/app/src/main/res/raw/family_alert.mp3`.
    - لـ **iOS**: ضع الملف داخل مجلد `ios/Runner/` وأضفه عبر Xcode كـ Bundle Resource، وفعّل **Push Notifications** و **Background Modes (Remote notifications)** في Xcode.
-
-### 5. تفعيل Cloud Functions (لإرسال الإشعارات وتحديث الحالات تلقائياً)
-> *ملاحظة: يتطلب Cloud Functions ترقية الخطة إلى **Blaze (Pay as you go)** في Firebase، وهي مجانية تماماً ضمن الحد الشهري الضخم (2 مليون استدعاء مجاني شهرياً).*
-1. شغّل تهيئة Functions في مجلد جانبي أو داخل المشروع:
-   ```bash
-   firebase init functions
-   ```
-2. ستتولى الـ Cloud Function المهمتين التاليتين تلقائياً:
-   - عند إنشاء مستند في `help_requests`: إرسال إشعار FCM بصوت `family_alert` للأفراد المتاحين فقط (`isAvailable == true`).
-   - عند تغيير حالة الطلب إلى `accepted`: إرسال إشعار تحديث صامت (أو تحديث رسالة الإشعار) لبقية الأفراد لإعلامهم أن *"فلاناً استجاب للمساعدة"*.
+   - في لوحة تحكم OneSignal: أنشئ **Notification Category / Channel** باسم `family_help_high_priority` واضبط الصوت المخصص ليكون `family_alert` والأولوية **Urgent / High**.
+5. **نسخ المفاتيح:**
+   - من **Settings -> Keys & IDs** في OneSignal انسخ:
+     - **OneSignal App ID**
+     - **REST API Key**
+   - أضفهما في `lib/config/api_keys.dart` (ملاحظة: لأغراض الـ MVP/الهاكاثون يمكن استخدامه مباشرة، وللإنتاج يُفضل إخفاء الـ REST Key خلف Proxy بسيط لاحقاً).
 
 ---
 
@@ -75,6 +78,7 @@
 
 ## قائمة التحقق السريعة قبل تشغيل وكلاء الذكاء الاصطناعي:
 - [ ] تم تشغيل `flutterfire configure` وتوليد `lib/firebase_options.dart`.
-- [ ] تم تفعيل Anonymous Auth و Firestore Database في Firebase.
-- [ ] تم توفير ملف الصوت المميز `family_alert.mp3`.
-- [ ] تم نسخ **Agora App ID** وإضافته في `lib/config/api_keys.dart`.
+- [ ] تم تفعيل Anonymous Auth و Firestore Database في Firebase (خطة Spark المجانية).
+- [ ] تم إنشاء تطبيق OneSignal وربطه بملف Service Account من Firebase.
+- [ ] تم توفير ملف الصوت المميز `family_alert.mp3` وإعداد القناة في OneSignal.
+- [ ] تم نسخ **OneSignal App ID** و **REST API Key** و **Agora App ID** وإضافتهم في `lib/config/api_keys.dart`.

@@ -22,6 +22,8 @@
 | :--- | :--- | :--- | :--- |
 | **0. التجهيز السحابي** | [CLOUD_SETUP_GUIDE.md](CLOUD_SETUP_GUIDE.md) | تجهيز Firebase (Auth, Firestore, FCM, Functions) + Agora App ID + ملف الصوت | يقوم بها المطور يدوياً قبل البرمجة |
 | **1. الوكيل الأول** | [AI_AGENT_1_BACKEND_AND_DATA.md](AI_AGENT_1_BACKEND_AND_DATA.md) | نماذج البيانات، خدمة Firestore/FCM، القبول الذري (Transaction)، وحالة التوفر | يعتمد على المرحلة 0 |
+| **0. التجهيز السحابي** | [CLOUD_SETUP_GUIDE.md](CLOUD_SETUP_GUIDE.md) | تجهيز Firebase (Spark: Auth + Firestore) + OneSignal + Agora App ID + ملف الصوت | يقوم بها المطور يدوياً قبل البرمجة |
+| **1. الوكيل الأول** | [AI_AGENT_1_BACKEND_AND_DATA.md](AI_AGENT_1_BACKEND_AND_DATA.md) | نماذج البيانات، خدمة Firestore، إشعارات OneSignal، القبول الذري (Transaction)، وحالة التوفر | يعتمد على المرحلة 0 |
 | **2. الوكيل الثاني** | [AI_AGENT_2_VIDEO_AUDIO_WEBRTC.md](AI_AGENT_2_VIDEO_AUDIO_WEBRTC.md) | خدمة البث المرئي والصوتي (`LiveHelpCallService`) عبر Agora والتحكم بالكشاف | يعتمد على المرحلة 0 |
 | **3. الوكيل الثالث** | [AI_AGENT_3_UI_ACCESSIBILITY.md](AI_AGENT_3_UI_ACCESSIBILITY.md) | شاشات الكفيف (الطلب، الموافقة، البث) وشاشات العائلة مع دعم TalkBack/TTS | يعتمد على الوكيل 1 و 2 |
 | **4. المراجعة والاختبار** | — | اختبار السيناريو الكامل على جهازين فعليين (كفيف + فرد عائلة) | بعد المرحلة 3 |
