@@ -5,7 +5,7 @@ void main() {
   testWidgets('TestCloudAiScreen renders key controls', (
     WidgetTester tester,
   ) async {
-    await tester.pumpWidget(const MyApp());
+    await tester.pumpWidget(const ShiraaApp());
 
     expect(find.text('اختبار الذكاء السحابي (Groq Vision)'), findsOneWidget);
     expect(find.text('التقاط صورة بالكاميرا'), findsOneWidget);
