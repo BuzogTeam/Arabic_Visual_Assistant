@@ -40,7 +40,7 @@ dependencies:
   firebase_auth: ^5.6.0
   cloud_firestore: ^5.6.0
   onesignal_flutter: ^5.2.6
-# agora_rtc_engine: ^6.3.2
+  agora_rtc_engine: ^6.3.2
   wakelock_plus: ^1.2.8
 
   # ---------------------------------------------------------------------------
