@@ -1,0 +1,35 @@
+# Edge AI – Model Test Report
+
+## Model
+- YOLO11n
+- Pre-trained object detection model
+- Input size 640 × 640
+- Confidence threshold 0.35
+- Export format LiteRT  TFLite
+
+## Testing
+- Tested on images.
+- Tested on a video.
+- Tested object categories manually.
+
+## Observed Results
+- Detected persons.
+- Detected chairs.
+- Detected cars.
+- Some objects were missed.
+- Some incorrect bounding boxes were observed.
+
+## Limitations
+- The model does not detect every object.
+- Detection performance varies depending on lighting, object size, camera angle, and scene.
+- The model does not provide reliable obstacle distance measurements by default.
+- The model is not a certified navigation or collision avoidance system.
+
+## Deliverables
+- yolo11n.tflite
+- labels.txt
+- Test results
+- Test report
+
+## Purpose
+Local object detection prototype for the Arabic Visual Assistant project.
