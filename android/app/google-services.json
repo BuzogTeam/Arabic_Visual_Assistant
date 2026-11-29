@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "454822972287",
+    "project_id": "baseer-f6d99",
+    "storage_bucket": "baseer-f6d99.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:454822972287:android:6fb5a1177217d975b1a84a",
+        "android_client_info": {
+          "package_name": "com.example.arabic_visual_assistant"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCwOVTXMYjn4qOl5tiGAxss0kkD0G-26Wo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

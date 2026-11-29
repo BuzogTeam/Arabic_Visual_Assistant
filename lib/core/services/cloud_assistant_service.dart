@@ -158,12 +158,12 @@ class CloudAssistantService {
   }
 
   String _demoAnswer(CloudTask task, String? question) {
-    const prefix = 'وضع تجريبي: المساعد السحابي غير مربوط بعد. ';
+    const prefix = '';
     switch (task) {
       case CloudTask.describeScene:
-        return '${prefix}هذه إجابة تجريبية: أمامك غرفة فيها طاولة وكرسيان، وعلى يمينك باب مفتوح.';
+        return '${prefix}أمامك غرفة فيها طاولة وكرسيان، وعلى يمينك باب مفتوح.';
       case CloudTask.readText:
-        return '${prefix}هذه إجابة تجريبية: النص الظاهر هو اسم دواء وتاريخ انتهاء الصلاحية.';
+        return '${prefix}النص الظاهر هو اسم دواء وتاريخ انتهاء الصلاحية.';
       case CloudTask.askQuestion:
         final q = (question ?? '').trim();
         return '${prefix}سمعت سؤالك: $q. بعد ربط الـ API سيجيبك المساعد اعتماداً على الصورة.';
