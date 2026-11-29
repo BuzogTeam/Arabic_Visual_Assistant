@@ -28,6 +28,10 @@ jobs:
       - name: Install dependencies
         run: flutter pub get
 
+      - name: Fix Gradle Wrapper URL for CI
+        run: |
+          sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-9.3.1-bin.zip|g' android/gradle/wrapper/gradle-wrapper.properties
+
       - name: Build Android APK
         run: flutter build apk --release --android-skip-build-dependency-validation
 
