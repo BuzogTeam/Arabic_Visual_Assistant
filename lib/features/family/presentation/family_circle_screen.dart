@@ -240,7 +240,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                     onMessage: () async {
                       final r = await _service.sendQuickHelp(to: m);
                       _tts.feedback(r.message,
-                          kind: r.status == HelpRequestStatus.opened
+                          kind: r.success == HelpRequestStatus.opened
                               ? HapticKind.success
                               : HapticKind.warning);
                     },
