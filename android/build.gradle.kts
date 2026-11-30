@@ -22,13 +22,17 @@ subprojects {
 
 gradle.projectsEvaluated {
     subprojects {
-        tasks.withType<JavaCompile>().configureEach {
-            sourceCompatibility = "17"
-            targetCompatibility = "17"
-        }
+        val javaTask = tasks.withType<JavaCompile>().firstOrNull()
+        val target = javaTask?.targetCompatibility ?: "17"
         tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
             compilerOptions {
-                jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+                jvmTarget.set(
+                    if (target == "1.8" || target == "8") {
+                        org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8
+                    } else {
+                        org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+                    }
+                )
             }
         }
     }
