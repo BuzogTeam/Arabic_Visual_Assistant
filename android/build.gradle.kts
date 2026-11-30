@@ -17,7 +17,20 @@ subprojects {
 }
 
 subprojects {
-    afterEvaluate {
+    plugins.withId("com.android.library") {
+        afterEvaluate {
+            extensions.configure<com.android.build.api.dsl.LibraryExtension>("android") {
+                compileOptions {
+                    sourceCompatibility = JavaVersion.VERSION_17
+                    targetCompatibility = JavaVersion.VERSION_17
+                }
+            }
+        }
+    }
+}
+
+gradle.projectsEvaluated {
+    subprojects {
         tasks.withType<JavaCompile>().configureEach {
             sourceCompatibility = "17"
             targetCompatibility = "17"
