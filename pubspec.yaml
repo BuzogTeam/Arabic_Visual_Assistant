@@ -55,12 +55,5 @@ flutter:
 
   assets:
     - assets/audio/
-  # ---------------------------------------------------------------------------
-  # TODO (الأصول assets):
-  # عند جاهزية النموذج:
-  #   1) أنشئ المجلد:  assets/models/
-  #   2) ضع داخله الملفين:  model.tflite  و  labels.txt  (اسم فئة في كل سطر)
-  #   3) فك التعليق عن الأسطر التالية ثم نفّذ flutter pub get
-  # ---------------------------------------------------------------------------
-  #   - assets/models/model.tflite
-  #   - assets/models/labels.txt
+    - assets/models/model.tflite
+    - assets/models/labels.txt
