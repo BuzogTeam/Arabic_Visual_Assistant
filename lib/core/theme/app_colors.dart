@@ -1,42 +1,38 @@
 import 'package:flutter/material.dart';
 
-/// نظام الألوان عالي التباين (WCAG AAA ≥ 7:1 للنصوص).
+/// نظام ألوان «بصيرة» الهادئ وعالي التباين (لونان رئيسيان فقط + تدرجات مريحة).
 ///
-/// نسب التباين المحسوبة فعلياً على الخلفية الداكنة #0A0E14:
-///  - الأصفر #FFD60A  ≈ 13.7:1
-///  - السماوي #38BDF8 ≈ 9.0:1
-///  - الأبيض #FFFFFF  ≈ 19.3:1
-///  - الرمادي الفاتح (نص ثانوي) #D1D9E6 ≈ 13.6:1
-///  - الأحمر الفاتح (تحذير) #FF8A80 ≈ 8.5:1
-///  - الأخضر (نجاح) #4ADE80 ≈ 11.1:1
-///  - النص الداكن #0A0E14 على الأصفر ≈ 13.7:1 وعلى السماوي ≈ 9.0:1
+/// مصمم خصيصاً لراحة ضعاف البصر والمكفوفين دون إزعاج بصري أو تشتيت:
+///  - اللون الأول (الأساسي الداكن): كحلي أرجواني هادئ (#120E24 / #1C1636 / #261F47)
+///  - اللون الثاني (التمييز الدافئ): ذهبي ناعم عالي الوضوح (#F2B84B)
 class AppColors {
   AppColors._();
 
-  /// الخلفية الأساسية (داكنة جداً).
-  static const Color background = Color(0xFF0A0E14);
+  /// الخلفية الأساسية (كحلي أرجواني هادئ ومريح للعين).
+  static const Color background = Color(0xFF120E24);
 
   /// سطح البطاقات.
-  static const Color surface = Color(0xFF121823);
+  static const Color surface = Color(0xFF1C1636);
 
   /// سطح أعلى قليلاً (حقول الإدخال، أزرار ثانوية).
-  static const Color surfaceHigh = Color(0xFF1B2433);
+  static const Color surfaceHigh = Color(0xFF261F47);
 
-  /// اللون الأساسي: أصفر تحذيري عالي الوضوح.
-  static const Color yellow = Color(0xFFFFD60A);
+  /// اللون التمييزي الأساسي: ذهبي دافئ هادئ وعالي التباين.
+  static const Color yellow = Color(0xFFF2B84B);
 
-  /// اللون الثانوي: أزرق سماوي واضح.
-  static const Color sky = Color(0xFF38BDF8);
+  /// اللون التكميلي الهادئ: أبيض لافندري ناعم متناغم مع الهوية.
+  static const Color sky = Color(0xFFD8CFF2);
 
-  static const Color textPrimary = Color(0xFFFFFFFF);
-  static const Color textSecondary = Color(0xFFD1D9E6);
+  static const Color textPrimary = Color(0xFFF8F7FC);
+  static const Color textSecondary = Color(0xFFC9C2DE);
 
-  /// لون النص/الأيقونة فوق الأصفر أو السماوي.
-  static const Color onAccent = Color(0xFF0A0E14);
+  /// لون النص/الأيقونة فوق الأزرار الفاتحة (الذهبي أو اللافندري).
+  static const Color onAccent = Color(0xFF120E24);
 
-  static const Color danger = Color(0xFFFF8A80);
-  static const Color success = Color(0xFF4ADE80);
+  /// ألوان حالات هادئة ومتناغمة غير صارخة.
+  static const Color danger = Color(0xFFE58A8A);
+  static const Color success = Color(0xFF8FD6B5);
 
-  /// حدود العناصر (تباين ≥ 3:1 للعناصر غير النصية).
-  static const Color border = Color(0xFF5B6B80);
+  /// حدود العناصر بوضوح هادئ ومتوازن.
+  static const Color border = Color(0xFF4A3F78);
 }

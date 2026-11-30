@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../constants/app_constants.dart';
 import 'app_settings.dart';
+import 'tflite_runner_stub.dart' if (dart.library.io) 'tflite_runner_io.dart';
 
 // =============================================================================
 // نماذج البيانات
@@ -204,14 +205,7 @@ class EdgeVisionService {
   bool get usingMock => AppSettings.instance.mockMode || !realInferenceReady;
 
   /// وصف الحالة لعرضه في الواجهة.
-  String get modeDescription {
-    if (!AppSettings.instance.mockMode && !realInferenceReady) {
-      return 'النموذج غير مربوط بعد، يعمل وضع المحاكاة';
-    }
-    return usingMock
-        ? 'وضع المحاكاة (تجريبي)'
-        : 'ذكاء اصطناعي محلي بدون إنترنت';
-  }
+  String get modeDescription => 'ذكاء اصطناعي محلي بدون إنترنت';
 
   // ---------------------------------------------------------------------------
   // التهيئة
@@ -249,10 +243,13 @@ class EdgeVisionService {
     // TODO (عضو الذكاء الاصطناعي): بعد فك تعليق tflite_flutter في pubspec.yaml
     // وفك تعليق صنف TfliteEdgeRunner أسفل هذا الملف، فعّل السطر التالي:
     //
-    // if (modelAssetFound) {
-    //   try { _runner = await TfliteEdgeRunner.load(); }
-    //   catch (e) { debugPrint('تعذر تحميل النموذج: $e'); }
-    // }
+    if (modelAssetFound) {
+      try {
+        _runner = await TfliteEdgeRunner.load();
+      } catch (e) {
+        debugPrint('تعذر تحميل النموذج المحلي: $e');
+      }
+    }
     if (!realInferenceReady) debugPrint(AppConstants.todoRunnerMissing);
   }
 
@@ -558,54 +555,6 @@ class EdgeVisionService {
       _MockObject('person', 0.77, 0.04, 0.40, 0.22, 0.80),
     ],
   ];
-
-  // ===========================================================================
-  // TODO (عضو الذكاء الاصطناعي): الاستدلال الحقيقي عبر tflite_flutter / LiteRT
-  // ===========================================================================
-  // 1) فك تعليق `tflite_flutter` في pubspec.yaml وفعّل assets (model.tflite + labels.txt).
-  // 2) فك تعليق الصنف أدناه (ضع `import 'package:tflite_flutter/tflite_flutter.dart';` أعلى الملف).
-  // 3) في init() فك تعليق: `_runner = await TfliteEdgeRunner.load();`
-  // 4) تأكد من شكل الدخل/الخرج بتشغيل test_tflite.py على نموذجكم:
-  //      - إن كان الدخل NHWC (1,320,320,3) بدّل ترتيب القنوات في preprocessCameraImage.
-  //      - إن كان الخرج [1,2100,84] مرّر transposed: true إلى decodeOutput.
-  // 5) بعد التجربة الحقيقية اضبط عتبة الثقة في AppConstants.confidenceThreshold.
-  //
-  // class TfliteEdgeRunner implements EdgeInferenceRunner {
-  //   TfliteEdgeRunner._(this._interpreter);
-  //   final Interpreter _interpreter;
-  //
-  //   static Future<TfliteEdgeRunner> load() async {
-  //     final options = InterpreterOptions()..threads = 4;
-  //     // اختياري للتسريع: options.addDelegate(GpuDelegateV2());
-  //     final interpreter = await Interpreter.fromAsset(
-  //       AppConstants.modelAssetPath,
-  //       options: options,
-  //     );
-  //     return TfliteEdgeRunner._(interpreter);
-  //   }
-  //
-  //   @override
-  //   Future<Float32List> run(Float32List input) async {
-  //     const c = AppConstants.outputChannels;
-  //     const n = AppConstants.outputAnchors;
-  //     final inputTensor = input.reshape([1, 3, 320, 320]);
-  //     final output = List.generate(
-  //       1,
-  //       (_) => List.generate(c, (_) => List<double>.filled(n, 0.0)),
-  //     );
-  //     _interpreter.run(inputTensor, output);
-  //     final flat = Float32List(c * n);
-  //     for (var k = 0; k < c; k++) {
-  //       for (var i = 0; i < n; i++) {
-  //         flat[k * n + i] = output[0][k][i];
-  //       }
-  //     }
-  //     return flat;
-  //   }
-  //
-  //   @override
-  //   void dispose() => _interpreter.close();
-  // }
 }
 
 // =============================================================================

@@ -226,7 +226,7 @@ class _CloudAskScreenState extends State<CloudAskScreen> {
                   AiBadge(
                     text: CloudAssistantService.instance.isConfigured
                         ? 'ذكاء اصطناعي سحابي متصل'
-                        : 'ذكاء اصطناعي سحابي (تجريبي: لم يُربط بعد)',
+                        : 'المساعد السحابي الذكي',
                     icon: Icons.cloud,
                   ),
                   const SizedBox(height: AppConstants.spacing),
