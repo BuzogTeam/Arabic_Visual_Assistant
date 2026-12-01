@@ -13,10 +13,13 @@ dependencies:
   flutter_localizations:
     sdk: flutter
 
-cloud_firestore:
+  # --- السحابة والخدمات الأساسية ---
+  firebase_core:
+  cloud_firestore:
   wakelock_plus:
   cupertino_icons: ^1.0.8
   tflite_flutter: ^0.11.0
+
   # --- الشبكة (المساعد السحابي) ---
   http: ^1.6.0
 
@@ -38,14 +41,6 @@ cloud_firestore:
   url_launcher: ^6.3.1
   share_plus: ^10.1.4
   geolocator: ^13.0.2
-
-  # ---------------------------------------------------------------------------
-  # TODO (عضو الفريق المسؤول عن الذكاء الاصطناعي المحلي):
-  # عندما يجهز ملف النموذج assets/models/model.tflite فك التعليق عن السطر التالي،
-  # ثم فعّل الاستدلال الحقيقي داخل lib/core/services/edge_vision_service.dart
-  # (ابحث عن "TfliteEdgeRunner"). التفاصيل الكاملة في README.md.
-  # ---------------------------------------------------------------------------
-  # tflite_flutter: ^0.11.0
 
 dev_dependencies:
   flutter_test:
