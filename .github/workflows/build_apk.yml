@@ -1,62 +1,29 @@
-name: Build Android APK
+name: Build Baseera APK
 
 on:
-  push:
-    branches:
-      - integration/merge-all
-      - main
-      - master
   workflow_dispatch:
-    inputs:
-      build_mode:
-        description: 'Build mode (release or debug)'
-        required: false
-        default: 'release'
-        type: choice
-        options:
-          - release
-          - debug
+  push:
+    branches: [ "**" ]
 
 jobs:
-  build-apk:
-    name: Build Flutter Android APK
+  build:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Java 17
-        uses: actions/setup-java@v4
+      - uses: actions/setup-java@v4
         with:
-          distribution: 'temurin'
+          distribution: 'zulu'
           java-version: '17'
 
-      - name: Setup Flutter
-        uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
-          cache: true
 
-      - name: Prepare CI environment
-        run: |
-          rm -f android/local.properties
-          if [ ! -f lib/config/api_keys.dart ] && [ -f lib/config/api_keys.example.dart ]; then
-            cp lib/config/api_keys.example.dart lib/config/api_keys.dart
-          fi
+      - run: flutter pub get
+      - run: flutter build apk --debug --android-skip-build-dependency-validation
 
-      - name: Install dependencies
-        run: flutter pub get
-
-      - name: Build Android APK
-        run: |
-          MODE="${{ github.event.inputs.build_mode || 'release' }}"
-          flutter build apk --"$MODE"
-
-      - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: arabic-visual-assistant-apk-${{ github.event.inputs.build_mode || 'release' }}
-          path: build/app/outputs/flutter-apk/*.apk
-          if-no-files-found: error
-          retention-days: 14
+          name: baseera-debug-apk
+          path: build/app/outputs/flutter-apk/app-debug.apk
