@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/services/camera_helper.dart';
@@ -114,7 +115,15 @@ class LiveVisionViewModel extends ChangeNotifier {
     _busy = true;
     _lastFrameMs = now;
     try {
-      final rotation = camera?.description.sensorOrientation ?? 90;
+      final desc = camera?.description;
+      final sensorOrientation = desc?.sensorOrientation ?? 90;
+      final deviceOrientation =
+          camera?.value.deviceOrientation ?? DeviceOrientation.portraitUp;
+      final rotation = EdgeVisionService.computeImageRotation(
+        sensorOrientation,
+        deviceOrientation,
+        lensDirection: desc?.lensDirection ?? CameraLensDirection.back,
+      );
       final result = await _vision.analyzeCameraImage(image, rotation);
       _apply(result);
     } catch (e) {
