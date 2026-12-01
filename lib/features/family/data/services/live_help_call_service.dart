@@ -57,6 +57,7 @@ class LiveHelpCallService {
   bool _isLeaving = false;
   bool _isDisposed = false;
   bool _blindMediaStarted = false;
+  bool _announcedConnected = false;
   int? _remoteUid;
 
   /// بث تغيّرات حالة الاتصال.
@@ -99,6 +100,7 @@ class LiveHelpCallService {
     _isBlindUser = true;
     _isLeaving = false;
     _blindMediaStarted = false;
+    _announcedConnected = false;
     _activeChannelId = channelId;
     _activeRequestId = requestId;
     if (helperName != null && helperName.trim().isNotEmpty) {
@@ -137,6 +139,7 @@ class LiveHelpCallService {
     if (_isDisposed) return;
     _isBlindUser = false;
     _isLeaving = false;
+    _announcedConnected = false;
     _activeChannelId = channelId;
     _activeRequestId = requestId;
 
@@ -150,7 +153,30 @@ class LiveHelpCallService {
     final hasPermissions = await _ensurePermissions(requireCamera: false);
     if (!hasPermissions) return;
 
+    if (requestId != null && requestId.isNotEmpty) {
+      _listenForHelperSessionEnd(requestId);
+    }
+
     await _startHelperAgoraSession(channelId: channelId, appId: resolvedAppId);
+  }
+
+  /// يستمع لتغيّر حالة الطلب في Firestore على جهاز المرافق لإنهاء المكالمة تلقائياً
+  /// فور إنهاء أو إلغاء الجلسة من طرف الكفيف (بدلاً من البقاء في حالة reconnecting).
+  void _listenForHelperSessionEnd(String requestId) {
+    _requestSub?.cancel();
+    _requestSub = _repo.streamHelpRequest(requestId).listen(
+      (model) async {
+        if (_isDisposed || _isLeaving || model == null) return;
+        if (model.status == HelpRequestStatus.ended ||
+            model.status == HelpRequestStatus.cancelled ||
+            model.status == HelpRequestStatus.timeout) {
+          await leaveCall();
+        }
+      },
+      onError: (Object e) {
+        debugPrint('LiveHelpCallService helper request stream error: $e');
+      },
+    );
   }
 
   /// كتم أو إلغاء كتم الميكروفون المحلي.
@@ -189,32 +215,37 @@ class LiveHelpCallService {
     if (_isLeaving) return;
     _isLeaving = true;
 
-    await _requestSub?.cancel();
-    _requestSub = null;
-    await _torchSub?.cancel();
-    _torchSub = null;
+    try {
+      await _requestSub?.cancel();
+      _requestSub = null;
+      await _torchSub?.cancel();
+      _torchSub = null;
 
-    await _releaseEngine();
-    await _disableWakelock();
+      await _releaseEngine();
+      await _disableWakelock();
 
-    final reqId = _activeRequestId;
-    _activeRequestId = null;
-    _activeChannelId = null;
-    _remoteUid = null;
-    _blindMediaStarted = false;
-    _isTorchOn = false;
-    _isMuted = false;
+      final reqId = _activeRequestId;
+      _activeRequestId = null;
+      _activeChannelId = null;
+      _remoteUid = null;
+      _blindMediaStarted = false;
+      _announcedConnected = false;
+      _isTorchOn = false;
+      _isMuted = false;
 
-    if (reqId != null && reqId.isNotEmpty) {
-      try {
-        await _repo.updateRequestStatus(reqId, HelpRequestStatus.ended);
-      } catch (e) {
-        debugPrint('LiveHelpCallService.leaveCall status update failed: $e');
+      if (reqId != null && reqId.isNotEmpty) {
+        try {
+          await _repo.updateRequestStatus(reqId, HelpRequestStatus.ended);
+        } catch (e) {
+          debugPrint('LiveHelpCallService.leaveCall status update failed: $e');
+        }
       }
-    }
 
-    _emitState(CallConnectionState.disconnected);
-    await _tts.feedback('انتهت جلسة المساعدة.', kind: HapticKind.tap);
+      _emitState(CallConnectionState.disconnected);
+      await _tts.feedback('انتهت جلسة المساعدة.', kind: HapticKind.tap);
+    } finally {
+      _isLeaving = false;
+    }
   }
 
   /// تحرير جميع الموارد والكاميرا لمنع تسرب الذاكرة أو التعارض مع `camera_helper.dart`.
@@ -363,18 +394,7 @@ class LiveHelpCallService {
       );
 
       await _enableWakelock();
-
-      try {
-        await _repo.updateRequestStatus(requestId, HelpRequestStatus.connected);
-      } catch (e) {
-        debugPrint('Failed to update status to connected: $e');
-      }
-
-      _emitState(CallConnectionState.connected);
-      await _tts.feedback(
-        'بدأ البث المباشر مع $_helperDisplayName، الكاميرا الخلفية تعمل الآن.',
-        kind: HapticKind.success,
-      );
+      // ننتظر رد النداء الفعلي onJoinChannelSuccess قبل بث connected والنطق للمستخدم.
     } catch (e) {
       debugPrint('LiveHelpCallService._startBlindAgoraSession failed: $e');
       _blindMediaStarted = false;
@@ -407,6 +427,8 @@ class LiveHelpCallService {
       );
       await engine.enableAudio();
       await engine.enableVideo();
+      // تعطيل الكاميرا المحلية للمساعد صراحةً حتى لا تُفتح كاميرا جهازه دون داعٍ.
+      await engine.enableLocalVideo(false);
 
       // المساعد يستقبل فيديو الكفيف فقط ويتحدث عبر الميكروفون دون بث كاميرته.
       await engine.joinChannel(
@@ -423,7 +445,7 @@ class LiveHelpCallService {
       );
 
       await _enableWakelock();
-      _emitState(CallConnectionState.connected);
+      // ننتظر رد النداء الفعلي onJoinChannelSuccess قبل بث connected.
     } catch (e) {
       debugPrint('LiveHelpCallService._startHelperAgoraSession failed: $e');
       await _releaseEngine();
@@ -452,6 +474,25 @@ class LiveHelpCallService {
           onJoinChannelSuccess: (RtcConnection connection, int elapsed) {
             if (_isDisposed || _isLeaving) return;
             _emitState(CallConnectionState.connected);
+            if (_isBlindUser && !_announcedConnected) {
+              _announcedConnected = true;
+              final reqId = _activeRequestId;
+              if (reqId != null && reqId.isNotEmpty) {
+                unawaited(
+                  _repo
+                      .updateRequestStatus(reqId, HelpRequestStatus.connected)
+                      .catchError((Object e) {
+                    debugPrint('Failed to update status to connected: $e');
+                  }),
+                );
+              }
+              unawaited(
+                _tts.feedback(
+                  'بدأ البث المباشر مع $_helperDisplayName، الكاميرا الخلفية تعمل الآن.',
+                  kind: HapticKind.success,
+                ),
+              );
+            }
           },
           onUserJoined: (RtcConnection connection, int remoteUid, int elapsed) {
             if (_isDisposed || _isLeaving) return;
@@ -513,6 +554,14 @@ class LiveHelpCallService {
           },
           onError: (ErrorCodeType err, String msg) {
             debugPrint('Agora onError($err): $msg');
+            if (_isDisposed || _isLeaving) return;
+            _emitState(CallConnectionState.failed);
+            unawaited(
+              _tts.feedback(
+                'تعذر الاتصال بالبث المباشر. تأكد من الاتصال بالإنترنت وإعدادات الخدمة.',
+                kind: HapticKind.warning,
+              ),
+            );
           },
         ),
       );

@@ -34,6 +34,41 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
   bool _isMuted = false;
   bool _isTorchOn = false;
   bool _ending = false;
+  bool _popped = false;
+
+  VideoViewController? _remoteVideoController;
+  RtcEngine? _controllerEngine;
+  int? _controllerRemoteUid;
+
+  void _safePop() {
+    if (_popped || !mounted) return;
+    _popped = true;
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  VideoViewController _getOrCreateVideoController(
+    RtcEngine engine,
+    int remoteUid,
+  ) {
+    if (_remoteVideoController != null &&
+        identical(_controllerEngine, engine) &&
+        _controllerRemoteUid == remoteUid) {
+      return _remoteVideoController!;
+    }
+    _remoteVideoController?.dispose();
+    _controllerEngine = engine;
+    _controllerRemoteUid = remoteUid;
+    _remoteVideoController = VideoViewController.remote(
+      rtcEngine: engine,
+      canvas: VideoCanvas(uid: remoteUid),
+      connection: RtcConnection(
+        channelId: widget.request.agoraChannelId,
+      ),
+    );
+    return _remoteVideoController!;
+  }
 
   @override
   void initState() {
@@ -43,11 +78,15 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
     _isMuted = callService.isMuted;
     _isTorchOn = callService.isTorchOn;
 
+    if (_connState == CallConnectionState.disconnected) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _safePop());
+    }
+
     _connSub = callService.connectionStateStream.listen((state) {
       if (!mounted) return;
       setState(() => _connState = state);
       if (state == CallConnectionState.disconnected && !_ending) {
-        Navigator.of(context).pop();
+        _safePop();
       }
     });
   }
@@ -72,14 +111,18 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
     if (_ending) return;
     setState(() => _ending = true);
     await _service.endLiveCall();
-    if (mounted) Navigator.of(context).pop();
+    _safePop();
   }
 
   @override
   void dispose() {
     _connSub?.cancel();
-    // تحرير موارد الكاميرا والصوت عند مغادرة شاشة المكالمة.
-    unawaited(_service.endLiveCall());
+    _remoteVideoController?.dispose();
+    _remoteVideoController = null;
+    // تحرير موارد الكاميرا والصوت عند مغادرة شاشة المكالمة إذا لم تكن قد أُنهيت بعد.
+    if (!_ending) {
+      unawaited(_service.endLiveCall());
+    }
     super.dispose();
   }
 
@@ -92,7 +135,14 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
     final remoteUid = callService.remoteUid;
     final hasVideo = engine != null && remoteUid != null;
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          unawaited(_endCall());
+        }
+      },
+      child: Scaffold(
       backgroundColor: AppColors.background,
       body: Stack(
         fit: StackFit.expand,
@@ -100,13 +150,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
           // عرض فيديو كاميرا الكفيف بملء الشاشة أو حالة التحميل/الخطأ
           if (hasVideo)
             AgoraVideoView(
-              controller: VideoViewController.remote(
-                rtcEngine: engine,
-                canvas: VideoCanvas(uid: remoteUid),
-                connection: RtcConnection(
-                  channelId: widget.request.agoraChannelId,
-                ),
-              ),
+              controller: _getOrCreateVideoController(engine, remoteUid),
             )
           else
             Center(
@@ -242,6 +286,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 }

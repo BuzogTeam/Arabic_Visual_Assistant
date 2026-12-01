@@ -45,6 +45,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return '$percent بالمئة';
   }
 
+  Future<void> _editHelpMessageDialog() async {
+    final updated = await showDialog<String>(
+      context: context,
+      useRootNavigator: true,
+      builder: (_) => _EditHelpMessageDialog(
+        initialMessage: _settings.helpMessage,
+      ),
+    );
+    if (!mounted || updated == null) return;
+    await _settings.setHelpMessage(updated);
+    if (!mounted) return;
+    _tts.feedback('تم حفظ رسالة طلب العون بنجاح.', kind: HapticKind.success);
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -122,6 +136,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   borderColor: AppColors.yellow,
                   speakOnPress: '',
                   onPressed: () => _tts.speak('شخص أمامك، وكرسي على يمينك'),
+                ),
+                const SizedBox(height: 24),
+
+                // ---------------- رسالة طلب العون ----------------
+                Semantics(
+                  header: true,
+                  child: Text('رسالة طلب العون', style: theme.textTheme.titleLarge),
+                ),
+                const SizedBox(height: 8),
+                InfoCard(
+                  borderColor: AppColors.yellow,
+                  child: Semantics(
+                    label: 'رسالة طلب العون الحالية: ${_settings.helpMessage}',
+                    excludeSemantics: true,
+                    child: Text(
+                      _settings.helpMessage,
+                      style: theme.textTheme.bodyLarge,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: AppConstants.spacing),
+                BigActionButton(
+                  icon: Icons.edit_note,
+                  label: 'تخصيص رسالة العون',
+                  subtitle: 'تُرسل في إشعار العائلة والرسالة النصية',
+                  hint: 'يفتح نافذة لتعديل نص رسالة طلب المساعدة',
+                  background: AppColors.surfaceHigh,
+                  foreground: AppColors.yellow,
+                  borderColor: AppColors.yellow,
+                  speakOnPress: '',
+                  onPressed: _editHelpMessageDialog,
                 ),
                 const SizedBox(height: 24),
 
@@ -282,6 +327,107 @@ class _StatusRow extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// حوار تخصيص رسالة طلب العون بـ State مستقل يضمن تحرير TextEditingController
+/// بأمان في dispose() بعد اكتمال إغلاق مسار الحوار.
+class _EditHelpMessageDialog extends StatefulWidget {
+  const _EditHelpMessageDialog({required this.initialMessage});
+
+  final String initialMessage;
+
+  @override
+  State<_EditHelpMessageDialog> createState() => _EditHelpMessageDialogState();
+}
+
+class _EditHelpMessageDialogState extends State<_EditHelpMessageDialog> {
+  late final TextEditingController _ctrl;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialMessage);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final text = _ctrl.text.trim();
+    if (text.isEmpty) {
+      setState(() => _errorText = 'يرجى كتابة نص لرسالة العون.');
+      return;
+    }
+    Navigator.of(context, rootNavigator: true).pop<String>(text);
+  }
+
+  void _resetDefault() {
+    _ctrl.text = AppSettings.defaultHelpMessage;
+    setState(() => _errorText = null);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return AlertDialog(
+      backgroundColor: scheme.surface,
+      title: const Text('تخصيص رسالة العون'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _ctrl,
+              autofocus: true,
+              maxLines: 3,
+              minLines: 2,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+              style: theme.textTheme.bodyLarge,
+              decoration: const InputDecoration(
+                labelText: 'نص رسالة طلب المساعدة',
+                hintText: AppSettings.defaultHelpMessage,
+              ),
+            ),
+            if (_errorText != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _errorText!,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.error,
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                onPressed: _resetDefault,
+                icon: const Icon(Icons.restore, size: 20),
+                label: const Text('استعادة النص الافتراضي'),
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context, rootNavigator: true).pop(),
+          child: const Text('إلغاء'),
+        ),
+        ElevatedButton(
+          onPressed: _submit,
+          child: const Text('حفظ'),
+        ),
+      ],
     );
   }
 }

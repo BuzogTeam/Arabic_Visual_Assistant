@@ -1,14 +1,13 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-import '../../../config/api_keys.dart';
 import '../../../core/app_contracts.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../data/family_remote_repository.dart';
-import '../data/services/live_help_call_service.dart';
 import 'blind_active_call_screen.dart';
 import 'widgets/family_ui_components.dart';
 
@@ -32,6 +31,7 @@ class _BlindCameraConsentScreenState extends State<BlindCameraConsentScreen> {
 
   StreamSubscription<HelpRequestModel?>? _sub;
   bool _submitting = false;
+  bool _popped = false;
   String? _errorMessage;
 
   String get _helperName =>
@@ -56,9 +56,18 @@ class _BlindCameraConsentScreenState extends State<BlindCameraConsentScreen> {
         .listen(
       (model) {
         if (!mounted || model == null) return;
-        if (model.status == HelpRequestStatus.cancelled ||
-            model.status == HelpRequestStatus.ended) {
-          Navigator.of(context).pop();
+        if ((model.status == HelpRequestStatus.cancelled ||
+                model.status == HelpRequestStatus.ended ||
+                model.status == HelpRequestStatus.timeout) &&
+            !_popped) {
+          _popped = true;
+          _tts.feedback(
+            'تم إلغاء طلب المساعدة أو انتهت الجلسة.',
+            kind: HapticKind.warning,
+          );
+          if (Navigator.of(context).canPop()) {
+            Navigator.of(context).pop();
+          }
         }
       },
       onError: (Object _) {
@@ -78,19 +87,10 @@ class _BlindCameraConsentScreenState extends State<BlindCameraConsentScreen> {
     });
 
     try {
-      final appId = ApiKeys.agoraAppId;
-      await _service.approveCameraSharing(widget.request.requestId);
-      if (_service.callService.currentState == CallConnectionState.idle ||
-          _service.callService.currentState ==
-              CallConnectionState.disconnected ||
-          _service.callService.currentState == CallConnectionState.failed) {
-        await _service.callService.joinAsBlindUser(
-          channelId: widget.request.agoraChannelId,
-          appId: appId,
-          requestId: widget.request.requestId,
-          helperName: _helperName,
-        );
-      }
+      await _service.approveCameraSharing(
+        widget.request.requestId,
+        request: widget.request,
+      );
 
       if (!mounted) return;
       await Navigator.of(context).pushReplacement(
@@ -108,14 +108,17 @@ class _BlindCameraConsentScreenState extends State<BlindCameraConsentScreen> {
   }
 
   Future<void> _rejectAndCancel() async {
-    if (_submitting) return;
+    if (_submitting || _popped) return;
+    _popped = true;
     setState(() => _submitting = true);
     await _service.cancelCurrentRequest();
     _tts.feedback(
       'تم رفض مشاركة الكاميرا وإلغاء الطلب.',
       kind: HapticKind.warning,
     );
-    if (mounted) Navigator.of(context).pop();
+    if (mounted && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
   }
 
   @override
@@ -146,8 +149,10 @@ class _BlindCameraConsentScreenState extends State<BlindCameraConsentScreen> {
                 padding: const EdgeInsets.all(FamilyDesign.pagePadding),
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
-                    minHeight: constraints.maxHeight -
-                        (FamilyDesign.pagePadding * 2),
+                    minHeight: math.max(
+                      0.0,
+                      constraints.maxHeight - (FamilyDesign.pagePadding * 2),
+                    ),
                   ),
                   child: IntrinsicHeight(
                     child: Column(

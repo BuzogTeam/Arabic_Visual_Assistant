@@ -249,10 +249,15 @@ class FamilyActionButton extends StatelessWidget {
             ? FamilyDesign.primaryButtonHeight + 12
             : FamilyDesign.primaryButtonHeight);
 
+    final effectiveLabel =
+        subtitle != null && (hint == null || hint!.isEmpty)
+            ? '$label. $subtitle'
+            : label;
+
     return Semantics(
       button: true,
       enabled: enabled,
-      label: label,
+      label: effectiveLabel,
       hint: hint,
       excludeSemantics: true,
       onTap: enabled ? _handleTap : null,
@@ -301,6 +306,8 @@ class FamilyActionButton extends StatelessWidget {
                         children: [
                           Text(
                             label,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.titleMedium?.copyWith(
                               color: fg,
                               fontSize: 18,
@@ -311,6 +318,8 @@ class FamilyActionButton extends StatelessWidget {
                             const SizedBox(height: 2),
                             Text(
                               subtitle!,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
                               style: theme.textTheme.bodyMedium?.copyWith(
                                 color: fg.withValues(alpha: 0.85),
                                 fontSize: 14,

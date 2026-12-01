@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -28,17 +29,29 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
   StreamSubscription<CallConnectionState>? _connSub;
   CallConnectionState _connState = CallConnectionState.connecting;
   bool _ending = false;
+  bool _popped = false;
+
+  void _safePop() {
+    if (_popped || !mounted) return;
+    _popped = true;
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+  }
 
   @override
   void initState() {
     super.initState();
     final callService = _service.callService;
     _connState = callService.currentState;
+    if (_connState == CallConnectionState.disconnected) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _safePop());
+    }
     _connSub = callService.connectionStateStream.listen((state) {
       if (!mounted) return;
       setState(() => _connState = state);
       if (state == CallConnectionState.disconnected && !_ending) {
-        Navigator.of(context).pop();
+        _safePop();
       }
     });
   }
@@ -47,14 +60,16 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
     if (_ending) return;
     setState(() => _ending = true);
     await _service.endLiveCall();
-    if (mounted) Navigator.of(context).pop();
+    _safePop();
   }
 
   @override
   void dispose() {
     _connSub?.cancel();
-    // تحرير موارد الكاميرا والصوت عند مغادرة شاشة المكالمة.
-    unawaited(_service.endLiveCall());
+    // تحرير موارد الكاميرا والصوت عند مغادرة شاشة المكالمة إذا لم تكن قد أُنهيت بعد.
+    if (!_ending) {
+      unawaited(_service.endLiveCall());
+    }
     super.dispose();
   }
 
@@ -110,7 +125,14 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
     final statusText = _statusLabel(_connState);
     final statusColor = _statusColor(context, _connState);
 
-    return Scaffold(
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          unawaited(_endHelp());
+        }
+      },
+      child: Scaffold(
       appBar: AppBar(
         title: const Text('المساعدة المباشرة'),
         automaticallyImplyLeading: false,
@@ -122,8 +144,10 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
               padding: const EdgeInsets.all(FamilyDesign.pagePadding),
               child: ConstrainedBox(
                 constraints: BoxConstraints(
-                  minHeight: constraints.maxHeight -
-                      (FamilyDesign.pagePadding * 2),
+                  minHeight: math.max(
+                    0.0,
+                    constraints.maxHeight - (FamilyDesign.pagePadding * 2),
+                  ),
                 ),
                 child: IntrinsicHeight(
                   child: Column(
@@ -193,6 +217,7 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
           },
         ),
       ),
+    ),
     );
   }
 }

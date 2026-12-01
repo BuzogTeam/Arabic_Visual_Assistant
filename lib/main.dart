@@ -19,6 +19,7 @@ import 'features/home/presentation/home_screen.dart';
 import 'firebase_options.dart';
 
 String? _pendingHelpRequestId;
+final Set<String> _activeNotificationRequestIds = <String>{};
 
 Future<void> _openHelpRequestFromNotification(String? requestId) async {
   final nav = ShiraaApp.navigatorKey.currentState;
@@ -28,12 +29,24 @@ Future<void> _openHelpRequestFromNotification(String? requestId) async {
     return;
   }
 
+  // انتظار اكتمال FamilyHelpService.load() وتوفر _uid قبل فتح نافذة الاستلام (Cold Start)
+  try {
+    await FamilyHelpService.instance
+        .ensureLoaded()
+        .timeout(const Duration(seconds: 8));
+  } catch (_) {}
+
   if (requestId != null && requestId.isNotEmpty) {
+    if (_activeNotificationRequestIds.contains(requestId)) return;
+    _activeNotificationRequestIds.add(requestId);
     try {
       final request = await FamilyRemoteRepository.instance
           .streamHelpRequest(requestId)
-          .first;
-      if (request != null && ShiraaApp.navigatorKey.currentContext != null) {
+          .first
+          .timeout(const Duration(seconds: 8));
+      if (request != null &&
+          request.blindUserId != FamilyHelpService.instance.uid &&
+          ShiraaApp.navigatorKey.currentContext != null) {
         await IncomingHelpRequestSheet.show(
           ShiraaApp.navigatorKey.currentContext!,
           request: request,
@@ -42,6 +55,8 @@ Future<void> _openHelpRequestFromNotification(String? requestId) async {
       }
     } catch (e) {
       debugPrint('Failed to load help request from notification: $e');
+    } finally {
+      _activeNotificationRequestIds.remove(requestId);
     }
   }
 
@@ -85,6 +100,17 @@ Future<void> main() async {
       if (uid != null) {
         await OneSignal.login(uid);
       }
+      OneSignal.Notifications.addForegroundWillDisplayListener((event) {
+        final data = event.notification.additionalData;
+        if (data != null && data['type'] == 'help_request') {
+          final requestId = data['requestId']?.toString();
+          debugPrint('OneSignal foreground: requestId=$requestId');
+          event.notification.display();
+          _openHelpRequestFromNotification(requestId);
+        } else {
+          event.notification.display();
+        }
+      });
       OneSignal.Notifications.addClickListener((event) {
         final data = event.notification.additionalData;
         if (data != null && data['type'] == 'help_request') {
