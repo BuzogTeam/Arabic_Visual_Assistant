@@ -51,7 +51,7 @@ jobs:
       - name: Build Android APK
         run: |
           MODE="${{ github.event.inputs.build_mode || 'release' }}"
-          flutter build apk --"$MODE"
+          flutter build apk --"$MODE" --android-skip-build-dependency-validation
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
