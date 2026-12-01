@@ -30,6 +30,9 @@ class AppConstants {
 
   // ---------------------------------------------------------------------------
   // النموذج المحلي (YOLO11n – LiteRT / TFLite)
+  // ملاحظة مهمة: ملف assets/models/model.tflite الحالي مدرّب على فئات COCO-80 فقط
+  // (80 فئة قياسية مطابقة لـ assets/models/labels.txt)، ولا يدعم بعد فئات عوائق
+  // المشي المخصصة مثل الدرج (stairs) أو الباب (door) أو الحفرة (pothole) أو الرصيف (curb).
   // ---------------------------------------------------------------------------
   static const String modelAssetPath = 'assets/models/model.tflite';
 
@@ -40,7 +43,7 @@ class AppConstants {
   static const int outputChannels = 84; // 4 صندوق + 80 فئة
   static const int outputAnchors = 8400; // الخرج [1, 84, 8400] لنموذج 640×640
 
-  static const double confidenceThreshold = 0.35;
+  static const double confidenceThreshold = 0.60;
   static const double nmsIouThreshold = 0.50;
   static const int maxDetections = 10;
 
