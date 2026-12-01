@@ -31,6 +31,7 @@ class IncomingHelpRequestSheet extends StatefulWidget {
     final scheme = Theme.of(context).colorScheme;
     return showModalBottomSheet<void>(
       context: context,
+      useRootNavigator: true,
       isScrollControlled: true,
       backgroundColor: scheme.surface,
       shape: const RoundedRectangleBorder(
@@ -71,11 +72,20 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
 
     if (_isClosedStatus(_current.status)) {
       _closedMessage = _closedMessageFor(_current.status);
+    } else if (_current.status == HelpRequestStatus.pending &&
+        DateTime.now().isAfter(_current.expiresAt)) {
+      _closedMessage = _closedMessageFor(HelpRequestStatus.timeout);
     } else if (_current.status == HelpRequestStatus.accepted &&
         !_acceptedByMe) {
       _takenByOtherName = _current.acceptedByName ?? 'فرد آخر';
     } else if (_current.status == HelpRequestStatus.pending && !_acceptedByMe) {
       WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted ||
+            _acceptedByMe ||
+            _takenByOtherName != null ||
+            _closedMessage != null) {
+          return;
+        }
         _tts.haptic(HapticKind.danger);
         await _audioAlert.playAlert(
           'assets/audio/mixkit-urgent-simple-tone-loop-2976.wav',
@@ -153,20 +163,28 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
     if (!mounted) return;
 
     if (result == null) {
+      var spokenFeedback = '';
       setState(() {
         _busy = false;
         _acceptedByMe = false;
         if (_isClosedStatus(_current.status)) {
           _closedMessage = _closedMessageFor(_current.status);
-        } else {
+          spokenFeedback = _closedMessage!;
+        } else if (DateTime.now().isAfter(_current.expiresAt)) {
+          _closedMessage = _closedMessageFor(HelpRequestStatus.timeout);
+          spokenFeedback = _closedMessage!;
+        } else if (_current.acceptedByUserId != null &&
+            _current.acceptedByUserId != _service.uid) {
           _takenByOtherName = _current.acceptedByName ?? 'فرد آخر';
+          spokenFeedback =
+              'تقدم $_takenByOtherName لمساعدة ${widget.blindUserName}';
+        } else {
+          _errorMessage =
+              'تعذر قبول الطلب حالياً. تحقق من الاتصال بالإنترنت وحاول مرة أخرى.';
+          spokenFeedback = _errorMessage!;
         }
       });
-      _tts.feedback(
-        _closedMessage ??
-            'تقدم $_takenByOtherName لمساعدة ${widget.blindUserName}',
-        kind: HapticKind.warning,
-      );
+      _tts.feedback(spokenFeedback, kind: HapticKind.warning);
       return;
     }
 
@@ -196,9 +214,15 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
       requestId: model.requestId,
     );
 
-    if (!mounted) return;
-    final navigator = Navigator.of(context);
-    navigator.pop();
+    if (!mounted) {
+      // إذا أُغلق الـ Sheet أثناء الانضمام نحرّر محرك Agora فوراً لمنع تسرب الموارد.
+      await _service.endLiveCall();
+      return;
+    }
+    final navigator = Navigator.of(context, rootNavigator: true);
+    if (navigator.canPop()) {
+      navigator.pop();
+    }
     await navigator.push(
       MaterialPageRoute<void>(
         builder: (_) => HelperLiveVideoScreen(
@@ -207,6 +231,38 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
         ),
       ),
     );
+  }
+
+  bool _popped = false;
+
+  void _safeCloseSheet() {
+    if (_popped || !mounted) return;
+    _popped = true;
+    final navigator = Navigator.of(context, rootNavigator: true);
+    if (navigator.canPop()) {
+      navigator.pop();
+    }
+  }
+
+  Future<void> _cancelAcceptedAndClose() async {
+    if (_busy || _popped) return;
+    if (_acceptedByMe && !_navigatedToVideo && _closedMessage == null) {
+      setState(() => _busy = true);
+      try {
+        await FamilyRemoteRepository.instance.updateRequestStatus(
+          _current.requestId,
+          HelpRequestStatus.cancelled,
+        );
+      } catch (e) {
+        debugPrint('cancelAcceptedAndClose failed: $e');
+      }
+      if (!mounted) return;
+      setState(() {
+        _busy = false;
+        _acceptedByMe = false;
+      });
+    }
+    _safeCloseSheet();
   }
 
   @override
@@ -223,7 +279,14 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
     final requestType =
         _current.targetMemberId != null ? 'طلب مساعدة مباشر' : 'طلب مساعدة عام';
 
-    return SafeArea(
+    return PopScope(
+      canPop: !_busy && !_acceptedByMe,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _acceptedByMe && !_busy) {
+          unawaited(_cancelAcceptedAndClose());
+        }
+      },
+      child: SafeArea(
       child: SingleChildScrollView(
         padding: EdgeInsets.fromLTRB(
           FamilyDesign.pagePadding,
@@ -281,7 +344,7 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
                 label: 'حسناً',
                 hint: 'يغلق هذه النافذة',
                 tone: FamilyButtonTone.secondary,
-                onPressed: () => Navigator.of(context).pop(),
+                onPressed: _safeCloseSheet,
               ),
             ] else if (_takenByOtherName != null) ...[
               Semantics(
@@ -311,7 +374,7 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
                 label: 'حسناً',
                 hint: 'يغلق هذه النافذة',
                 tone: FamilyButtonTone.secondary,
-                onPressed: () => Navigator.of(context).pop(),
+                onPressed: _safeCloseSheet,
               ),
             ] else if (_acceptedByMe) ...[
               Semantics(
@@ -348,10 +411,11 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
               const SizedBox(height: FamilyDesign.itemGap),
               FamilyActionButton(
                 icon: Icons.close_rounded,
-                label: 'إغلاق',
-                hint: 'يغلق نافذة الانتظار',
-                tone: FamilyButtonTone.secondary,
-                onPressed: () => Navigator.of(context).pop(),
+                label: 'إلغاء الاستجابة',
+                hint: 'يلغي قبولك للطلب ويبلغ الكفيف قبل الإغلاق',
+                tone: FamilyButtonTone.danger,
+                isLoading: _busy,
+                onPressed: _busy ? null : _cancelAcceptedAndClose,
               ),
             ] else ...[
               FamilyCard(
@@ -393,12 +457,13 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
                 label: 'اعتذار',
                 hint: 'يرفض الاستجابة لهذا الطلب ويغلق النافذة',
                 tone: FamilyButtonTone.secondary,
-                onPressed: _busy ? null : () => Navigator.of(context).pop(),
+                onPressed: _busy ? null : _safeCloseSheet,
               ),
             ],
           ],
         ),
       ),
+    ),
     );
   }
 }

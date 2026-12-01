@@ -11,15 +11,21 @@ class AppSettings extends ChangeNotifier {
   AppSettings._();
   static final AppSettings instance = AppSettings._();
 
+  static const String defaultHelpMessage =
+      'أحتاج مساعدة الآن، رجاءً تواصل معي بسرعة.';
+
   static const _kSpeechRate = 'speech_rate';
   static const _kMockMode = 'mock_mode';
+  static const _kHelpMessage = 'custom_help_message';
 
   SharedPreferences? _prefs;
   double _speechRate = AppConstants.defaultSpeechRate;
   bool _mockMode = false;
+  String _helpMessage = defaultHelpMessage;
 
   double get speechRate => _speechRate;
   bool get mockMode => _mockMode;
+  String get helpMessage => _helpMessage;
 
   Future<void> load() async {
     try {
@@ -29,6 +35,10 @@ class AppSettings extends ChangeNotifier {
           .clamp(AppConstants.minSpeechRate, AppConstants.maxSpeechRate)
           .toDouble();
       _mockMode = _prefs!.getBool(_kMockMode) ?? false;
+      final savedMsg = _prefs!.getString(_kHelpMessage)?.trim();
+      _helpMessage = (savedMsg != null && savedMsg.isNotEmpty)
+          ? savedMsg
+          : defaultHelpMessage;
     } catch (e) {
       debugPrint('AppSettings.load failed: $e');
     }
@@ -54,6 +64,17 @@ class AppSettings extends ChangeNotifier {
       await _prefs?.setBool(_kMockMode, value);
     } catch (e) {
       debugPrint('AppSettings.setMockMode failed: $e');
+    }
+  }
+
+  Future<void> setHelpMessage(String value) async {
+    final trimmed = value.trim();
+    _helpMessage = trimmed.isEmpty ? defaultHelpMessage : trimmed;
+    notifyListeners();
+    try {
+      await _prefs?.setString(_kHelpMessage, _helpMessage);
+    } catch (e) {
+      debugPrint('AppSettings.setHelpMessage failed: $e');
     }
   }
 }

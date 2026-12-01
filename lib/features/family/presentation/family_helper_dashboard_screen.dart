@@ -24,12 +24,15 @@ class _FamilyHelperDashboardScreenState
 
   final Set<String> _autoOpenedRequestIds = <String>{};
   String? _streamFamilyId;
+  bool _useOrderedQuery = true;
+  bool _isSheetOpen = false;
   Stream<QuerySnapshot<Map<String, dynamic>>>? _requestsStream;
 
   @override
   void initState() {
     super.initState();
     _syncStream(_service.familyId);
+    _service.addListener(_onServiceChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _tts.speak(
@@ -38,6 +41,25 @@ class _FamilyHelperDashboardScreenState
             : 'لوحة فرد العائلة. أنت غير متاح حالياً.',
       );
     });
+  }
+
+  void _onServiceChanged() {
+    if (!mounted) return;
+    if (_streamFamilyId != _service.familyId) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _streamFamilyId == _service.familyId) return;
+        setState(() {
+          _useOrderedQuery = true;
+          _syncStream(_service.familyId, force: true);
+        });
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _service.removeListener(_onServiceChanged);
+    super.dispose();
   }
 
   void _syncStream(String? familyId, {bool force = false}) {
@@ -49,11 +71,13 @@ class _FamilyHelperDashboardScreenState
       _requestsStream = null;
       return;
     }
-    _requestsStream = FirebaseFirestore.instance
+    Query<Map<String, dynamic>> query = FirebaseFirestore.instance
         .collection('help_requests')
-        .where('familyId', isEqualTo: familyId)
-        .limit(20)
-        .snapshots();
+        .where('familyId', isEqualTo: familyId);
+    if (_useOrderedQuery) {
+      query = query.orderBy('createdAt', descending: true);
+    }
+    _requestsStream = query.limit(20).snapshots();
   }
 
   Future<void> _toggleAvailability(bool value) async {
@@ -68,190 +92,34 @@ class _FamilyHelperDashboardScreenState
   }
 
   Future<void> _editHelperNameDialog() async {
-    final ctrl = TextEditingController(text: _service.helperName);
-    String? errorText;
-
-    final saved = await showDialog<bool>(
+    final name = await showDialog<String>(
       context: context,
-      builder: (ctx) {
-        final theme = Theme.of(ctx);
-        final scheme = theme.colorScheme;
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            void submit() {
-              if (ctrl.text.trim().isEmpty) {
-                setDialogState(() {
-                  errorText = 'يرجى إدخال اسم صحيح.';
-                });
-                return;
-              }
-              Navigator.of(ctx).pop(true);
-            }
-
-            return AlertDialog(
-              backgroundColor: scheme.surface,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
-                side: BorderSide(color: FamilyDesign.subtleBorder(ctx)),
-              ),
-              title: const Text('اسمك الظاهر للكفيف'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    TextField(
-                      controller: ctrl,
-                      autofocus: true,
-                      textInputAction: TextInputAction.done,
-                      onSubmitted: (_) => submit(),
-                      style: theme.textTheme.bodyLarge,
-                      decoration: const InputDecoration(labelText: 'الاسم'),
-                    ),
-                    if (errorText != null) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        errorText!,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: scheme.error,
-                          fontSize: 15,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  style: TextButton.styleFrom(
-                    foregroundColor: AppColors.textSecondary,
-                    minimumSize: const Size(64, FamilyDesign.minTapTarget),
-                  ),
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text('إلغاء'),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    minimumSize: const Size(96, FamilyDesign.minTapTarget),
-                    backgroundColor: scheme.primary,
-                    foregroundColor: scheme.onPrimary,
-                    shape: RoundedRectangleBorder(
-                      borderRadius:
-                          BorderRadius.circular(FamilyDesign.buttonRadius),
-                    ),
-                  ),
-                  onPressed: submit,
-                  child: const Text('حفظ'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      useRootNavigator: true,
+      builder: (_) => _EditHelperNameDialog(initialName: _service.helperName),
     );
 
-    final name = ctrl.text.trim();
-    ctrl.dispose();
-    if (saved != true || name.isEmpty) return;
+    if (!mounted || name == null || name.isEmpty) return;
     await _service.setHelperName(name);
     if (!mounted) return;
     _tts.feedback('تم حفظ اسمك: $name', kind: HapticKind.success);
   }
 
   Future<void> _joinWithCodeDialog() async {
-    final ctrl = TextEditingController();
-    String? errorText;
-
-    final go = await showDialog<bool>(
+    final code = await showDialog<String>(
       context: context,
-      builder: (ctx) {
-        final theme = Theme.of(ctx);
-        final scheme = theme.colorScheme;
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            void submit() {
-              if (ctrl.text.trim().length < 4) {
-                setDialogState(() {
-                  errorText = 'يرجى إدخال رمز دعوة صحيح (4 أحرف على الأقل).';
-                });
-                return;
-              }
-              Navigator.of(ctx).pop(true);
-            }
-
-            return AlertDialog(
-              backgroundColor: scheme.surface,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
-                side: BorderSide(color: FamilyDesign.subtleBorder(ctx)),
-              ),
-              title: const Text('الانضمام إلى دائرة عائلة'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    TextField(
-                      controller: ctrl,
-                      autofocus: true,
-                      textDirection: TextDirection.ltr,
-                      textCapitalization: TextCapitalization.characters,
-                      textInputAction: TextInputAction.done,
-                      onSubmitted: (_) => submit(),
-                      style: theme.textTheme.bodyLarge,
-                      decoration:
-                          const InputDecoration(labelText: 'رمز الدعوة'),
-                    ),
-                    if (errorText != null) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        errorText!,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: scheme.error,
-                          fontSize: 15,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  style: TextButton.styleFrom(
-                    foregroundColor: AppColors.textSecondary,
-                    minimumSize: const Size(64, FamilyDesign.minTapTarget),
-                  ),
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text('إلغاء'),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    minimumSize: const Size(96, FamilyDesign.minTapTarget),
-                    backgroundColor: scheme.primary,
-                    foregroundColor: scheme.onPrimary,
-                    shape: RoundedRectangleBorder(
-                      borderRadius:
-                          BorderRadius.circular(FamilyDesign.buttonRadius),
-                    ),
-                  ),
-                  onPressed: submit,
-                  child: const Text('انضمام'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      useRootNavigator: true,
+      builder: (_) => const _JoinFamilyCodeDialog(),
     );
 
-    final code = ctrl.text;
-    ctrl.dispose();
-    if (go != true) return;
+    if (!mounted || code == null) return;
 
     final ok = await _service.joinWithCode(code);
     if (!mounted) return;
     if (ok) {
-      setState(() => _syncStream(_service.familyId, force: true));
+      setState(() {
+        _useOrderedQuery = true;
+        _syncStream(_service.familyId, force: true);
+      });
     }
     _tts.feedback(
       ok
@@ -261,12 +129,18 @@ class _FamilyHelperDashboardScreenState
     );
   }
 
-  void _openRequestSheet(HelpRequestModel request) {
-    IncomingHelpRequestSheet.show(
-      context,
-      request: request,
-      blindUserName: 'أحد أفراد العائلة',
-    );
+  Future<void> _openRequestSheet(HelpRequestModel request) async {
+    if (_isSheetOpen || !mounted) return;
+    _isSheetOpen = true;
+    try {
+      await IncomingHelpRequestSheet.show(
+        context,
+        request: request,
+        blindUserName: 'أحد أفراد العائلة',
+      );
+    } finally {
+      _isSheetOpen = false;
+    }
   }
 
   HelpRequestModel _fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
@@ -305,7 +179,6 @@ class _FamilyHelperDashboardScreenState
       builder: (context, _) {
         final available = _service.isAvailable;
         final familyId = _service.familyId;
-        _syncStream(familyId);
 
         return Scaffold(
           appBar: AppBar(
@@ -318,13 +191,8 @@ class _FamilyHelperDashboardScreenState
             child: ListView(
               padding: const EdgeInsets.all(FamilyDesign.pagePadding),
               children: [
-                // بطاقة حالة التوفر
-                Semantics(
-                  toggled: available,
-                  label: available
-                      ? 'متاح لاستقبال طلبات المساعدة'
-                      : 'غير متاح الآن',
-                  hint: 'اضغط لتبديل حالة التوفر لاستقبال طلبات المساعدة',
+                // بطاقة حالة التوفر (MergeSemantics لمنع تكرار نطق قارئ الشاشة)
+                MergeSemantics(
                   child: FamilyCard(
                     padding: EdgeInsets.zero,
                     borderColor: available
@@ -453,6 +321,22 @@ class _FamilyHelperDashboardScreenState
                     stream: _requestsStream,
                     builder: (context, snapshot) {
                       if (snapshot.hasError) {
+                        final errStr = snapshot.error.toString().toLowerCase();
+                        // في حال عدم إنشاء الفهرس المركب بعد في Firestore، ننتقل تلقائياً للاستعلام البديل مع الترتيب محلياً.
+                        if (_useOrderedQuery &&
+                            (errStr.contains('failed-precondition') ||
+                                errStr.contains('index'))) {
+                          WidgetsBinding.instance.addPostFrameCallback((_) {
+                            if (!mounted) return;
+                            setState(() {
+                              _useOrderedQuery = false;
+                              _syncStream(familyId, force: true);
+                            });
+                          });
+                          return const FamilyLoadingCard(
+                            message: 'جارٍ تحميل طلبات المساعدة…',
+                          );
+                        }
                         return FamilyErrorCard(
                           message:
                               'تعذر تحميل طلبات المساعدة. تحقق من الاتصال بالإنترنت وحاول مرة أخرى.',
@@ -473,10 +357,12 @@ class _FamilyHelperDashboardScreenState
                       final requests = docs.map(_fromDoc).toList()
                         ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
-                      // فتح حوار الاستلام تلقائياً عند وجود طلب جديد قيد الانتظار
-                      if (available) {
+                      // فتح حوار الاستلام تلقائياً عند وجود طلب جديد قيد الانتظار وغير منتهي المهلة
+                      if (available && !_isSheetOpen) {
+                        final now = DateTime.now();
                         for (final r in requests) {
                           if (r.status == HelpRequestStatus.pending &&
+                              !now.isAfter(r.expiresAt) &&
                               r.blindUserId != _service.uid &&
                               !_autoOpenedRequestIds.contains(r.requestId)) {
                             _autoOpenedRequestIds.add(r.requestId);
@@ -501,6 +387,7 @@ class _FamilyHelperDashboardScreenState
                         children: [
                           for (final req in requests) ...[
                             _RequestCard(
+                              key: ValueKey<String>(req.requestId),
                               request: req,
                               onTap: () => _openRequestSheet(req),
                             ),
@@ -522,6 +409,7 @@ class _FamilyHelperDashboardScreenState
 
 class _RequestCard extends StatelessWidget {
   const _RequestCard({
+    super.key,
     required this.request,
     required this.onTap,
   });
@@ -569,15 +457,19 @@ class _RequestCard extends StatelessWidget {
     final theme = Theme.of(context);
     final isDirect = request.targetMemberId != null;
     final typeText = isDirect ? 'طلب مساعدة مباشر' : 'طلب مساعدة عام';
-    final statusText = _statusText(request.status);
-    final statusColor = _statusColor(context, request.status);
-    final isActionable = request.status == HelpRequestStatus.pending ||
-        request.status == HelpRequestStatus.accepted ||
-        request.status == HelpRequestStatus.blindApproved ||
-        request.status == HelpRequestStatus.connected;
+    final effectiveStatus = (request.status == HelpRequestStatus.pending &&
+            DateTime.now().isAfter(request.expiresAt))
+        ? HelpRequestStatus.timeout
+        : request.status;
+    final statusText = _statusText(effectiveStatus);
+    final statusColor = _statusColor(context, effectiveStatus);
+    final isActionable = effectiveStatus == HelpRequestStatus.pending ||
+        effectiveStatus == HelpRequestStatus.accepted ||
+        effectiveStatus == HelpRequestStatus.blindApproved ||
+        effectiveStatus == HelpRequestStatus.connected;
 
     return FamilyCard(
-      borderColor: request.status == HelpRequestStatus.pending
+      borderColor: effectiveStatus == HelpRequestStatus.pending
           ? statusColor.withValues(alpha: 0.5)
           : FamilyDesign.subtleBorder(context),
       child: Column(
@@ -594,7 +486,7 @@ class _RequestCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Icon(
-                  request.status == HelpRequestStatus.pending
+                  effectiveStatus == HelpRequestStatus.pending
                       ? Icons.notifications_active_outlined
                       : Icons.support_agent_outlined,
                   color: statusColor,
@@ -627,11 +519,11 @@ class _RequestCard extends StatelessWidget {
             const SizedBox(height: 14),
             FamilyActionButton(
               icon: Icons.open_in_new_rounded,
-              label: request.status == HelpRequestStatus.pending
+              label: effectiveStatus == HelpRequestStatus.pending
                   ? 'عرض الطلب والرد'
                   : 'متابعة الجلسة',
               hint: 'يفتح نافذة تفاصيل طلب المساعدة',
-              tone: request.status == HelpRequestStatus.pending
+              tone: effectiveStatus == HelpRequestStatus.pending
                   ? FamilyButtonTone.primary
                   : FamilyButtonTone.secondary,
               minHeight: FamilyDesign.secondaryButtonHeight,
@@ -640,6 +532,196 @@ class _RequestCard extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+}
+
+class _EditHelperNameDialog extends StatefulWidget {
+  const _EditHelperNameDialog({required this.initialName});
+
+  final String initialName;
+
+  @override
+  State<_EditHelperNameDialog> createState() => _EditHelperNameDialogState();
+}
+
+class _EditHelperNameDialogState extends State<_EditHelperNameDialog> {
+  late final TextEditingController _ctrl;
+  String? _errorText;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = TextEditingController(text: widget.initialName);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _ctrl.text.trim();
+    if (name.isEmpty) {
+      setState(() => _errorText = 'يرجى إدخال اسم صحيح.');
+      return;
+    }
+    Navigator.of(context, rootNavigator: true).pop<String>(name);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return AlertDialog(
+      backgroundColor: scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
+        side: BorderSide(color: FamilyDesign.subtleBorder(context)),
+      ),
+      title: const Text('اسمك الظاهر للكفيف'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _ctrl,
+              autofocus: true,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+              style: theme.textTheme.bodyLarge,
+              decoration: const InputDecoration(labelText: 'الاسم'),
+            ),
+            if (_errorText != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _errorText!,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.error,
+                  fontSize: 15,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          style: TextButton.styleFrom(
+            foregroundColor: AppColors.textSecondary,
+            minimumSize: const Size(64, FamilyDesign.minTapTarget),
+          ),
+          onPressed: () => Navigator.of(context, rootNavigator: true).pop(),
+          child: const Text('إلغاء'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            minimumSize: const Size(96, FamilyDesign.minTapTarget),
+            backgroundColor: scheme.primary,
+            foregroundColor: scheme.onPrimary,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(FamilyDesign.buttonRadius),
+            ),
+          ),
+          onPressed: _submit,
+          child: const Text('حفظ'),
+        ),
+      ],
+    );
+  }
+}
+
+class _JoinFamilyCodeDialog extends StatefulWidget {
+  const _JoinFamilyCodeDialog();
+
+  @override
+  State<_JoinFamilyCodeDialog> createState() => _JoinFamilyCodeDialogState();
+}
+
+class _JoinFamilyCodeDialogState extends State<_JoinFamilyCodeDialog> {
+  final TextEditingController _ctrl = TextEditingController();
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final code = _ctrl.text.trim();
+    if (code.length < 4) {
+      setState(() {
+        _errorText = 'يرجى إدخال رمز دعوة صحيح (4 أحرف على الأقل).';
+      });
+      return;
+    }
+    Navigator.of(context, rootNavigator: true).pop<String>(code);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return AlertDialog(
+      backgroundColor: scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
+        side: BorderSide(color: FamilyDesign.subtleBorder(context)),
+      ),
+      title: const Text('الانضمام إلى دائرة عائلة'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _ctrl,
+              autofocus: true,
+              textDirection: TextDirection.ltr,
+              textCapitalization: TextCapitalization.characters,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+              style: theme.textTheme.bodyLarge,
+              decoration: const InputDecoration(labelText: 'رمز الدعوة'),
+            ),
+            if (_errorText != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _errorText!,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.error,
+                  fontSize: 15,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          style: TextButton.styleFrom(
+            foregroundColor: AppColors.textSecondary,
+            minimumSize: const Size(64, FamilyDesign.minTapTarget),
+          ),
+          onPressed: () => Navigator.of(context, rootNavigator: true).pop(),
+          child: const Text('إلغاء'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            minimumSize: const Size(96, FamilyDesign.minTapTarget),
+            backgroundColor: scheme.primary,
+            foregroundColor: scheme.onPrimary,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(FamilyDesign.buttonRadius),
+            ),
+          ),
+          onPressed: _submit,
+          child: const Text('انضمام'),
+        ),
+      ],
     );
   }
 }

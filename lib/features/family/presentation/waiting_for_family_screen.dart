@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -44,7 +45,7 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
   void initState() {
     super.initState();
     _currentRequestId = widget.requestId;
-    _startWatchingRequest(_currentRequestId);
+    _startWatchingRequest(_currentRequestId, updateUi: false);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       final targetText = widget.targetMember != null
@@ -54,16 +55,22 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
     });
   }
 
-  void _startWatchingRequest(String requestId) {
+  void _startWatchingRequest(String requestId, {bool updateUi = true}) {
     _sub?.cancel();
     _waitingCueTimer?.cancel();
     _localTimeoutTimer?.cancel();
 
-    setState(() {
+    if (updateUi) {
+      setState(() {
+        _timedOut = false;
+        _navigatedToConsent = false;
+        _streamError = null;
+      });
+    } else {
       _timedOut = false;
       _navigatedToConsent = false;
       _streamError = null;
-    });
+    }
 
     // نغمة/اهتزاز انتظار هادئ كل 5 ثوانٍ لطمأنة الكفيف.
     _waitingCueTimer = Timer.periodic(const Duration(seconds: 5), (_) {
@@ -71,8 +78,8 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
       _tts.haptic(HapticKind.tap);
     });
 
-    // مؤقت أمان لانتهاء المهلة بعد 45 ثانية.
-    _localTimeoutTimer = Timer(const Duration(seconds: 45), () {
+    // مؤقت أمان احتياطي بعد 47 ثانية (بينما مؤقت FamilyHelpService الأساسي 45 ثانية).
+    _localTimeoutTimer = Timer(const Duration(seconds: 47), () {
       if (!mounted || _timedOut || _navigatedToConsent) return;
       _handleTimeout();
     });
@@ -95,11 +102,16 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
           );
         } else if (model.status == HelpRequestStatus.timeout && !_timedOut) {
           _handleTimeout();
-        } else if (model.status == HelpRequestStatus.cancelled &&
+        } else if ((model.status == HelpRequestStatus.cancelled ||
+                model.status == HelpRequestStatus.ended) &&
             !_cancelling) {
+          _cancelling = true;
           _waitingCueTimer?.cancel();
           _localTimeoutTimer?.cancel();
-          if (mounted) Navigator.of(context).pop();
+          _tts.feedback('تم إغلاق طلب المساعدة.', kind: HapticKind.tap);
+          if (mounted && Navigator.of(context).canPop()) {
+            Navigator.of(context).pop();
+          }
         }
       },
       onError: (Object _) {
@@ -197,8 +209,10 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
                 padding: const EdgeInsets.all(FamilyDesign.pagePadding),
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
-                    minHeight: constraints.maxHeight -
-                        (FamilyDesign.pagePadding * 2),
+                    minHeight: math.max(
+                      0.0,
+                      constraints.maxHeight - (FamilyDesign.pagePadding * 2),
+                    ),
                   ),
                   child: IntrinsicHeight(
                     child: _streamError != null

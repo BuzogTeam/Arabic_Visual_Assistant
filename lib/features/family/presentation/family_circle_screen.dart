@@ -74,6 +74,11 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
           ),
         ),
       );
+      if (!mounted) return;
+      setState(() {
+        _status = '';
+        _statusIsError = false;
+      });
       return;
     }
 
@@ -86,221 +91,38 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
   }
 
   Future<void> _copyInviteCode() async {
-    final code = _service.inviteCode;
+    final code = await _service.ensureCloudInviteCode();
     if (code.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: code));
     if (!mounted) return;
     _tts.feedback('تم نسخ رمز الدعوة العائلي.', kind: HapticKind.success);
-    ScaffoldMessenger.of(context).showSnackBar(
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
       const SnackBar(content: Text('تم نسخ رمز الدعوة العائلي')),
     );
   }
 
   Future<void> _addMemberDialog() async {
-    final nameCtrl = TextEditingController();
-    final phoneCtrl = TextEditingController();
-    String? errorText;
-
-    final saved = await showDialog<bool>(
+    final result = await showDialog<({String name, String phone})>(
       context: context,
-      builder: (ctx) {
-        final theme = Theme.of(ctx);
-        final scheme = theme.colorScheme;
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            void submit() {
-              final name = nameCtrl.text.trim();
-              final phone = phoneCtrl.text.trim();
-              if (name.isEmpty || phone.isEmpty) {
-                setDialogState(() {
-                  errorText = 'يرجى إدخال الاسم ورقم الهاتف.';
-                });
-                _tts.feedback(
-                  'الاسم ورقم الهاتف مطلوبان.',
-                  kind: HapticKind.warning,
-                );
-                return;
-              }
-              Navigator.of(ctx).pop(true);
-            }
-
-            return AlertDialog(
-              backgroundColor: scheme.surface,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
-                side: BorderSide(color: FamilyDesign.subtleBorder(ctx)),
-              ),
-              title: const Text('إضافة فرد من العائلة'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    TextField(
-                      controller: nameCtrl,
-                      autofocus: true,
-                      textInputAction: TextInputAction.next,
-                      style: theme.textTheme.bodyLarge,
-                      decoration: const InputDecoration(labelText: 'الاسم'),
-                    ),
-                    const SizedBox(height: FamilyDesign.itemGap),
-                    TextField(
-                      controller: phoneCtrl,
-                      keyboardType: TextInputType.phone,
-                      textDirection: TextDirection.ltr,
-                      textInputAction: TextInputAction.done,
-                      onSubmitted: (_) => submit(),
-                      style: theme.textTheme.bodyLarge,
-                      decoration:
-                          const InputDecoration(labelText: 'رقم الهاتف'),
-                    ),
-                    if (errorText != null) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        errorText!,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: scheme.error,
-                          fontSize: 15,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  style: TextButton.styleFrom(
-                    foregroundColor: AppColors.textSecondary,
-                    minimumSize: const Size(64, FamilyDesign.minTapTarget),
-                  ),
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text('إلغاء'),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    minimumSize: const Size(96, FamilyDesign.minTapTarget),
-                    backgroundColor: scheme.primary,
-                    foregroundColor: scheme.onPrimary,
-                    shape: RoundedRectangleBorder(
-                      borderRadius:
-                          BorderRadius.circular(FamilyDesign.buttonRadius),
-                    ),
-                  ),
-                  onPressed: submit,
-                  child: const Text('حفظ'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      useRootNavigator: true,
+      builder: (_) => const _AddMemberDialog(),
     );
 
-    final name = nameCtrl.text.trim();
-    final phone = phoneCtrl.text.trim();
-    nameCtrl.dispose();
-    phoneCtrl.dispose();
-
-    if (saved != true || name.isEmpty || phone.isEmpty) return;
-    await _service.addMember(name: name, phone: phone);
+    if (!mounted || result == null) return;
+    await _service.addMember(name: result.name, phone: result.phone);
     if (!mounted) return;
-    _tts.feedback('تمت إضافة $name إلى دائرة العائلة.',
+    _tts.feedback('تمت إضافة ${result.name} إلى دائرة العائلة.',
         kind: HapticKind.success);
   }
 
   Future<void> _joinDialog() async {
-    final ctrl = TextEditingController();
-    String? errorText;
-
-    final go = await showDialog<bool>(
+    final code = await showDialog<String>(
       context: context,
-      builder: (ctx) {
-        final theme = Theme.of(ctx);
-        final scheme = theme.colorScheme;
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            void submit() {
-              if (ctrl.text.trim().length < 4) {
-                setDialogState(() {
-                  errorText = 'يرجى إدخال رمز دعوة صحيح (4 أحرف على الأقل).';
-                });
-                _tts.feedback(
-                  'الرمز قصير جداً. أدخل رمزاً صحيحاً.',
-                  kind: HapticKind.warning,
-                );
-                return;
-              }
-              Navigator.of(ctx).pop(true);
-            }
-
-            return AlertDialog(
-              backgroundColor: scheme.surface,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
-                side: BorderSide(color: FamilyDesign.subtleBorder(ctx)),
-              ),
-              title: const Text('الانضمام برمز عائلي'),
-              content: SingleChildScrollView(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    TextField(
-                      controller: ctrl,
-                      autofocus: true,
-                      textDirection: TextDirection.ltr,
-                      textCapitalization: TextCapitalization.characters,
-                      textInputAction: TextInputAction.done,
-                      onSubmitted: (_) => submit(),
-                      style: theme.textTheme.bodyLarge,
-                      decoration:
-                          const InputDecoration(labelText: 'رمز الدعوة'),
-                    ),
-                    if (errorText != null) ...[
-                      const SizedBox(height: 10),
-                      Text(
-                        errorText!,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: scheme.error,
-                          fontSize: 15,
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  style: TextButton.styleFrom(
-                    foregroundColor: AppColors.textSecondary,
-                    minimumSize: const Size(64, FamilyDesign.minTapTarget),
-                  ),
-                  onPressed: () => Navigator.of(ctx).pop(false),
-                  child: const Text('إلغاء'),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    minimumSize: const Size(96, FamilyDesign.minTapTarget),
-                    backgroundColor: scheme.primary,
-                    foregroundColor: scheme.onPrimary,
-                    shape: RoundedRectangleBorder(
-                      borderRadius:
-                          BorderRadius.circular(FamilyDesign.buttonRadius),
-                    ),
-                  ),
-                  onPressed: submit,
-                  child: const Text('انضمام'),
-                ),
-              ],
-            );
-          },
-        );
-      },
+      useRootNavigator: true,
+      builder: (_) => const _JoinCodeDialog(title: 'الانضمام برمز عائلي'),
     );
 
-    final code = ctrl.text;
-    ctrl.dispose();
-    if (go != true) return;
+    if (!mounted || code == null) return;
 
     final ok = await _service.joinWithCode(code);
     if (!mounted) return;
@@ -320,6 +142,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
   Future<void> _confirmRemove(FamilyMember m) async {
     final ok = await showDialog<bool>(
       context: context,
+      useRootNavigator: true,
       builder: (ctx) {
         final theme = Theme.of(ctx);
         final scheme = theme.colorScheme;
@@ -340,7 +163,8 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                 foregroundColor: AppColors.textSecondary,
                 minimumSize: const Size(64, FamilyDesign.minTapTarget),
               ),
-              onPressed: () => Navigator.of(ctx).pop(false),
+              onPressed: () =>
+                  Navigator.of(ctx, rootNavigator: true).pop(false),
               child: const Text('إلغاء'),
             ),
             TextButton(
@@ -348,18 +172,18 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                 foregroundColor: scheme.error,
                 minimumSize: const Size(64, FamilyDesign.minTapTarget),
               ),
-              onPressed: () => Navigator.of(ctx).pop(true),
+              onPressed: () =>
+                  Navigator.of(ctx, rootNavigator: true).pop(true),
               child: const Text('حذف'),
             ),
           ],
         );
       },
     );
-    if (ok == true) {
-      await _service.removeMember(m.id);
-      if (!mounted) return;
-      _tts.feedback('تم حذف ${m.name}.', kind: HapticKind.warning);
-    }
+    if (!mounted || ok != true) return;
+    await _service.removeMember(m.id);
+    if (!mounted) return;
+    _tts.feedback('تم حذف ${m.name}.', kind: HapticKind.warning);
   }
 
   void _openHelperDashboard() {
@@ -483,6 +307,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                 else
                   for (final m in members) ...[
                     _MemberCard(
+                      key: ValueKey<String>(m.id),
                       member: m,
                       busy: _sending,
                       onDirectHelp: () => _requestDirectHelp(m),
@@ -637,6 +462,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
 
 class _MemberCard extends StatelessWidget {
   const _MemberCard({
+    super.key,
     required this.member,
     required this.busy,
     required this.onDirectHelp,
@@ -754,6 +580,217 @@ class _MemberCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+/// حوار إضافة فرد عائلة بـ State مستقل يضمن تحرير TextEditingController
+/// في dispose() بعد اكتمال إغلاق مسار الحوار (لمنع _dependents.isEmpty).
+class _AddMemberDialog extends StatefulWidget {
+  const _AddMemberDialog();
+
+  @override
+  State<_AddMemberDialog> createState() => _AddMemberDialogState();
+}
+
+class _AddMemberDialogState extends State<_AddMemberDialog> {
+  final TextEditingController _nameCtrl = TextEditingController();
+  final TextEditingController _phoneCtrl = TextEditingController();
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _nameCtrl.dispose();
+    _phoneCtrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final name = _nameCtrl.text.trim();
+    final phone = _phoneCtrl.text.trim();
+    if (name.isEmpty || phone.isEmpty) {
+      setState(() {
+        _errorText = 'يرجى إدخال الاسم ورقم الهاتف.';
+      });
+      TtsHapticService.instance.feedback(
+        'الاسم ورقم الهاتف مطلوبان.',
+        kind: HapticKind.warning,
+      );
+      return;
+    }
+    Navigator.of(context, rootNavigator: true)
+        .pop<({String name, String phone})>((name: name, phone: phone));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return AlertDialog(
+      backgroundColor: scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
+        side: BorderSide(color: FamilyDesign.subtleBorder(context)),
+      ),
+      title: const Text('إضافة فرد من العائلة'),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _nameCtrl,
+              autofocus: true,
+              textInputAction: TextInputAction.next,
+              style: theme.textTheme.bodyLarge,
+              decoration: const InputDecoration(labelText: 'الاسم'),
+            ),
+            const SizedBox(height: FamilyDesign.itemGap),
+            TextField(
+              controller: _phoneCtrl,
+              keyboardType: TextInputType.phone,
+              textDirection: TextDirection.ltr,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+              style: theme.textTheme.bodyLarge,
+              decoration: const InputDecoration(labelText: 'رقم الهاتف'),
+            ),
+            if (_errorText != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _errorText!,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.error,
+                  fontSize: 15,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          style: TextButton.styleFrom(
+            foregroundColor: AppColors.textSecondary,
+            minimumSize: const Size(64, FamilyDesign.minTapTarget),
+          ),
+          onPressed: () => Navigator.of(context, rootNavigator: true).pop(),
+          child: const Text('إلغاء'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            minimumSize: const Size(96, FamilyDesign.minTapTarget),
+            backgroundColor: scheme.primary,
+            foregroundColor: scheme.onPrimary,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(FamilyDesign.buttonRadius),
+            ),
+          ),
+          onPressed: _submit,
+          child: const Text('حفظ'),
+        ),
+      ],
+    );
+  }
+}
+
+/// حوار إدخال رمز الدعوة بـ State مستقل يضمن تحرير TextEditingController
+/// داخل dispose() بعد اكتمال إغلاق مسار الحوار.
+class _JoinCodeDialog extends StatefulWidget {
+  const _JoinCodeDialog({required this.title});
+
+  final String title;
+
+  @override
+  State<_JoinCodeDialog> createState() => _JoinCodeDialogState();
+}
+
+class _JoinCodeDialogState extends State<_JoinCodeDialog> {
+  final TextEditingController _ctrl = TextEditingController();
+  String? _errorText;
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  void _submit() {
+    final code = _ctrl.text.trim();
+    if (code.length < 4) {
+      setState(() {
+        _errorText = 'يرجى إدخال رمز دعوة صحيح (4 أحرف على الأقل).';
+      });
+      TtsHapticService.instance.feedback(
+        'الرمز قصير جداً. أدخل رمزاً صحيحاً.',
+        kind: HapticKind.warning,
+      );
+      return;
+    }
+    Navigator.of(context, rootNavigator: true).pop<String>(code);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return AlertDialog(
+      backgroundColor: scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
+        side: BorderSide(color: FamilyDesign.subtleBorder(context)),
+      ),
+      title: Text(widget.title),
+      content: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: _ctrl,
+              autofocus: true,
+              textDirection: TextDirection.ltr,
+              textCapitalization: TextCapitalization.characters,
+              textInputAction: TextInputAction.done,
+              onSubmitted: (_) => _submit(),
+              style: theme.textTheme.bodyLarge,
+              decoration: const InputDecoration(labelText: 'رمز الدعوة'),
+            ),
+            if (_errorText != null) ...[
+              const SizedBox(height: 10),
+              Text(
+                _errorText!,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.error,
+                  fontSize: 15,
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          style: TextButton.styleFrom(
+            foregroundColor: AppColors.textSecondary,
+            minimumSize: const Size(64, FamilyDesign.minTapTarget),
+          ),
+          onPressed: () => Navigator.of(context, rootNavigator: true).pop(),
+          child: const Text('إلغاء'),
+        ),
+        ElevatedButton(
+          style: ElevatedButton.styleFrom(
+            minimumSize: const Size(96, FamilyDesign.minTapTarget),
+            backgroundColor: scheme.primary,
+            foregroundColor: scheme.onPrimary,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(FamilyDesign.buttonRadius),
+            ),
+          ),
+          onPressed: _submit,
+          child: const Text('انضمام'),
+        ),
+      ],
     );
   }
 }
