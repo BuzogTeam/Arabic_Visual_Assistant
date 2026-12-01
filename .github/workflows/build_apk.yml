@@ -10,6 +10,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
+      - name: Free up disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet
+          sudo rm -rf /opt/ghc
+          sudo rm -rf /usr/local/share/boost
+          sudo rm -rf "$AGENT_TOOLSDIRECTORY"
+
       - name: Checkout repository
         uses: actions/checkout@v4
 
@@ -35,6 +42,7 @@ jobs:
       - name: Build Android APK
         run: >
           flutter build apk --debug
+          --target-platform android-arm64
           --android-skip-build-dependency-validation
           --dart-define=GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}
           --dart-define=GROQ_API_KEY=${{ secrets.GROQ_API_KEY }}
