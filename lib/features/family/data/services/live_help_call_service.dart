@@ -456,6 +456,7 @@ class LiveHelpCallService {
           onUserJoined: (RtcConnection connection, int remoteUid, int elapsed) {
             if (_isDisposed || _isLeaving) return;
             _remoteUid = remoteUid;
+            _emitState(CallConnectionState.connected);
           },
           onUserOffline: (
             RtcConnection connection,

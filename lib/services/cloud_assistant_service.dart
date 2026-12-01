@@ -10,6 +10,9 @@ import '../config/api_keys.dart';
 /// خدمة المساعد البصري السحابي المعتمدة على Groq Vision كأساسي مع Fallback تلقائي إلى Gemini Vision
 /// متوافقة مع الويب (Chrome) والموبايل باستخدام [Uint8List] بدون الاعتماد على dart:io.
 class CloudAssistantService {
+  /// نسخة مشتركة جاهزة للاستخدام المباشر في الشاشات والإعدادات
+  static final CloudAssistantService instance = CloudAssistantService();
+
   /// مفتاح Gemini السحابي يُقرأ من `--dart-define=CLOUD_API_KEY=...` أو من [ApiKeys.geminiApiKey]
   static const String apiKey = String.fromEnvironment(
     'CLOUD_API_KEY',
@@ -79,6 +82,21 @@ class CloudAssistantService {
 
   CloudAssistantService({http.Client? httpClient})
     : _httpClient = httpClient ?? http.Client();
+
+  /// هل يتوفر مفتاح صالح على الأقل لأحد المزودين (Groq أو Gemini)؟
+  bool get isConfigured => _hasValidKey(groqApiKey) || _hasValidKey(apiKey);
+
+  static bool _hasValidKey(String key) {
+    final String trimmed = key.trim();
+    return trimmed.isNotEmpty && !trimmed.startsWith('YOUR_');
+  }
+
+  /// التحقق مما إذا كان النص الراجع يمثل إحدى رسائل الخطأ القياسية
+  static bool isErrorMessage(String text) {
+    return text == networkErrorMessage ||
+        text == serverBusyErrorMessage ||
+        text == generalErrorMessage;
+  }
 
   /// قراءة النصوص من الصورة (علب الأدوية، تواريخ الانتهاء، الفواتير، اللوحات)
   /// وإرجاع نص عربي مختصر جاهز للنطق الصوتي.

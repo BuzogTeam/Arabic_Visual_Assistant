@@ -4,11 +4,11 @@ import 'package:agora_rtc_engine/agora_rtc_engine.dart';
 import 'package:flutter/material.dart';
 
 import '../../../core/app_contracts.dart';
-import '../../../core/constants/app_constants.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../data/services/live_help_call_service.dart';
+import 'widgets/family_ui_components.dart';
 
 /// شاشة تقديم المساعدة المباشرة لفرد العائلة (فيديو الكفيف بملء الشاشة + تحكم).
 class HelperLiveVideoScreen extends StatefulWidget {
@@ -86,17 +86,19 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
     final callService = _service.callService;
     final engine = callService.engine;
     final remoteUid = callService.remoteUid;
+    final hasVideo = engine != null && remoteUid != null;
 
     return Scaffold(
       backgroundColor: AppColors.background,
       body: Stack(
         fit: StackFit.expand,
         children: [
-          // عرض فيديو كاميرا الكفيف بملء الشاشة
-          if (engine != null && remoteUid != null)
+          // عرض فيديو كاميرا الكفيف بملء الشاشة أو حالة التحميل/الخطأ
+          if (hasVideo)
             AgoraVideoView(
               controller: VideoViewController.remote(
                 rtcEngine: engine,
@@ -109,25 +111,20 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
           else
             Center(
               child: Padding(
-                padding: const EdgeInsets.all(AppConstants.screenPadding),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const CircularProgressIndicator(color: AppColors.yellow),
-                    const SizedBox(height: AppConstants.spacing),
-                    Text(
-                      _connState == CallConnectionState.failed
-                          ? 'تعذر الاتصال ببث الكاميرا.'
-                          : 'جارٍ استقبال بث كاميرا ${widget.blindUserName}…',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.titleLarge,
-                    ),
-                  ],
-                ),
+                padding: const EdgeInsets.all(FamilyDesign.pagePadding),
+                child: _connState == CallConnectionState.failed
+                    ? FamilyErrorCard(
+                        message:
+                            'تعذر الاتصال ببث الكاميرا. تأكد من الاتصال بالإنترنت وإعدادات الخدمة.',
+                      )
+                    : FamilyLoadingCard(
+                        message:
+                            'جارٍ استقبال بث كاميرا ${widget.blindUserName}…',
+                      ),
               ),
             ),
 
-          // شريط علوي لحالة الاتصال
+          // شريط علوي هادئ لحالة الاتصال
           Positioned(
             top: 0,
             left: 0,
@@ -135,23 +132,51 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
             child: SafeArea(
               child: Container(
                 margin: const EdgeInsets.all(12),
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                decoration: BoxDecoration(
-                  color: AppColors.background.withValues(alpha: 0.78),
-                  borderRadius: BorderRadius.circular(16),
-                  border: Border.all(color: AppColors.border, width: 1.5),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
                 ),
-                child: Text(
-                  'مساعدة ${widget.blindUserName}',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.titleMedium,
+                decoration: BoxDecoration(
+                  color: AppColors.background.withValues(alpha: 0.82),
+                  borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
+                  border: Border.all(
+                    color: FamilyDesign.subtleBorder(context),
+                    width: 1.25,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'مساعدة ${widget.blindUserName}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FamilyStatusBadge(
+                      label: hasVideo
+                          ? 'متصل'
+                          : _connState == CallConnectionState.failed
+                              ? 'فشل'
+                              : 'جارٍ الاتصال',
+                      color: hasVideo
+                          ? AppColors.success
+                          : _connState == CallConnectionState.failed
+                              ? scheme.error
+                              : scheme.primary,
+                    ),
+                  ],
                 ),
               ),
             ),
           ),
 
-          // شريط تحكم سفلي بأزرار واضحة (ارتفاع ≥ 64px)
+          // شريط تحكم سفلي موحّد (ارتفاع ≥ 64px)
           Positioned(
             bottom: 0,
             left: 0,
@@ -159,47 +184,54 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
             child: SafeArea(
               child: Container(
                 padding: const EdgeInsets.all(12),
-                color: AppColors.background.withValues(alpha: 0.85),
+                decoration: BoxDecoration(
+                  color: AppColors.background.withValues(alpha: 0.88),
+                  border: Border(
+                    top: BorderSide(
+                      color: FamilyDesign.subtleBorder(context),
+                      width: 1,
+                    ),
+                  ),
+                ),
                 child: Row(
                   children: [
                     Expanded(
                       child: _ControlButton(
-                        icon: _isMuted ? Icons.mic_off : Icons.mic,
+                        icon: _isMuted
+                            ? Icons.mic_off_rounded
+                            : Icons.mic_rounded,
                         label: _isMuted ? 'تشغيل الصوت' : 'كتم الصوت',
                         hint: 'يكتم أو يشغّل الميكروفون',
-                        background: _isMuted
-                            ? AppColors.yellow
-                            : AppColors.surfaceHigh,
-                        foreground: _isMuted
-                            ? AppColors.onAccent
-                            : AppColors.textPrimary,
+                        background:
+                            _isMuted ? scheme.primary : AppColors.surfaceHigh,
+                        foreground:
+                            _isMuted ? scheme.onPrimary : scheme.onSurface,
                         onPressed: _toggleMute,
                       ),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: _ControlButton(
-                        icon:
-                            _isTorchOn ? Icons.flashlight_on : Icons.flashlight_off,
+                        icon: _isTorchOn
+                            ? Icons.flashlight_on_rounded
+                            : Icons.flashlight_off_rounded,
                         label: _isTorchOn ? 'إطفاء الفلاش' : 'تشغيل الفلاش',
                         hint: 'يتحكم في فلاش كاميرا الكفيف',
-                        background: _isTorchOn
-                            ? AppColors.sky
-                            : AppColors.surfaceHigh,
-                        foreground: _isTorchOn
-                            ? AppColors.onAccent
-                            : AppColors.textPrimary,
+                        background:
+                            _isTorchOn ? scheme.primary : AppColors.surfaceHigh,
+                        foreground:
+                            _isTorchOn ? scheme.onPrimary : scheme.onSurface,
                         onPressed: _toggleTorch,
                       ),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
                       child: _ControlButton(
-                        icon: Icons.call_end,
+                        icon: Icons.call_end_rounded,
                         label: 'إنهاء',
                         hint: 'ينهي المكالمة المرئية',
-                        background: AppColors.danger,
-                        foreground: AppColors.onAccent,
+                        background: scheme.error,
+                        foreground: scheme.onError,
                         onPressed: _ending ? null : _endCall,
                       ),
                     ),
@@ -242,19 +274,19 @@ class _ControlButton extends StatelessWidget {
       onTap: onPressed,
       child: Material(
         color: background,
-        borderRadius: BorderRadius.circular(AppConstants.radius),
+        borderRadius: BorderRadius.circular(FamilyDesign.buttonRadius),
         child: InkWell(
-          borderRadius: BorderRadius.circular(AppConstants.radius),
+          borderRadius: BorderRadius.circular(FamilyDesign.buttonRadius),
           onTap: onPressed,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 72),
+            constraints: const BoxConstraints(minHeight: 68),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Icon(icon, color: foreground, size: 28),
+                  Icon(icon, color: foreground, size: 26),
                   const SizedBox(height: 4),
                   Text(
                     label,
@@ -263,7 +295,7 @@ class _ControlButton extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       color: foreground,
-                      fontSize: AppConstants.fontBody,
+                      fontSize: 14,
                       fontWeight: FontWeight.w800,
                     ),
                   ),

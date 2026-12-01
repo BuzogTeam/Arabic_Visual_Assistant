@@ -68,15 +68,18 @@ class FamilyHelpService extends ChangeNotifier {
   static const _kMembers = 'family_members';
   static const _kInvite = 'family_invite_code';
   static const _kJoined = 'family_joined_code';
+  static const _kHelperName = 'family_helper_name';
 
   SharedPreferences? _prefs;
   List<FamilyMember> _members = <FamilyMember>[];
   String _inviteCode = '';
   String? _joinedCode;
+  String _helperName = 'فرد العائلة';
 
   List<FamilyMember> get members => List.unmodifiable(_members);
   String get inviteCode => _inviteCode;
   String? get joinedCode => _joinedCode;
+  String get helperName => _helperName;
 
   // ---------------------------------------------------------------------------
   // حالة سحابية (Firestore)
@@ -87,10 +90,18 @@ class FamilyHelpService extends ChangeNotifier {
   StreamSubscription<HelpRequestModel?>? _requestSub;
   Timer? _timeoutTimer;
   bool _isAvailable = true;
+  bool _isLoading = false;
+  String? _lastError;
   LiveHelpCallService? _callService;
 
   /// خدمة البث المباشر (كاميرا خلفية + صوت ثنائي الاتجاه عبر Agora).
   LiveHelpCallService get callService => _callService ??= LiveHelpCallService();
+
+  /// هل جارٍ تحميل بيانات العائلة؟
+  bool get isLoading => _isLoading;
+
+  /// آخر رسالة خطأ (إن وُجدت).
+  String? get lastError => _lastError;
 
   /// معرّف المستخدم من Firebase Auth.
   String? get uid => _uid;
@@ -116,7 +127,10 @@ class FamilyHelpService extends ChangeNotifier {
 
   /// يحمّل البيانات المحلية ويهيّئ الاتصال السحابي (إن وُجد [uid]).
   Future<void> load({String? uid}) async {
-    _uid = uid;
+    _uid = uid ?? _uid;
+    _isLoading = true;
+    _lastError = null;
+    notifyListeners();
 
     // ---- تحميل محلي ----
     try {
@@ -129,6 +143,10 @@ class FamilyHelpService extends ChangeNotifier {
             .toList();
       }
       _joinedCode = _prefs!.getString(_kJoined);
+      final savedHelperName = _prefs!.getString(_kHelperName);
+      if (savedHelperName != null && savedHelperName.trim().isNotEmpty) {
+        _helperName = savedHelperName.trim();
+      }
       var code = _prefs!.getString(_kInvite);
       if (code == null || code.isEmpty) {
         code = _generateInviteCode();
@@ -137,35 +155,57 @@ class FamilyHelpService extends ChangeNotifier {
       _inviteCode = code;
     } catch (e) {
       debugPrint('FamilyHelpService.load (local) failed: $e');
+      _lastError = 'تعذر تحميل بيانات العائلة المحلية.';
       _inviteCode = _inviteCode.isEmpty ? _generateInviteCode() : _inviteCode;
     }
 
     // ---- تهيئة سحابية ----
-    if (uid != null) {
+    if (_uid != null) {
       try {
         await _repo.registerUser(
-          uid: uid,
-          displayName: null,
+          uid: _uid!,
+          displayName: _helperName,
           role: UserRole.blind,
         );
-        _familyId = await _repo.getUserFamilyId(uid);
+        _familyId = await _repo.getUserFamilyId(_uid!);
         if (_familyId == null) {
-          final cloudCode = await _repo.generateOrGetInviteCode(uid);
+          final cloudCode = await _repo.generateOrGetInviteCode(_uid!);
           _inviteCode = cloudCode;
           await _prefs?.setString(_kInvite, cloudCode);
-          _familyId = await _repo.getUserFamilyId(uid);
+          _familyId = await _repo.getUserFamilyId(_uid!);
         }
       } catch (e) {
         debugPrint('FamilyHelpService.load (cloud) failed: $e');
       }
     }
 
+    _isLoading = false;
     notifyListeners();
   }
 
   // ---------------------------------------------------------------------------
   // حالة التوفر
   // ---------------------------------------------------------------------------
+
+  /// تحديث الاسم الظاهر لفرد العائلة عند قبول طلب المساعدة.
+  Future<void> setHelperName(String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) return;
+    _helperName = trimmed;
+    notifyListeners();
+    try {
+      await _prefs?.setString(_kHelperName, trimmed);
+      if (_uid != null) {
+        await _repo.registerUser(
+          uid: _uid!,
+          displayName: trimmed,
+          role: UserRole.family,
+        );
+      }
+    } catch (e) {
+      debugPrint('setHelperName failed: $e');
+    }
+  }
 
   /// تحديث حالة التوفر (`isAvailable`) في `users/{uid}`.
   Future<void> setAvailability(bool available) async {
@@ -184,10 +224,14 @@ class FamilyHelpService extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   Future<void> addMember({required String name, required String phone}) async {
+    final cleanName = name.trim();
+    final cleanPhone = phone.trim();
+    if (cleanName.isEmpty || cleanPhone.isEmpty) return;
+
     final member = FamilyMember(
       id: DateTime.now().microsecondsSinceEpoch.toString(),
-      name: name.trim(),
-      phone: phone.trim(),
+      name: cleanName,
+      phone: cleanPhone,
     );
     _members = [..._members, member];
     notifyListeners();
@@ -246,6 +290,7 @@ class FamilyHelpService extends ChangeNotifier {
         if (ok) {
           _joinedCode = clean;
           _familyId = await _repo.getUserFamilyId(_uid!);
+          _lastError = null;
           await _prefs?.setString(_kJoined, clean);
           notifyListeners();
           return true;
@@ -253,10 +298,13 @@ class FamilyHelpService extends ChangeNotifier {
         return false;
       } catch (e) {
         debugPrint('Cloud joinWithCode failed: $e');
+        _lastError = 'تعذر الاتصال بالخادم للتحقق من رمز الدعوة.';
+        notifyListeners();
+        return false;
       }
     }
 
-    // fallback محلي
+    // fallback محلي عند عدم وجود اتصال سحابي
     _joinedCode = clean;
     try {
       await _prefs?.setString(_kJoined, clean);
@@ -269,10 +317,15 @@ class FamilyHelpService extends ChangeNotifier {
   // الاتصال المباشر (محلي)
   // ---------------------------------------------------------------------------
 
+  String _sanitizePhone(String raw) =>
+      raw.replaceAll(RegExp(r'[^\d+*#]'), '');
+
   Future<bool> callMember(FamilyMember member) async {
     try {
+      final phone = _sanitizePhone(member.phone);
+      if (phone.isEmpty) return false;
       return await launchUrl(
-        Uri.parse('tel:${member.phone}'),
+        Uri(scheme: 'tel', path: phone),
         mode: LaunchMode.externalApplication,
       );
     } catch (e) {
@@ -283,8 +336,14 @@ class FamilyHelpService extends ChangeNotifier {
 
   Future<bool> messageMember(FamilyMember member, String body) async {
     try {
+      final phone = _sanitizePhone(member.phone);
+      if (phone.isEmpty) return false;
       return await launchUrl(
-        Uri.parse('sms:${member.phone}?body=${Uri.encodeComponent(body)}'),
+        Uri(
+          scheme: 'sms',
+          path: phone,
+          queryParameters: <String, String>{'body': body},
+        ),
         mode: LaunchMode.externalApplication,
       );
     } catch (e) {
@@ -322,11 +381,26 @@ class FamilyHelpService extends ChangeNotifier {
           excludeUid: _uid,
         );
 
+        // إذا كان طلباً مباشراً لرقم هاتف محفوظ محلياً ولم ينضم أحد للسحابة بعد، انتقل للرسالة النصية مع الموقع فوراً
+        if (to != null && targets.isEmpty) {
+          try {
+            await _repo.updateRequestStatus(
+              request.requestId,
+              HelpRequestStatus.cancelled,
+            );
+          } catch (_) {}
+          _activeRequest = null;
+          notifyListeners();
+          return _sendLocalQuickHelp(to: to);
+        }
+
         if (targets.isNotEmpty) {
           await _repo.sendPushNotification(
             targetExternalIds: targets,
             title: 'طلب مساعدة عاجل 🆘',
-            message: 'يحتاج أحد أفراد العائلة إلى مساعدتك الآن!',
+            message: to != null
+                ? 'طلب مساعدة مباشر موجه إلى ${to.name}!'
+                : 'يحتاج أحد أفراد العائلة إلى مساعدتك الآن!',
             collapseId: request.requestId,
             requestId: request.requestId,
           );
@@ -359,7 +433,7 @@ class FamilyHelpService extends ChangeNotifier {
       final result = await _repo.acceptHelpRequest(
         requestId: requestId,
         acceptorUid: _uid!,
-        acceptorName: 'فرد العائلة',
+        acceptorName: _helperName,
       );
 
       if (result != null && _familyId != null) {

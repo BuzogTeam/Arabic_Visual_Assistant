@@ -16,7 +16,7 @@ class AppSettings extends ChangeNotifier {
 
   SharedPreferences? _prefs;
   double _speechRate = AppConstants.defaultSpeechRate;
-  bool _mockMode = true;
+  bool _mockMode = false;
 
   double get speechRate => _speechRate;
   bool get mockMode => _mockMode;
@@ -28,7 +28,7 @@ class AppSettings extends ChangeNotifier {
               AppConstants.defaultSpeechRate)
           .clamp(AppConstants.minSpeechRate, AppConstants.maxSpeechRate)
           .toDouble();
-      _mockMode = _prefs!.getBool(_kMockMode) ?? true;
+      _mockMode = _prefs!.getBool(_kMockMode) ?? false;
     } catch (e) {
       debugPrint('AppSettings.load failed: $e');
     }

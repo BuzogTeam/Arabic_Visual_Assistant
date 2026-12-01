@@ -3,12 +3,11 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../core/app_contracts.dart';
-import '../../../core/constants/app_constants.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../core/theme/app_colors.dart';
-import '../../../core/widgets/accessible_widgets.dart';
 import '../data/services/live_help_call_service.dart';
+import 'widgets/family_ui_components.dart';
 
 /// شاشة البث النشط للكفيف (مبسطة جداً: حالة الاتصال + زر إنهاء المساعدة).
 class BlindActiveCallScreen extends StatefulWidget {
@@ -78,6 +77,29 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
     }
   }
 
+  Color _statusColor(BuildContext context, CallConnectionState state) {
+    final scheme = Theme.of(context).colorScheme;
+    switch (state) {
+      case CallConnectionState.connected:
+        return AppColors.success;
+      case CallConnectionState.failed:
+        return scheme.error;
+      default:
+        return scheme.primary;
+    }
+  }
+
+  IconData _statusIcon(CallConnectionState state) {
+    switch (state) {
+      case CallConnectionState.connected:
+        return Icons.videocam_rounded;
+      case CallConnectionState.failed:
+        return Icons.error_outline_rounded;
+      default:
+        return Icons.wifi_tethering_rounded;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -86,6 +108,7 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
             ? widget.request.acceptedByName!.trim()
             : 'فرد العائلة';
     final statusText = _statusLabel(_connState);
+    final statusColor = _statusColor(context, _connState);
 
     return Scaffold(
       appBar: AppBar(
@@ -93,59 +116,81 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
         automaticallyImplyLeading: false,
       ),
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(AppConstants.screenPadding),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Spacer(),
-              Semantics(
-                liveRegion: true,
-                label: 'حالة الاتصال مع $helperName: $statusText',
-                child: InfoCard(
-                  borderColor: _connState == CallConnectionState.connected
-                      ? AppColors.success
-                      : AppColors.yellow,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            return SingleChildScrollView(
+              padding: const EdgeInsets.all(FamilyDesign.pagePadding),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  minHeight: constraints.maxHeight -
+                      (FamilyDesign.pagePadding * 2),
+                ),
+                child: IntrinsicHeight(
                   child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Icon(
-                        _connState == CallConnectionState.connected
-                            ? Icons.videocam
-                            : Icons.wifi_tethering,
-                        size: 64,
-                        color: _connState == CallConnectionState.connected
-                            ? AppColors.success
-                            : AppColors.yellow,
+                      const Spacer(),
+                      Semantics(
+                        liveRegion: true,
+                        label: 'حالة الاتصال مع $helperName: $statusText',
+                        child: FamilyCard(
+                          borderColor: statusColor.withValues(alpha: 0.45),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 20,
+                            vertical: 28,
+                          ),
+                          child: Column(
+                            children: [
+                              Icon(
+                                _statusIcon(_connState),
+                                size: 56,
+                                color: statusColor,
+                              ),
+                              const SizedBox(height: 16),
+                              Text(
+                                'مع: $helperName',
+                                textAlign: TextAlign.center,
+                                style: theme.textTheme.titleLarge,
+                              ),
+                              const SizedBox(height: 10),
+                              FamilyStatusBadge(
+                                label: _connState ==
+                                        CallConnectionState.connected
+                                    ? 'متصل الآن'
+                                    : _connState == CallConnectionState.failed
+                                        ? 'فشل الاتصال'
+                                        : 'جارٍ الاتصال',
+                                color: statusColor,
+                              ),
+                              const SizedBox(height: 12),
+                              Text(
+                                statusText,
+                                textAlign: TextAlign.center,
+                                style: theme.textTheme.bodyMedium,
+                              ),
+                            ],
+                          ),
+                        ),
                       ),
-                      const SizedBox(height: AppConstants.spacing),
-                      Text(
-                        'مع: $helperName',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        statusText,
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodyLarge,
+                      const Spacer(),
+                      const SizedBox(height: FamilyDesign.sectionGap),
+                      FamilyActionButton(
+                        icon: Icons.call_end_rounded,
+                        label: 'إنهاء المساعدة',
+                        hint: 'ينهي المكالمة ويغلق الكاميرا والميكروفون',
+                        tone: FamilyButtonTone.danger,
+                        minHeight: 68,
+                        isLoading: _ending,
+                        haptic: HapticKind.warning,
+                        speakOnPress: '',
+                        onPressed: _ending ? null : _endHelp,
                       ),
                     ],
                   ),
                 ),
               ),
-              const Spacer(),
-              BigActionButton(
-                icon: Icons.call_end,
-                label: 'إنهاء المساعدة',
-                hint: 'ينهي المكالمة ويغلق الكاميرا والميكروفون',
-                background: AppColors.danger,
-                foreground: AppColors.onAccent,
-                haptic: HapticKind.warning,
-                speakOnPress: '',
-                onPressed: _ending ? null : _endHelp,
-              ),
-            ],
-          ),
+            );
+          },
         ),
       ),
     );

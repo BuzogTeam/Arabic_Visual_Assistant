@@ -2,16 +2,41 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSCameraUsageDescription</key>
+	<string>يحتاج تطبيق شراع إلى صلاحية الكاميرا لاستكشاف المحيط وقراءة النصوص ومشاركة الرؤية عند طلب مساعدة العائلة.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>يحتاج التطبيق إلى صلاحية الميكروفون للاستماع إلى أسئلتك الصوتية.</string>
+	<string>يحتاج تطبيق شراع إلى صلاحية الميكروفون للاستماع إلى أسئلتك الصوتية والتحدث مع فرد العائلة أثناء جلسة المساعدة.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>يحتاج التطبيق إلى صلاحية التعرف على الكلام لتحويل صوتك إلى نص عربي.</string>
+	<string>يحتاج تطبيق شراع إلى صلاحية التعرف على الكلام لتحويل أسئلتك الصوتية إلى نص عربي.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>يحتاج تطبيق شراع إلى صلاحية معرض الصور لاختيار صور الفواتير أو الأدوية لتحليلها وقراءتها لك.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>يحتاج تطبيق شراع إلى موقعك الحالي لإرفاق رابط موقعك الجغرافي عند طلب مساعدة عاجلة من العائلة.</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>tel</string>
+		<string>sms</string>
+		<string>https</string>
+	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>CFBundleURLName</key>
+			<string>com.example.arabic_visual_assistant</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>basira</string>
+			</array>
+		</dict>
+	</array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Arabic Visual Assistant</string>
+	<string>شراع</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

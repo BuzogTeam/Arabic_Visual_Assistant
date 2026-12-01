@@ -3,14 +3,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../../../core/app_contracts.dart';
-import '../../../core/constants/app_constants.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
-import '../../../core/theme/app_colors.dart';
-import '../../../core/widgets/accessible_widgets.dart';
 import '../../cloud_ai/presentation/cloud_ask_screen.dart';
 import '../data/family_remote_repository.dart';
 import 'blind_camera_consent_screen.dart';
+import 'widgets/family_ui_components.dart';
 
 /// شاشة انتظار رد أحد أفراد العائلة (بمهلة 45 ثانية).
 class WaitingForFamilyScreen extends StatefulWidget {
@@ -38,6 +36,8 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
   bool _timedOut = false;
   bool _navigatedToConsent = false;
   bool _retrying = false;
+  bool _cancelling = false;
+  String? _streamError;
   late String _currentRequestId;
 
   @override
@@ -46,6 +46,7 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
     _currentRequestId = widget.requestId;
     _startWatchingRequest(_currentRequestId);
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       final targetText = widget.targetMember != null
           ? 'إلى ${widget.targetMember!.name}'
           : 'إلى أفراد العائلة';
@@ -61,6 +62,7 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
     setState(() {
       _timedOut = false;
       _navigatedToConsent = false;
+      _streamError = null;
     });
 
     // نغمة/اهتزاز انتظار هادئ كل 5 ثوانٍ لطمأنة الكفيف.
@@ -77,26 +79,39 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
 
     _sub = FamilyRemoteRepository.instance
         .streamHelpRequest(requestId)
-        .listen((model) {
-      if (!mounted || model == null) return;
+        .listen(
+      (model) {
+        if (!mounted || model == null) return;
 
-      if (model.status == HelpRequestStatus.accepted && !_navigatedToConsent) {
-        _navigatedToConsent = true;
+        if (model.status == HelpRequestStatus.accepted &&
+            !_navigatedToConsent) {
+          _navigatedToConsent = true;
+          _waitingCueTimer?.cancel();
+          _localTimeoutTimer?.cancel();
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute<void>(
+              builder: (_) => BlindCameraConsentScreen(request: model),
+            ),
+          );
+        } else if (model.status == HelpRequestStatus.timeout && !_timedOut) {
+          _handleTimeout();
+        } else if (model.status == HelpRequestStatus.cancelled &&
+            !_cancelling) {
+          _waitingCueTimer?.cancel();
+          _localTimeoutTimer?.cancel();
+          if (mounted) Navigator.of(context).pop();
+        }
+      },
+      onError: (Object _) {
+        if (!mounted) return;
         _waitingCueTimer?.cancel();
         _localTimeoutTimer?.cancel();
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute<void>(
-            builder: (_) => BlindCameraConsentScreen(request: model),
-          ),
-        );
-      } else if (model.status == HelpRequestStatus.timeout && !_timedOut) {
-        _handleTimeout();
-      } else if (model.status == HelpRequestStatus.cancelled) {
-        _waitingCueTimer?.cancel();
-        _localTimeoutTimer?.cancel();
-        if (mounted) Navigator.of(context).pop();
-      }
-    });
+        setState(() {
+          _streamError =
+              'تعذر متابعة حالة الطلب حالياً. تحقق من الاتصال بالإنترنت وحاول مرة أخرى.';
+        });
+      },
+    );
   }
 
   void _handleTimeout() {
@@ -111,7 +126,10 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
 
   Future<void> _retry() async {
     if (_retrying) return;
-    setState(() => _retrying = true);
+    setState(() {
+      _retrying = true;
+      _streamError = null;
+    });
     final result = await _service.sendQuickHelp(to: widget.targetMember);
     if (!mounted) return;
     setState(() => _retrying = false);
@@ -122,6 +140,7 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
       _startWatchingRequest(_currentRequestId);
       _tts.feedback('جاري إعادة إرسال طلب المساعدة.', kind: HapticKind.tap);
     } else {
+      setState(() => _streamError = result.message);
       _tts.feedback(result.message, kind: HapticKind.warning);
     }
   }
@@ -137,6 +156,8 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
   }
 
   Future<void> _cancelAndExit() async {
+    if (_cancelling) return;
+    _cancelling = true;
     await _service.cancelCurrentRequest();
     _tts.feedback('تم إلغاء طلب المساعدة.', kind: HapticKind.tap);
     if (mounted) Navigator.of(context).pop();
@@ -153,57 +174,96 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('انتظار رد العائلة'),
-        leading: Semantics(
-          button: true,
-          label: 'إلغاء والعودة',
-          hint: 'يلغي الطلب ويعود للشاشة السابقة',
-          excludeSemantics: true,
-          child: IconButton(
-            icon: const Icon(Icons.arrow_forward),
-            iconSize: 32,
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          unawaited(_cancelAndExit());
+        }
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('انتظار رد العائلة'),
+          leading: FamilyBackButton(
+            label: 'إلغاء والعودة',
+            hint: 'يلغي الطلب ويعود للشاشة السابقة',
             onPressed: _cancelAndExit,
           ),
         ),
-      ),
-      body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(AppConstants.screenPadding),
-          child: _timedOut
-              ? _buildTimeoutBody(theme)
-              : _buildWaitingBody(theme),
+        body: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              return SingleChildScrollView(
+                padding: const EdgeInsets.all(FamilyDesign.pagePadding),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minHeight: constraints.maxHeight -
+                        (FamilyDesign.pagePadding * 2),
+                  ),
+                  child: IntrinsicHeight(
+                    child: _streamError != null
+                        ? _buildErrorBody()
+                        : _timedOut
+                            ? _buildTimeoutBody(theme)
+                            : _buildWaitingBody(theme),
+                  ),
+                ),
+              );
+            },
+          ),
         ),
       ),
     );
   }
 
+  Widget _buildErrorBody() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Spacer(),
+        FamilyErrorCard(
+          message: _streamError!,
+          onRetry: _retrying ? null : _retry,
+        ),
+        const Spacer(),
+        const SizedBox(height: FamilyDesign.itemGap),
+        FamilyActionButton(
+          icon: Icons.close_rounded,
+          label: 'إلغاء والعودة',
+          hint: 'يعود إلى شاشة دائرة العائلة',
+          tone: FamilyButtonTone.danger,
+          speakOnPress: '',
+          onPressed: _cancelAndExit,
+        ),
+      ],
+    );
+  }
+
   Widget _buildWaitingBody(ThemeData theme) {
+    final scheme = theme.colorScheme;
     final targetLabel = widget.targetMember != null
         ? 'بانتظار استجابة ${widget.targetMember!.name}…'
         : 'بانتظار استجابة أحد أفراد العائلة…';
     return Column(
-      mainAxisAlignment: MainAxisAlignment.center,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const Spacer(),
         Semantics(
           liveRegion: true,
           label: targetLabel,
-          child: InfoCard(
-            borderColor: AppColors.yellow,
+          child: FamilyCard(
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
             child: Column(
               children: [
-                const SizedBox(
-                  width: 64,
-                  height: 64,
+                SizedBox(
+                  width: 56,
+                  height: 56,
                   child: CircularProgressIndicator(
-                    strokeWidth: 6,
-                    color: AppColors.yellow,
+                    strokeWidth: 5,
+                    color: scheme.primary,
                   ),
                 ),
-                const SizedBox(height: AppConstants.spacing),
+                const SizedBox(height: 20),
                 Text(
                   targetLabel,
                   textAlign: TextAlign.center,
@@ -220,12 +280,12 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
           ),
         ),
         const Spacer(),
-        BigActionButton(
-          icon: Icons.cancel,
-          label: 'إلغاء',
+        const SizedBox(height: FamilyDesign.itemGap),
+        FamilyActionButton(
+          icon: Icons.close_rounded,
+          label: 'إلغاء الطلب',
           hint: 'يلغي طلب المساعدة الحالي',
-          background: AppColors.danger,
-          foreground: AppColors.onAccent,
+          tone: FamilyButtonTone.danger,
           speakOnPress: '',
           onPressed: _cancelAndExit,
         ),
@@ -234,57 +294,64 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
   }
 
   Widget _buildTimeoutBody(ThemeData theme) {
+    final scheme = theme.colorScheme;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        const Spacer(),
         Semantics(
           liveRegion: true,
-          child: InfoCard(
-            borderColor: AppColors.danger,
+          child: FamilyCard(
+            borderColor: scheme.error.withValues(alpha: 0.5),
+            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
             child: Column(
               children: [
-                const Icon(
-                  Icons.access_time_filled,
-                  color: AppColors.danger,
-                  size: 56,
+                Icon(
+                  Icons.access_time_rounded,
+                  color: scheme.error,
+                  size: 48,
                 ),
                 const SizedBox(height: 12),
                 Text(
-                  'لم يستجب أحد من أفراد العائلة حالياً.',
+                  'لم يستجب أحد من أفراد العائلة حالياً',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.titleLarge,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'يمكنك إعادة إرسال الطلب أو استخدام المساعد الذكي فوراً.',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium,
                 ),
               ],
             ),
           ),
         ),
         const Spacer(),
-        BigActionButton(
-          icon: Icons.refresh,
+        const SizedBox(height: FamilyDesign.sectionGap),
+        FamilyActionButton(
+          icon: Icons.refresh_rounded,
           label: 'إعادة المحاولة',
           hint: 'يعيد إرسال طلب المساعدة إلى العائلة',
-          background: AppColors.yellow,
-          foreground: AppColors.onAccent,
+          tone: FamilyButtonTone.primary,
+          isLoading: _retrying,
           speakOnPress: '',
           onPressed: _retrying ? null : _retry,
         ),
-        const SizedBox(height: AppConstants.spacing),
-        BigActionButton(
-          icon: Icons.auto_awesome,
+        const SizedBox(height: FamilyDesign.itemGap),
+        FamilyActionButton(
+          icon: Icons.auto_awesome_outlined,
           label: 'اسأل الذكاء الاصطناعي بدلاً من ذلك',
           hint: 'يفتح المساعد الذكي لوصف المشهد أو قراءة النصوص',
-          background: AppColors.sky,
-          foreground: AppColors.onAccent,
+          tone: FamilyButtonTone.secondary,
           onPressed: _askAiInstead,
         ),
-        const SizedBox(height: AppConstants.spacing),
-        BigActionButton(
-          icon: Icons.close,
+        const SizedBox(height: FamilyDesign.itemGap),
+        FamilyActionButton(
+          icon: Icons.close_rounded,
           label: 'إلغاء',
           hint: 'يعود إلى شاشة دائرة العائلة',
-          background: AppColors.surfaceHigh,
-          foreground: AppColors.danger,
-          borderColor: AppColors.danger,
+          tone: FamilyButtonTone.danger,
           speakOnPress: '',
           onPressed: _cancelAndExit,
         ),

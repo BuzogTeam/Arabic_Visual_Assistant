@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../constants/app_constants.dart';
 import 'app_settings.dart';
+import 'tflite_edge_runner.dart';
 
 // =============================================================================
 // نماذج البيانات
@@ -235,24 +236,29 @@ class EdgeVisionService {
       debugPrint(AppConstants.todoLabelsMissing);
     }
 
-    // 2) ملف النموذج
+    // 2) ملف النموذج + تفعيل المحرك الحقيقي (TfliteEdgeRunner)
+    Uint8List? modelBytes;
     try {
-      await rootBundle.load(AppConstants.modelAssetPath);
+      final ByteData data = await rootBundle.load(AppConstants.modelAssetPath);
+      modelBytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
       modelAssetFound = true;
     } catch (_) {
       modelAssetFound = false;
-      // TODO (عضو الذكاء الاصطناعي): ضع model.tflite في assets/models/ وفعّل assets.
       debugPrint(AppConstants.todoModelMissing);
     }
 
-    // 3) المحرك الحقيقي
-    // TODO (عضو الذكاء الاصطناعي): بعد فك تعليق tflite_flutter في pubspec.yaml
-    // وفك تعليق صنف TfliteEdgeRunner أسفل هذا الملف، فعّل السطر التالي:
-    //
-    // if (modelAssetFound) {
-    //   try { _runner = await TfliteEdgeRunner.load(); }
-    //   catch (e) { debugPrint('تعذر تحميل النموذج: $e'); }
-    // }
+    // 3) تهيئة المحرك الحقيقي عبر tflite_flutter
+    if (modelAssetFound && modelBytes != null) {
+      try {
+        _runner?.dispose();
+        _runner = await createTfliteEdgeRunner(modelBytes);
+      } catch (e) {
+        debugPrint('تعذر تحميل محرك TFLite المحلي (سيعمل وضع المحاكاة تلقائياً): $e');
+      }
+    }
     if (!realInferenceReady) debugPrint(AppConstants.todoRunnerMissing);
   }
 

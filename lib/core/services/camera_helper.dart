@@ -1,14 +1,13 @@
-import 'dart:io' show Platform;
-
 import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 
-/// مساعد مشترك لفتح الكاميرا الخلفية وطلب الأذونات (يستخدمه الاستكشاف المحلي والمساعد السحابي).
+/// مساعد مشترك لفتح الكاميرا الخلفية وطلب الأذونات (متوافق مع الموبايل والويب).
 class CameraHelper {
   CameraHelper._();
 
   static Future<bool> ensureCameraPermission() async {
+    if (kIsWeb) return true;
     try {
       final status = await Permission.camera.request();
       return status.isGranted;
@@ -29,12 +28,14 @@ class CameraHelper {
         (c) => c.lensDirection == CameraLensDirection.back,
         orElse: () => cameras.first,
       );
+      final bool isAndroid =
+          !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
       final controller = CameraController(
         back,
         preset,
         enableAudio: false,
-        // yuv420 على أندرويد، bgra8888 على iOS (يتوافق مع EdgeVisionService).
-        imageFormatGroup: Platform.isAndroid
+        // yuv420 على أندرويد، bgra8888 على iOS والبقية (يتوافق مع EdgeVisionService).
+        imageFormatGroup: isAndroid
             ? ImageFormatGroup.yuv420
             : ImageFormatGroup.bgra8888,
       );

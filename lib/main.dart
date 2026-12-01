@@ -61,30 +61,27 @@ Future<void> main() async {
   ]);
 
   // ---------------------------------------------------------------------------
-  // Firebase Core
-  // ---------------------------------------------------------------------------
-  await Firebase.initializeApp(
-    options: DefaultFirebaseOptions.currentPlatform,
-  );
-
-  // ---------------------------------------------------------------------------
-  // تسجيل دخول مجهول (Anonymous Auth)
+  // Firebase Core + تسجيل دخول مجهول (بأمان تام دون إيقاف التطبيق عند غياب الشبكة)
   // ---------------------------------------------------------------------------
   String? uid;
   try {
+    await Firebase.initializeApp(
+      options: DefaultFirebaseOptions.currentPlatform,
+    );
     final cred = await FirebaseAuth.instance.signInAnonymously();
     uid = cred.user?.uid;
     debugPrint('Firebase Auth: uid=$uid');
   } catch (e) {
-    debugPrint('Firebase anonymous auth failed: $e');
+    debugPrint('Firebase init / anonymous auth skipped: $e');
   }
 
   // ---------------------------------------------------------------------------
-  // OneSignal — يُتخطى بأمان إذا كان oneSignalAppId فارغاً
+  // OneSignal — تهيئة وطلب صلاحية الإشعارات بأمان
   // ---------------------------------------------------------------------------
   try {
     if (ApiKeys.oneSignalAppId.isNotEmpty) {
       OneSignal.initialize(ApiKeys.oneSignalAppId);
+      OneSignal.Notifications.requestPermission(true);
       if (uid != null) {
         await OneSignal.login(uid);
       }
@@ -120,16 +117,70 @@ Future<void> main() async {
   }
 }
 
-class ShiraaApp extends StatelessWidget {
+class ShiraaApp extends StatefulWidget {
   const ShiraaApp({super.key});
 
   static final GlobalKey<NavigatorState> navigatorKey =
       GlobalKey<NavigatorState>();
 
   @override
+  State<ShiraaApp> createState() => _ShiraaAppState();
+}
+
+class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkDeepLink(WidgetsBinding.instance.platformDispatcher.defaultRouteName);
+    });
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Future<bool> didPushRouteInformation(RouteInformation routeInformation) async {
+    final handled = await _checkDeepLink(routeInformation.uri.toString());
+    return handled;
+  }
+
+  Future<bool> _checkDeepLink(String rawUri) async {
+    if (rawUri.isEmpty || rawUri == '/') return false;
+    try {
+      final uri = Uri.parse(rawUri);
+      final code = uri.queryParameters['code'];
+      if ((uri.scheme == 'basira' || uri.path.contains('join')) &&
+          code != null &&
+          code.trim().isNotEmpty) {
+        final ok = await FamilyHelpService.instance.joinWithCode(code);
+        await TtsHapticService.instance.feedback(
+          ok
+              ? 'تم انضمامك إلى دائرة العائلة بنجاح.'
+              : 'تعذر الانضمام برمز الدعوة.',
+          kind: ok ? HapticKind.success : HapticKind.warning,
+        );
+        ShiraaApp.navigatorKey.currentState?.push(
+          MaterialPageRoute<void>(
+            builder: (_) => const FamilyHelperDashboardScreen(),
+          ),
+        );
+        return true;
+      }
+    } catch (e) {
+      debugPrint('Deep link check failed: $e');
+    }
+    return false;
+  }
+
+  @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      navigatorKey: navigatorKey,
+      navigatorKey: ShiraaApp.navigatorKey,
       title: AppConstants.appName,
       debugShowCheckedModeBanner: false,
       theme: AppTheme.dark,

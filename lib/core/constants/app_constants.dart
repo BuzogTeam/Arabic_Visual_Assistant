@@ -29,20 +29,18 @@ class AppConstants {
   static const double fontBody = 18;
 
   // ---------------------------------------------------------------------------
-  // النموذج المحلي (YOLO – LiteRT / TFLite)
+  // النموذج المحلي (YOLO11n – LiteRT / TFLite)
   // ---------------------------------------------------------------------------
-  /// TODO (عضو الذكاء الاصطناعي): ضع الملف في هذا المسار ثم فعّل assets في pubspec.yaml.
   static const String modelAssetPath = 'assets/models/model.tflite';
 
-  /// TODO (عضو الذكاء الاصطناعي): ملف نصي، اسم فئة في كل سطر وبنفس ترتيب التدريب.
   static const String labelsAssetPath = 'assets/models/labels.txt';
 
-  static const int inputSize = 320; // الدخل [1, 3, 320, 320] NCHW / RGB / 0..1
+  static const int inputSize = 640; // الدخل [1, 3, 640, 640] NCHW / RGB / 0..1
   static const int letterboxPadValue = 114; // حشوة رمادية
   static const int outputChannels = 84; // 4 صندوق + 80 فئة
-  static const int outputAnchors = 2100; // الخرج [1, 84, 2100]
+  static const int outputAnchors = 8400; // الخرج [1, 84, 8400] لنموذج 640×640
 
-  static const double confidenceThreshold = 0.45;
+  static const double confidenceThreshold = 0.35;
   static const double nmsIouThreshold = 0.50;
   static const int maxDetections = 10;
 

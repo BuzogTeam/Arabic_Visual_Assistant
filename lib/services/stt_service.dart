@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:speech_to_text/speech_recognition_error.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
@@ -20,6 +21,13 @@ class SttService {
   /// تهيئة الميكروفون وطلب الصلاحية وتحديد اللغة العربية المتاحة على الجهاز
   Future<bool> init() async {
     try {
+      if (!kIsWeb) {
+        final status = await Permission.microphone.request();
+        if (!status.isGranted) {
+          _isInitialized = false;
+          return false;
+        }
+      }
       final bool available = await _speechToText.initialize(
         onStatus: _handleStatus,
         onError: _handleError,

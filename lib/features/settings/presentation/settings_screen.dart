@@ -2,12 +2,13 @@ import 'package:flutter/material.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/services/app_settings.dart';
-import '../../../core/services/cloud_assistant_service.dart';
 import '../../../core/services/edge_vision_service.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/accessible_widgets.dart';
+import '../../../screens/test_cloud_ai_screen.dart';
+import '../../../services/cloud_assistant_service.dart';
 
 /// الإعدادات: سرعة النطق، وضع المحاكاة للتحكيم، وحالة ربط النموذج والمفاتيح.
 class SettingsScreen extends StatefulWidget {
@@ -197,6 +198,31 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     'ومساعد سحابي يصف المشهد ويقرأ النصوص، وكلاهما ينطق بالعربية.',
                     style: theme.textTheme.bodyLarge,
                   ),
+                ),
+                const SizedBox(height: 24),
+                Semantics(
+                  header: true,
+                  child: Text(
+                    'أدوات الاختبار المتقدم',
+                    style: theme.textTheme.titleLarge,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                BigActionButton(
+                  icon: Icons.science,
+                  label: 'مختبر الذكاء السحابي المتقدم',
+                  subtitle: 'كتابة سؤال نصي والتبديل بين Groq و Gemini',
+                  hint: 'يفتح شاشة الاختبار التفصيلية للمساعد السحابي',
+                  background: AppColors.surfaceHigh,
+                  foreground: AppColors.sky,
+                  borderColor: AppColors.sky,
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => const TestCloudAiScreen(),
+                      ),
+                    );
+                  },
                 ),
               ],
             ),
