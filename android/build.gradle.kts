@@ -29,6 +29,24 @@ subprojects {
         }
     }
 
+    // توحيد إصدار Kotlin إلى JVM 17 لجميع المكتبات الفرعية (لمنع تعارض Java 17 مع Kotlin 1.8)
+    tasks.configureEach {
+        if (this.javaClass.name.contains("KotlinCompile")) {
+            try {
+                val compilerOptions = this.javaClass.getMethod("getCompilerOptions").invoke(this)
+                val jvmTargetClass = Class.forName("org.jetbrains.kotlin.gradle.dsl.JvmTarget")
+                val jvm17 = jvmTargetClass.getMethod("fromTarget", String::class.java).invoke(null, "17")
+                val jvmTargetProp = compilerOptions.javaClass.getMethod("getJvmTarget").invoke(compilerOptions)
+                jvmTargetProp.javaClass.getMethod("set", Any::class.java).invoke(jvmTargetProp, jvm17)
+            } catch (_: Exception) {
+                try {
+                    val kotlinOptions = this.javaClass.getMethod("getKotlinOptions").invoke(this)
+                    kotlinOptions.javaClass.getMethod("setJvmTarget", String::class.java).invoke(kotlinOptions, "17")
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
     // إجبار جميع المكتبات والوحدات الفرعية على استخدام compileSdk و NDK و Build-Tools و Java 17
     afterEvaluate {
         extensions.findByName("android")?.let { androidExt ->
