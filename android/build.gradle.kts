@@ -1,4 +1,4 @@
-allprojects {
+ allprojects {
     repositories {
         google()
         mavenCentral()
@@ -16,7 +16,6 @@ subprojects {
     project.layout.buildDirectory.value(newSubprojectBuildDir)
 
     // إجبار جميع المكتبات الفرعية (مثل onesignal_flutter) على استخدام نسختي AGP و Kotlin المحفوظتين محلياً
-    // بدلاً من محاولة تحميل إصدارات قديمة مثل AGP 7.0.0 من الإنترنت
     buildscript {
         configurations.all {
             resolutionStrategy.eachDependency {
@@ -30,7 +29,7 @@ subprojects {
         }
     }
 
-    // إجبار جميع المكتبات والوحدات الفرعية على استخدام compileSdk و NDK و Build-Tools المثبتة محلياً
+    // إجبار جميع المكتبات والوحدات الفرعية على استخدام compileSdk و NDK و Build-Tools و Java 17
     afterEvaluate {
         extensions.findByName("android")?.let { androidExt ->
             try {
@@ -44,6 +43,17 @@ subprojects {
                         .invoke(androidExt, 36)
                 } catch (_: Exception) {}
             }
+            try {
+                val compileOptions = androidExt.javaClass
+                    .getMethod("getCompileOptions")
+                    .invoke(androidExt)
+                compileOptions.javaClass
+                    .getMethod("setSourceCompatibility", JavaVersion::class.java)
+                    .invoke(compileOptions, JavaVersion.VERSION_17)
+                compileOptions.javaClass
+                    .getMethod("setTargetCompatibility", JavaVersion::class.java)
+                    .invoke(compileOptions, JavaVersion.VERSION_17)
+            } catch (_: Exception) {}
             try {
                 androidExt.javaClass
                     .getMethod("setNdkVersion", String::class.java)
@@ -73,4 +83,3 @@ subprojects {
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
 }
-
