@@ -33,7 +33,15 @@ jobs:
           sed -i 's|distributionUrl=.*|distributionUrl=https\\://services.gradle.org/distributions/gradle-9.3.1-bin.zip|g' android/gradle/wrapper/gradle-wrapper.properties
 
       - name: Build Android APK
-        run: flutter build apk --debug --android-skip-build-dependency-validation
+        run: >
+          flutter build apk --debug
+          --android-skip-build-dependency-validation
+          --dart-define=GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}
+          --dart-define=GROQ_API_KEY=${{ secrets.GROQ_API_KEY }}
+          --dart-define=AGORA_APP_ID=${{ secrets.AGORA_APP_ID }}
+          --dart-define=ONESIGNAL_APP_ID=${{ secrets.ONESIGNAL_APP_ID }}
+          --dart-define=ONESIGNAL_REST_KEY=${{ secrets.ONESIGNAL_REST_KEY }}
+          --dart-define=ONESIGNAL_CHANNEL_ID=${{ secrets.ONESIGNAL_CHANNEL_ID }}
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
