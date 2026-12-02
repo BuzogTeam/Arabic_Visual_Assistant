@@ -39,9 +39,27 @@ jobs:
           cache: true
 
       - name: Prepare CI environment
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          ONESIGNAL_APP_ID: ${{ secrets.ONESIGNAL_APP_ID }}
+          ONESIGNAL_REST_API_KEY: ${{ secrets.ONESIGNAL_REST_API_KEY }}
+          ONESIGNAL_ANDROID_CHANNEL_ID: ${{ secrets.ONESIGNAL_ANDROID_CHANNEL_ID }}
+          AGORA_APP_ID: ${{ secrets.AGORA_APP_ID }}
         run: |
           rm -f android/local.properties
-          if [ ! -f lib/config/api_keys.dart ] && [ -f lib/config/api_keys.example.dart ]; then
+          if [ -n "$GEMINI_API_KEY$GROQ_API_KEY$ONESIGNAL_APP_ID$ONESIGNAL_REST_API_KEY$ONESIGNAL_ANDROID_CHANNEL_ID$AGORA_APP_ID" ]; then
+            cat <<EOF > lib/config/api_keys.dart
+          class ApiKeys {
+            static const String geminiApiKey = '${GEMINI_API_KEY:-YOUR_GEMINI_API_KEY}';
+            static const String groqApiKey = '${GROQ_API_KEY:-YOUR_GROQ_API_KEY}';
+            static const String oneSignalAppId = '${ONESIGNAL_APP_ID}';
+            static const String oneSignalRestApiKey = '${ONESIGNAL_REST_API_KEY}';
+            static const String oneSignalAndroidChannelId = '${ONESIGNAL_ANDROID_CHANNEL_ID}';
+            static const String agoraAppId = '${AGORA_APP_ID}';
+          }
+          EOF
+          elif [ ! -f lib/config/api_keys.dart ] && [ -f lib/config/api_keys.example.dart ]; then
             cp lib/config/api_keys.example.dart lib/config/api_keys.dart
           fi
 
@@ -49,14 +67,12 @@ jobs:
         run: flutter pub get
 
       - name: Build Android APK
-        run: |
-          MODE="${{ github.event.inputs.build_mode || 'release' }}"
-          flutter build apk --"$MODE" --android-skip-build-dependency-validation
+        run: flutter build apk --release --target-platform android-arm64 --split-per-abi --android-skip-build-dependency-validation
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: arabic-visual-assistant-apk-${{ github.event.inputs.build_mode || 'release' }}
-          path: build/app/outputs/flutter-apk/*.apk
+          name: arabic-visual-assistant-arm64-release
+          path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           if-no-files-found: error
           retention-days: 14
