@@ -29,12 +29,17 @@ subprojects {
         }
     }
 
-    // إجبار جميع المكتبات الفرعية على استخدام TensorFlow Lite 2.14.0 لحل تعارض Namespace في AGP
+    // استبدال مكتبات TensorFlow Lite بمكتبة LiteRT الرسمية (1.0.1) لحل تعارض Namespace مع AGP 9
     configurations.all {
-        resolutionStrategy.eachDependency {
-            if (requested.group == "org.tensorflow" && requested.name.startsWith("tensorflow-lite")) {
-                useVersion("2.14.0")
-            }
+        resolutionStrategy.dependencySubstitution {
+            substitute(module("org.tensorflow:tensorflow-lite"))
+                .using(module("com.google.ai.edge.litert:litert:1.0.1"))
+            substitute(module("org.tensorflow:tensorflow-lite-api"))
+                .using(module("com.google.ai.edge.litert:litert-api:1.0.1"))
+            substitute(module("org.tensorflow:tensorflow-lite-gpu"))
+                .using(module("com.google.ai.edge.litert:litert-gpu:1.0.1"))
+            substitute(module("org.tensorflow:tensorflow-lite-gpu-api"))
+                .using(module("com.google.ai.edge.litert:litert-gpu-api:1.0.1"))
         }
     }
 
