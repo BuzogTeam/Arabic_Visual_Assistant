@@ -29,6 +29,15 @@ subprojects {
         }
     }
 
+    // إجبار جميع المكتبات الفرعية على استخدام TensorFlow Lite 2.14.0 لحل تعارض Namespace في AGP
+    configurations.all {
+        resolutionStrategy.eachDependency {
+            if (requested.group == "org.tensorflow" && requested.name.startsWith("tensorflow-lite")) {
+                useVersion("2.14.0")
+            }
+        }
+    }
+
     // توحيد إصدار Kotlin إلى JVM 17 لجميع المكتبات الفرعية (لمنع تعارض Java 17 مع Kotlin 1.8)
     tasks.configureEach {
         if (this.javaClass.name.contains("KotlinCompile")) {
