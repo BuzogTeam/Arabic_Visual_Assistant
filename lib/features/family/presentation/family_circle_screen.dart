@@ -2,15 +2,20 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../core/services/family_help_service.dart';
+import '../../../core/services/offline_voice_command_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../core/theme/app_colors.dart';
+import '../../../core/widgets/voice_command_scope.dart';
 import 'family_helper_dashboard_screen.dart';
 import 'waiting_for_family_screen.dart';
 import 'widgets/family_ui_components.dart';
 
 /// شاشة العون العائلي الرئيسية للكفيف.
 class FamilyCircleScreen extends StatefulWidget {
-  const FamilyCircleScreen({super.key});
+  const FamilyCircleScreen({super.key, this.announceOnOpen});
+
+  /// عند فتح الشاشة بالأمر الصوتي: جملة تُنطق ثم يبدأ الاستماع مباشرة.
+  final String? announceOnOpen;
 
   @override
   State<FamilyCircleScreen> createState() => _FamilyCircleScreenState();
@@ -27,8 +32,16 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
+      final announce = widget.announceOnOpen;
+      if (announce != null) {
+        // فُتحت بالأمر الصوتي: ننطق الإرشاد كاملاً ثم نفتح الميكروفون بلا إعادة "تفضل".
+        await _tts.speakAndWait(announce);
+        if (!mounted) return;
+        OfflineVoiceCommandService.instance.activate(skipPrompt: true);
+        return;
+      }
       final n = _service.members.length;
       _tts.speak(
         n == 0
@@ -40,6 +53,25 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
   }
 
   Future<void> _requestGeneralHelp() => _sendHelpRequest();
+
+  /// أمر صوتي "اتصال": الاتصال بأول فرد في دائرة العائلة.
+  Future<void> _callFirstMember() async {
+    final members = _service.members;
+    if (members.isEmpty) {
+      _tts.feedback(
+        'لا يوجد أفراد في دائرة العائلة. أضف فرداً أولاً.',
+        kind: HapticKind.warning,
+      );
+      return;
+    }
+    final member = members.first;
+    await _tts.speakAndWait('جارٍ الاتصال بـ ${member.name}',
+        timeout: const Duration(seconds: 6));
+    final ok = await _service.callMember(member);
+    if (!ok) {
+      _tts.feedback('تعذر إجراء الاتصال.', kind: HapticKind.warning);
+    }
+  }
 
   Future<void> _requestDirectHelp(FamilyMember member) =>
       _sendHelpRequest(target: member);
@@ -199,7 +231,21 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
-    return ListenableBuilder(
+    return VoiceCommandScope(
+      handlers: <VoiceCommand, VoiceAction>{
+        VoiceCommand.sendHelp: () {
+          _requestGeneralHelp();
+        },
+        VoiceCommand.callFamily: () {
+          _callFirstMember();
+        },
+        VoiceCommand.goBack: () {
+          Navigator.of(context).maybePop();
+        },
+      },
+      helpText:
+          'في صفحة العائلة يمكنك أن تقول: أرسل طلب مساعدة، أو: اتصال، أو: رجوع.',
+      child: ListenableBuilder(
       listenable: _service,
       builder: (context, _) {
         final members = _service.members;
@@ -456,6 +502,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
           ),
         );
       },
+      ),
     );
   }
 }

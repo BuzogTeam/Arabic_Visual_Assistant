@@ -13,9 +13,9 @@ class FamilyDesign {
   static const double cardPadding = 16;
   static const double itemGap = 12;
   static const double sectionGap = 24;
-  static const double minTapTarget = 48;
-  static const double primaryButtonHeight = 60;
-  static const double secondaryButtonHeight = 52;
+  static const double minTapTarget = 56;
+  static const double primaryButtonHeight = 80;
+  static const double secondaryButtonHeight = 72;
 
   static Color subtleBorder(BuildContext context) =>
       AppColors.border.withValues(alpha: 0.45);
@@ -110,12 +110,12 @@ class FamilyCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return Container(
       width: double.infinity,
       padding: padding,
       decoration: BoxDecoration(
-        color: backgroundColor ?? scheme.surface,
+        color: backgroundColor,
+        gradient: backgroundColor == null ? AppColors.cardGradient : null,
         borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
         border: Border.all(
           color: borderColor ?? FamilyDesign.subtleBorder(context),
