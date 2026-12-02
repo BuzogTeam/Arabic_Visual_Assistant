@@ -276,8 +276,16 @@ class CloudAskViewModel extends ChangeNotifier {
 // =============================================================================
 // الشاشة
 // =============================================================================
+/// إجراء يبدأ تلقائياً عند فتح الشاشة (يُستخدم مع الأوامر الصوتية).
+enum CloudInitialAction { none, describeScene, readText }
+
 class CloudAskScreen extends StatefulWidget {
-  const CloudAskScreen({super.key});
+  const CloudAskScreen({
+    super.key,
+    this.initialAction = CloudInitialAction.none,
+  });
+
+  final CloudInitialAction initialAction;
 
   @override
   State<CloudAskScreen> createState() => _CloudAskScreenState();
@@ -289,13 +297,32 @@ class _CloudAskScreenState extends State<CloudAskScreen> {
   @override
   void initState() {
     super.initState();
-    _vm.init();
+    _vm.init().then((_) => _runInitialAction());
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (widget.initialAction != CloudInitialAction.none) return;
       TtsHapticService.instance.speak(
         'اسأل المساعد الذكي. وجّه الكاميرا نحو ما تريد، ثم اختر: اسأل بصوتك، '
         'وصف المشهد، قراءة النص، قراءة دواء، أو قراءة فاتورة.',
       );
     });
+  }
+
+  /// تنفيذ الأمر الصوتي (قراءة النص / وصف المشهد) بعد جاهزية الكاميرا.
+  Future<void> _runInitialAction() async {
+    if (widget.initialAction == CloudInitialAction.none) return;
+    // مهلة قصيرة ليستقر تعريض الكاميرا قبل الالتقاط.
+    await Future<void>.delayed(const Duration(milliseconds: 900));
+    if (!mounted) return;
+    switch (widget.initialAction) {
+      case CloudInitialAction.describeScene:
+        await _vm.describeScene();
+        break;
+      case CloudInitialAction.readText:
+        await _vm.readText();
+        break;
+      case CloudInitialAction.none:
+        break;
+    }
   }
 
   @override

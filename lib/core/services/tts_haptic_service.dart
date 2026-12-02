@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -30,12 +32,19 @@ class TtsHapticService {
   String _currentLocale = '';
   bool _initialized = false;
 
+  /// يُكمَل عند انتهاء/إلغاء النطق الحالي (يستخدمه [speakAndWait]).
+  Completer<void>? _speechDone;
+
   /// آخر جملة نُطقت بالعربية (لزر "كرر آخر نطق").
   String lastSpoken = '';
 
   Future<void> init() async {
     if (_initialized) return;
     try {
+      // مستمعات انتهاء النطق (للانتظار قبل فتح الميكروفون دون أن يلتقط صوت التطبيق).
+      _tts.setCompletionHandler(_completeSpeech);
+      _tts.setCancelHandler(_completeSpeech);
+      _tts.setErrorHandler((dynamic _) => _completeSpeech());
       await _applyLocale(AppConstants.ttsArabicLocale,
           fallback: AppConstants.ttsArabicFallbackLocale);
       await _tts.setSpeechRate(AppSettings.instance.speechRate);
@@ -83,6 +92,39 @@ class TtsHapticService {
       await _tts.speak(clean);
     } catch (e) {
       debugPrint('TtsHapticService.speak failed: $e');
+    }
+  }
+
+  void _completeSpeech() {
+    final c = _speechDone;
+    _speechDone = null;
+    if (c != null && !c.isCompleted) c.complete();
+  }
+
+  /// ينطق النص بالعربية ثم يعود **بعد انتهاء النطق فعلاً** (أو انتهاء [timeout]).
+  /// مفيد قبل فتح الميكروفون حتى لا يلتقط التطبيق صوته هو.
+  Future<void> speakAndWait(
+    String text, {
+    Duration timeout = const Duration(seconds: 12),
+  }) async {
+    final clean = text.trim();
+    if (clean.isEmpty) return;
+    lastSpoken = clean;
+    try {
+      await _tts.stop();
+      // نمنح مستمع الإلغاء فرصة ليُطلق نفسه قبل إنشاء المُكمِل الجديد.
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      _completeSpeech();
+      final done = Completer<void>();
+      _speechDone = done;
+      await _applyLocale(AppConstants.ttsArabicLocale,
+          fallback: AppConstants.ttsArabicFallbackLocale);
+      await _tts.speak(clean);
+      await done.future.timeout(timeout, onTimeout: () {});
+    } catch (e) {
+      debugPrint('TtsHapticService.speakAndWait failed: $e');
+    } finally {
+      _speechDone = null;
     }
   }
 

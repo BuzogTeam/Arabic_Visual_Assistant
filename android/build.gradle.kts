@@ -1,4 +1,4 @@
-allprojects {
+ allprojects {
     repositories {
         google()
         mavenCentral()
@@ -16,7 +16,6 @@ subprojects {
     project.layout.buildDirectory.value(newSubprojectBuildDir)
 
     // إجبار جميع المكتبات الفرعية (مثل onesignal_flutter) على استخدام نسختي AGP و Kotlin المحفوظتين محلياً
-    // بدلاً من محاولة تحميل إصدارات قديمة مثل AGP 7.0.0 من الإنترنت
     buildscript {
         configurations.all {
             resolutionStrategy.eachDependency {
@@ -30,7 +29,25 @@ subprojects {
         }
     }
 
-    // إجبار جميع المكتبات والوحدات الفرعية على استخدام compileSdk و NDK و Build-Tools المثبتة محلياً
+    // توحيد إصدار Kotlin إلى JVM 17 لجميع المكتبات الفرعية (لمنع تعارض Java 17 مع Kotlin 1.8)
+    tasks.configureEach {
+        if (this.javaClass.name.contains("KotlinCompile")) {
+            try {
+                val compilerOptions = this.javaClass.getMethod("getCompilerOptions").invoke(this)
+                val jvmTargetClass = Class.forName("org.jetbrains.kotlin.gradle.dsl.JvmTarget")
+                val jvm17 = jvmTargetClass.getMethod("fromTarget", String::class.java).invoke(null, "17")
+                val jvmTargetProp = compilerOptions.javaClass.getMethod("getJvmTarget").invoke(compilerOptions)
+                jvmTargetProp.javaClass.getMethod("set", Any::class.java).invoke(jvmTargetProp, jvm17)
+            } catch (_: Exception) {
+                try {
+                    val kotlinOptions = this.javaClass.getMethod("getKotlinOptions").invoke(this)
+                    kotlinOptions.javaClass.getMethod("setJvmTarget", String::class.java).invoke(kotlinOptions, "17")
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    // إجبار جميع المكتبات والوحدات الفرعية على استخدام compileSdk و NDK و Build-Tools و Java 17
     afterEvaluate {
         extensions.findByName("android")?.let { androidExt ->
             try {
@@ -44,6 +61,17 @@ subprojects {
                         .invoke(androidExt, 36)
                 } catch (_: Exception) {}
             }
+            try {
+                val compileOptions = androidExt.javaClass
+                    .getMethod("getCompileOptions")
+                    .invoke(androidExt)
+                compileOptions.javaClass
+                    .getMethod("setSourceCompatibility", JavaVersion::class.java)
+                    .invoke(compileOptions, JavaVersion.VERSION_17)
+                compileOptions.javaClass
+                    .getMethod("setTargetCompatibility", JavaVersion::class.java)
+                    .invoke(compileOptions, JavaVersion.VERSION_17)
+            } catch (_: Exception) {}
             try {
                 androidExt.javaClass
                     .getMethod("setNdkVersion", String::class.java)
@@ -72,11 +100,4 @@ subprojects {
 
 tasks.register<Delete>("clean") {
     delete(rootProject.layout.buildDirectory)
-}
-subprojects {
-    afterEvaluate {
-        extensions.findByType<com.android.build.gradle.BaseExtension>()?.apply {
-            compileSdkVersion(36)
-        }
-    }
 }
