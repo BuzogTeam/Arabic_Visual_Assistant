@@ -4,7 +4,109 @@ import '../constants/app_constants.dart';
 import '../services/tts_haptic_service.dart';
 import '../theme/app_colors.dart';
 
-/// زر ضخم متاح للمكفوفين: ارتفاع ≥ 72px، Semantics كامل، اهتزاز + نطق عند الضغط.
+/// شعار تطبيق "بصيرة" البصري مع الاسم.
+class BaseeraLogoHeader extends StatelessWidget {
+  const BaseeraLogoHeader({super.key, this.onSettingsTap});
+
+  final VoidCallback? onSettingsTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        // أيقونة الشعار (عين داخل إطار دائري هادئ)
+        Container(
+          width: 52,
+          height: 52,
+          decoration: BoxDecoration(
+            color: AppColors.navy,
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: [
+              BoxShadow(
+                color: AppColors.navy.withValues(alpha: 0.15),
+                blurRadius: 10,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: const Stack(
+            alignment: Alignment.center,
+            children: [
+              Icon(Icons.visibility_rounded, color: AppColors.white, size: 28),
+              Positioned(
+                top: 9,
+                right: 9,
+                child: CircleAvatar(
+                  radius: 3.5,
+                  backgroundColor: AppColors.teal,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(width: 14),
+        const Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                'بصيرة',
+                style: TextStyle(
+                  fontSize: 26,
+                  fontWeight: FontWeight.w800,
+                  color: AppColors.navy,
+                  height: 1.1,
+                ),
+              ),
+              SizedBox(height: 2),
+              Text(
+                'مساعدك البصري الذكي',
+                style: TextStyle(
+                  fontSize: 14,
+                  fontWeight: FontWeight.w600,
+                  color: AppColors.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+        if (onSettingsTap != null)
+          Semantics(
+            button: true,
+            label: 'الإعدادات',
+            hint: 'ضبط سرعة النطق وإعدادات التطبيق',
+            child: Material(
+              color: AppColors.white,
+              borderRadius: BorderRadius.circular(14),
+              child: InkWell(
+                borderRadius: BorderRadius.circular(14),
+                onTap: () {
+                  TtsHapticService.instance.haptic(HapticKind.tap);
+                  onSettingsTap!();
+                },
+                child: Container(
+                  width: 52,
+                  height: 52,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: AppColors.border, width: 1.5),
+                  ),
+                  child: const Icon(
+                    Icons.settings_rounded,
+                    color: AppColors.navy,
+                    size: 26,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+/// زر ضخم متاح للمكفوفين بدون أي Overflow وبألوان هادئة.
 class BigActionButton extends StatelessWidget {
   const BigActionButton({
     super.key,
@@ -13,8 +115,8 @@ class BigActionButton extends StatelessWidget {
     required this.onPressed,
     this.hint,
     this.subtitle,
-    this.background = AppColors.yellow,
-    this.foreground = AppColors.onAccent,
+    this.background = AppColors.navy,
+    this.foreground = AppColors.white,
     this.borderColor,
     this.speakOnPress,
     this.haptic = HapticKind.tap,
@@ -24,68 +126,85 @@ class BigActionButton extends StatelessWidget {
   final String label;
   final IconData icon;
   final VoidCallback? onPressed;
-
-  /// تلميح يقرؤه قارئ الشاشة (TalkBack/VoiceOver) بعد اسم الزر.
   final String? hint;
   final String? subtitle;
   final Color background;
   final Color foreground;
   final Color? borderColor;
-
-  /// نص النطق عند الضغط. null = اسم الزر، ''(فارغ) = بدون نطق (الشاشة تنطق بنفسها).
   final String? speakOnPress;
   final HapticKind haptic;
-
-  /// true: يملأ الارتفاع المتاح (للشاشة الرئيسية).
   final bool expand;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final enabled = onPressed != null;
-    final radius = BorderRadius.circular(AppConstants.radius);
+    final radius = BorderRadius.circular(22);
 
     final content = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+      padding: EdgeInsets.symmetric(
+        horizontal: 20,
+        vertical: expand ? 14 : 16,
+      ),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          Icon(icon, size: expand ? 48 : 36, color: foreground),
-          const SizedBox(width: AppConstants.spacing),
-          Flexible(
+          Container(
+            width: expand ? 58 : 48,
+            height: expand ? 58 : 48,
+            decoration: BoxDecoration(
+              color: foreground.withValues(alpha: 0.14),
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Icon(icon, size: expand ? 32 : 26, color: foreground),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   label,
-                  style: theme.textTheme.titleLarge?.copyWith(
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
                     color: foreground,
-                    fontSize: expand
-                        ? AppConstants.fontTitleLarge
-                        : AppConstants.fontBodyLarge + 2,
+                    fontSize: expand ? 21 : 19,
+                    fontWeight: FontWeight.w800,
+                    height: 1.2,
                   ),
                 ),
-                if (subtitle != null)
+                if (subtitle != null) ...[
+                  const SizedBox(height: 4),
                   Text(
                     subtitle!,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: foreground,
-                      fontSize: AppConstants.fontBody,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: foreground.withValues(alpha: 0.85),
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                      height: 1.25,
                     ),
                   ),
+                ],
               ],
             ),
+          ),
+          Icon(
+            Icons.arrow_forward_ios_rounded,
+            size: 18,
+            color: foreground.withValues(alpha: 0.7),
           ),
         ],
       ),
     );
 
-    final sized = expand
-        ? SizedBox.expand(child: Center(child: content))
+    final body = expand
+        ? SizedBox.expand(
+            child: Align(alignment: Alignment.centerRight, child: content))
         : ConstrainedBox(
             constraints: const BoxConstraints(
-              minHeight: AppConstants.minButtonHeight,
+              minHeight: 76,
               minWidth: double.infinity,
             ),
             child: content,
@@ -97,22 +216,32 @@ class BigActionButton extends StatelessWidget {
       label: label,
       hint: hint,
       excludeSemantics: true,
-      onTap: enabled ? () => _handlePress() : null,
+      onTap: enabled ? _handlePress : null,
       child: Opacity(
         opacity: enabled ? 1 : 0.5,
         child: Material(
-          color: background,
-          shape: RoundedRectangleBorder(
-            borderRadius: radius,
-            side: borderColor == null
-                ? BorderSide.none
-                : BorderSide(color: borderColor!, width: 3),
-          ),
-          child: InkWell(
-            borderRadius: radius,
-            onTap: enabled ? _handlePress : null,
-            focusColor: Colors.white24,
-            child: sized,
+          color: Colors.transparent,
+          child: Ink(
+            decoration: BoxDecoration(
+              color: background,
+              borderRadius: radius,
+              border: Border.all(
+                color: borderColor ?? background,
+                width: borderColor != null ? 2 : 1,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: AppColors.navy.withValues(alpha: 0.08),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: InkWell(
+              borderRadius: radius,
+              onTap: enabled ? _handlePress : null,
+              child: body,
+            ),
           ),
         ),
       ),
@@ -128,9 +257,10 @@ class BigActionButton extends StatelessWidget {
   }
 }
 
-/// شارة صغيرة توضّح دور الذكاء الاصطناعي في التجربة (مطلب شراع 2026).
+/// شارة هادئة.
 class AiBadge extends StatelessWidget {
-  const AiBadge({super.key, required this.text, this.icon = Icons.auto_awesome});
+  const AiBadge(
+      {super.key, required this.text, this.icon = Icons.auto_awesome});
 
   final String text;
   final IconData icon;
@@ -141,24 +271,26 @@ class AiBadge extends StatelessWidget {
       label: text,
       excludeSemantics: true,
       child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
-          color: AppColors.surface,
+          color: AppColors.tealSoft,
           borderRadius: BorderRadius.circular(999),
-          border: Border.all(color: AppColors.sky, width: 2),
+          border: Border.all(color: AppColors.teal.withValues(alpha: 0.3)),
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, color: AppColors.sky, size: 24),
+            Icon(icon, color: AppColors.teal, size: 18),
             const SizedBox(width: 8),
             Flexible(
               child: Text(
                 text,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: const TextStyle(
-                  fontSize: AppConstants.fontBody,
+                  fontSize: 13.5,
                   fontWeight: FontWeight.w700,
-                  color: AppColors.sky,
+                  color: AppColors.teal,
                 ),
               ),
             ),
@@ -169,7 +301,7 @@ class AiBadge extends StatelessWidget {
   }
 }
 
-/// بطاقة معلومات بسطح داكن وحدود واضحة.
+/// بطاقة معلومات بيضاء هادئة بحدود ناعمة.
 class InfoCard extends StatelessWidget {
   const InfoCard({super.key, required this.child, this.borderColor});
 
@@ -182,9 +314,9 @@ class InfoCard extends StatelessWidget {
       width: double.infinity,
       padding: const EdgeInsets.all(AppConstants.spacing),
       decoration: BoxDecoration(
-        color: AppColors.surface,
-        borderRadius: BorderRadius.circular(AppConstants.radius),
-        border: Border.all(color: borderColor ?? AppColors.border, width: 2),
+        color: AppColors.white,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: borderColor ?? AppColors.border, width: 1.5),
       ),
       child: child,
     );

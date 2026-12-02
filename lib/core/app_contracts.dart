@@ -92,26 +92,42 @@ abstract class IVoiceManager {
 
 enum UserRole { blind, family, volunteer }
 
+/// حالات طلب المساعدة في Firestore (help_requests/{requestId}).
 enum HelpRequestStatus {
-  callingFamily,     // الأولوية لقائمة العائلة والأصدقاء الموثوقين
-  callingVolunteers, // الانتقال للمتطوعين المعتمدين في حال عدم الرد
-  connected,
-  ended,
+  pending,       // تم إرسال الطلب وينتظر استجابة العائلة
+  accepted,      // استجاب أول فرد عائلة وضغط "قبول المساعدة"
+  blindApproved, // الكفيف وافق على مشاركة الكاميرا
+  connected,     // الجلسة الصوتية والمرئية جارية
+  timeout,       // انتهى الوقت (45 ثانية) ولم يستجب أحد
+  ended,         // انتهت الجلسة
+  cancelled,     // ألغى الكفيف الطلب قبل البدء
 }
 
+/// نموذج طلب المساعدة المتزامن عبر Firestore.
 class HelpRequestModel {
   final String requestId;
   final String blindUserId;
+  final String familyId;
+  final String? targetMemberId;
   final HelpRequestStatus status;
-  final bool isFaceBlurEnabled; // تفعيل التشويش التلقائي للوجوه لحماية خصوصية الأسرة
+  final String? acceptedByUserId;
+  final String? acceptedByName;
+  final String agoraChannelId;
+  final bool isFaceBlurEnabled;
   final DateTime createdAt;
-
+  final DateTime expiresAt;
 
   HelpRequestModel({
     required this.requestId,
     required this.blindUserId,
+    required this.familyId,
+    this.targetMemberId,
     required this.status,
+    this.acceptedByUserId,
+    this.acceptedByName,
+    required this.agoraChannelId,
     required this.isFaceBlurEnabled,
     required this.createdAt,
+    required this.expiresAt,
   });
 }

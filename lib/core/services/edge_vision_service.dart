@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import '../constants/app_constants.dart';
 import 'app_settings.dart';
+import 'tflite_edge_runner.dart';
 
 // =============================================================================
 // نماذج البيانات
@@ -235,24 +236,29 @@ class EdgeVisionService {
       debugPrint(AppConstants.todoLabelsMissing);
     }
 
-    // 2) ملف النموذج
+    // 2) ملف النموذج + تفعيل المحرك الحقيقي (TfliteEdgeRunner)
+    Uint8List? modelBytes;
     try {
-      await rootBundle.load(AppConstants.modelAssetPath);
+      final ByteData data = await rootBundle.load(AppConstants.modelAssetPath);
+      modelBytes = data.buffer.asUint8List(
+        data.offsetInBytes,
+        data.lengthInBytes,
+      );
       modelAssetFound = true;
     } catch (_) {
       modelAssetFound = false;
-      // TODO (عضو الذكاء الاصطناعي): ضع model.tflite في assets/models/ وفعّل assets.
       debugPrint(AppConstants.todoModelMissing);
     }
 
-    // 3) المحرك الحقيقي
-    // TODO (عضو الذكاء الاصطناعي): بعد فك تعليق tflite_flutter في pubspec.yaml
-    // وفك تعليق صنف TfliteEdgeRunner أسفل هذا الملف، فعّل السطر التالي:
-    //
-    // if (modelAssetFound) {
-    //   try { _runner = await TfliteEdgeRunner.load(); }
-    //   catch (e) { debugPrint('تعذر تحميل النموذج: $e'); }
-    // }
+    // 3) تهيئة المحرك الحقيقي عبر tflite_flutter
+    if (modelAssetFound && modelBytes != null) {
+      try {
+        _runner?.dispose();
+        _runner = await createTfliteEdgeRunner(modelBytes);
+      } catch (e) {
+        debugPrint('تعذر تحميل محرك TFLite المحلي (سيعمل وضع المحاكاة تلقائياً): $e');
+      }
+    }
     if (!realInferenceReady) debugPrint(AppConstants.todoRunnerMissing);
   }
 
@@ -306,7 +312,40 @@ class EdgeVisionService {
   }
 
   // ---------------------------------------------------------------------------
-  // المعالجة المسبقة: CameraImage → Float32 [1,3,320,320] NCHW RGB 0..1 + Letterbox 114
+  // حساب تدوير الإطار الفعلي بمراعاة اتجاه الحساس واتجاه الجهاز (مثل portraitDown)
+  // ---------------------------------------------------------------------------
+  /// يحسب زاوية التدوير (0 / 90 / 180 / 270) اللازمة لجعل إطار الكاميرا مستقيماً،
+  /// مع مراعاة اتجاه الجهاز الفعلي (بما في ذلك `portraitDown`).
+  static int computeImageRotation(
+    int sensorOrientation,
+    DeviceOrientation deviceOrientation, {
+    CameraLensDirection lensDirection = CameraLensDirection.back,
+  }) {
+    final int deviceDegrees;
+    switch (deviceOrientation) {
+      case DeviceOrientation.portraitUp:
+        deviceDegrees = 0;
+        break;
+      case DeviceOrientation.landscapeLeft:
+        deviceDegrees = 90;
+        break;
+      case DeviceOrientation.portraitDown:
+        deviceDegrees = 180;
+        break;
+      case DeviceOrientation.landscapeRight:
+        deviceDegrees = 270;
+        break;
+    }
+
+    if (lensDirection == CameraLensDirection.front) {
+      return (sensorOrientation + deviceDegrees) % 360;
+    }
+    return (sensorOrientation - deviceDegrees + 360) % 360;
+  }
+
+  // ---------------------------------------------------------------------------
+  // المعالجة المسبقة: CameraImage → Float32 [1,3,640,640] NCHW RGB 0..1 + Letterbox 114
+  // ملاحظة: نموذج model.tflite الحالي يدعم فئات COCO-80 القياسية فقط.
   // ---------------------------------------------------------------------------
   @visibleForTesting
   static PreprocessResult preprocessCameraImage(
@@ -331,7 +370,7 @@ class EdgeVisionService {
     tensor.fillRange(0, tensor.length, AppConstants.letterboxPadValue / 255.0);
 
     final isBgra = image.format.group == ImageFormatGroup.bgra8888 ||
-        image.planes.length == 1;
+        image.planes.length < 3;
 
     for (var oy = padY; oy < padY + newH; oy++) {
       final uy = math.min(upH - 1, ((oy - padY + 0.5) / scale).floor());
@@ -379,7 +418,8 @@ class EdgeVisionService {
 
   static int _bgraAt(CameraImage image, int x, int y) {
     final p = image.planes[0];
-    final i = y * p.bytesPerRow + x * 4;
+    final maxStart = math.max(0, p.bytes.length - 3);
+    final i = (y * p.bytesPerRow + x * 4).clamp(0, maxStart).toInt();
     final b = p.bytes[i];
     final g = p.bytes[i + 1];
     final r = p.bytes[i + 2];
@@ -390,11 +430,24 @@ class EdgeVisionService {
     final yp = image.planes[0];
     final up = image.planes[1];
     final vp = image.planes[2];
-    final yv = yp.bytes[y * yp.bytesPerRow + x];
-    final uvIndex =
-        (y >> 1) * up.bytesPerRow + (x >> 1) * (up.bytesPerPixel ?? 1);
-    final u = up.bytes[uvIndex] - 128;
-    final v = vp.bytes[uvIndex] - 128;
+
+    final yStride = yp.bytesPerPixel ?? 1;
+    final yIndex = (y * yp.bytesPerRow + x * yStride)
+        .clamp(0, yp.bytes.length - 1)
+        .toInt();
+
+    final uvRow = y >> 1;
+    final uvCol = x >> 1;
+    final uIndex = (uvRow * up.bytesPerRow + uvCol * (up.bytesPerPixel ?? 1))
+        .clamp(0, up.bytes.length - 1)
+        .toInt();
+    final vIndex = (uvRow * vp.bytesPerRow + uvCol * (vp.bytesPerPixel ?? 1))
+        .clamp(0, vp.bytes.length - 1)
+        .toInt();
+
+    final yv = yp.bytes[yIndex];
+    final u = up.bytes[uIndex] - 128;
+    final v = vp.bytes[vIndex] - 128;
     final r = (yv + 1.402 * v).round().clamp(0, 255).toInt();
     final g = (yv - 0.344136 * u - 0.714136 * v).round().clamp(0, 255).toInt();
     final b = (yv + 1.772 * u).round().clamp(0, 255).toInt();
@@ -402,11 +455,11 @@ class EdgeVisionService {
   }
 
   // ---------------------------------------------------------------------------
-  // المعالجة اللاحقة: الخرج [1,84,2100] → اكتشافات (عتبة 0.45 + NMS 0.50)
+  // المعالجة اللاحقة: الخرج [1,84,8400] → اكتشافات (عتبة 0.60 + Class-agnostic NMS 0.50)
   // ---------------------------------------------------------------------------
 
-  /// [output] مسطح. الشكل الافتراضي [84 × 2100] قنوات أولاً: out[c*2100 + i].
-  /// إذا كان نموذجكم يخرج [2100 × 84] مرّر [transposed] = true.
+  /// [output] مسطح. الشكل الافتراضي [84 × 8400] قنوات أولاً: out[c*8400 + i].
+  /// إذا كان نموذجكم يخرج [8400 × 84] مرّر [transposed] = true.
   @visibleForTesting
   List<Detection> decodeOutput(
     Float32List output,
@@ -421,17 +474,9 @@ class EdgeVisionService {
     double at(int c, int i) =>
         transposed ? output[i * channels + c] : output[c * anchors + i];
 
-    // بعض التصديرات تعيد الصناديق مُطبّعة (0..1) وبعضها بالبكسل: نكتشف تلقائياً.
-    var maxBox = 0.0;
-    for (var i = 0; i < anchors; i++) {
-      for (var c = 0; c < 4; c++) {
-        final v = at(c, i);
-        if (v > maxBox) maxBox = v;
-      }
-    }
-    final boxScale = maxBox <= 2.0 ? size.toDouble() : 1.0;
-
-    final candidates = <_Candidate>[];
+    // 1) تصفية المراسي بعتبة الثقة أولاً قبل فحص مقياس الصناديق (maxBox)
+    // حتى لا تقلب أي قيمة شاذة في المراسي الصفرية/الضعيفة قيمة boxScale إلى 1.0.
+    final hits = <_RawHit>[];
     for (var i = 0; i < anchors; i++) {
       var best = 0.0;
       var bestClass = -1;
@@ -443,7 +488,25 @@ class EdgeVisionService {
         }
       }
       if (bestClass < 0 || best < AppConstants.confidenceThreshold) continue;
+      hits.add(_RawHit(anchor: i, classId: bestClass, score: best));
+    }
 
+    if (hits.isEmpty) return const [];
+
+    // 2) بعض التصديرات تعيد الصناديق مُطبّعة (0..1) وبعضها بالبكسل:
+    // نكتشف المقياس تلقائياً من المرشحين الذين تجاوزوا عتبة الثقة فقط.
+    var maxBox = 0.0;
+    for (final hit in hits) {
+      for (var c = 0; c < 4; c++) {
+        final v = at(c, hit.anchor);
+        if (v > maxBox) maxBox = v;
+      }
+    }
+    final boxScale = maxBox <= 2.0 ? size.toDouble() : 1.0;
+
+    final candidates = <_Candidate>[];
+    for (final hit in hits) {
+      final i = hit.anchor;
       final cx = at(0, i) * boxScale;
       final cy = at(1, i) * boxScale;
       final w = at(2, i) * boxScale;
@@ -465,8 +528,8 @@ class EdgeVisionService {
       if (x2 <= x1 || y2 <= y1) continue;
 
       candidates.add(_Candidate(
-        classId: bestClass,
-        score: best,
+        classId: hit.classId,
+        score: hit.score,
         left: x1 / pre.uprightWidth,
         top: y1 / pre.uprightHeight,
         right: x2 / pre.uprightWidth,
@@ -492,7 +555,7 @@ class EdgeVisionService {
         .toList();
   }
 
-  /// NMS لكل فئة على حدة (IoU = 0.50).
+  /// Class-agnostic NMS عبر جميع الفئات (IoU = 0.50) لمنع بقاء فئتين متنافستين لنفس الجسم.
   static List<_Candidate> _nms(List<_Candidate> input, double iouThreshold) {
     final sorted = List<_Candidate>.from(input)
       ..sort((a, b) => b.score.compareTo(a.score));
@@ -500,7 +563,7 @@ class EdgeVisionService {
     for (final c in sorted) {
       var suppressed = false;
       for (final k in kept) {
-        if (k.classId == c.classId && _iou(k, c) > iouThreshold) {
+        if (_iou(k, c) > iouThreshold) {
           suppressed = true;
           break;
         }
@@ -611,6 +674,18 @@ class EdgeVisionService {
 // =============================================================================
 // أصناف داخلية مساعدة
 // =============================================================================
+
+class _RawHit {
+  const _RawHit({
+    required this.anchor,
+    required this.classId,
+    required this.score,
+  });
+
+  final int anchor;
+  final int classId;
+  final double score;
+}
 
 class _Candidate {
   const _Candidate({

@@ -1,0 +1,355 @@
+import 'dart:async';
+
+import 'package:agora_rtc_engine/agora_rtc_engine.dart';
+import 'package:flutter/material.dart';
+
+import '../../../core/app_contracts.dart';
+import '../../../core/services/family_help_service.dart';
+import '../../../core/services/tts_haptic_service.dart';
+import '../../../core/theme/app_colors.dart';
+import '../data/services/live_help_call_service.dart';
+import 'widgets/family_ui_components.dart';
+
+/// شاشة تقديم المساعدة المباشرة لفرد العائلة (فيديو الكفيف بملء الشاشة + تحكم).
+class HelperLiveVideoScreen extends StatefulWidget {
+  const HelperLiveVideoScreen({
+    super.key,
+    required this.request,
+    this.blindUserName = 'أحد أفراد العائلة',
+  });
+
+  final HelpRequestModel request;
+  final String blindUserName;
+
+  @override
+  State<HelperLiveVideoScreen> createState() => _HelperLiveVideoScreenState();
+}
+
+class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
+  final FamilyHelpService _service = FamilyHelpService.instance;
+  final TtsHapticService _tts = TtsHapticService.instance;
+
+  StreamSubscription<CallConnectionState>? _connSub;
+  CallConnectionState _connState = CallConnectionState.connecting;
+  bool _isMuted = false;
+  bool _isTorchOn = false;
+  bool _ending = false;
+  bool _popped = false;
+
+  VideoViewController? _remoteVideoController;
+  RtcEngine? _controllerEngine;
+  int? _controllerRemoteUid;
+
+  void _safePop() {
+    if (_popped || !mounted) return;
+    _popped = true;
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  VideoViewController _getOrCreateVideoController(
+    RtcEngine engine,
+    int remoteUid,
+  ) {
+    if (_remoteVideoController != null &&
+        identical(_controllerEngine, engine) &&
+        _controllerRemoteUid == remoteUid) {
+      return _remoteVideoController!;
+    }
+    _remoteVideoController?.dispose();
+    _controllerEngine = engine;
+    _controllerRemoteUid = remoteUid;
+    _remoteVideoController = VideoViewController.remote(
+      rtcEngine: engine,
+      canvas: VideoCanvas(uid: remoteUid),
+      connection: RtcConnection(
+        channelId: widget.request.agoraChannelId,
+      ),
+    );
+    return _remoteVideoController!;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    final callService = _service.callService;
+    _connState = callService.currentState;
+    _isMuted = callService.isMuted;
+    _isTorchOn = callService.isTorchOn;
+
+    if (_connState == CallConnectionState.disconnected) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _safePop());
+    }
+
+    _connSub = callService.connectionStateStream.listen((state) {
+      if (!mounted) return;
+      setState(() => _connState = state);
+      if (state == CallConnectionState.disconnected && !_ending) {
+        _safePop();
+      }
+    });
+  }
+
+  Future<void> _toggleMute() async {
+    final next = !_isMuted;
+    await _service.callService.toggleMute(next);
+    if (!mounted) return;
+    setState(() => _isMuted = next);
+    _tts.haptic(HapticKind.tap);
+  }
+
+  Future<void> _toggleTorch() async {
+    final next = !_isTorchOn;
+    await _service.callService.setTorchEnabled(next);
+    if (!mounted) return;
+    setState(() => _isTorchOn = next);
+    _tts.haptic(HapticKind.tap);
+  }
+
+  Future<void> _endCall() async {
+    if (_ending) return;
+    setState(() => _ending = true);
+    await _service.endLiveCall();
+    _safePop();
+  }
+
+  @override
+  void dispose() {
+    _connSub?.cancel();
+    _remoteVideoController?.dispose();
+    _remoteVideoController = null;
+    // تحرير موارد الكاميرا والصوت عند مغادرة شاشة المكالمة إذا لم تكن قد أُنهيت بعد.
+    if (!_ending) {
+      unawaited(_service.endLiveCall());
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final callService = _service.callService;
+    final engine = callService.engine;
+    final remoteUid = callService.remoteUid;
+    final hasVideo = engine != null && remoteUid != null;
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          unawaited(_endCall());
+        }
+      },
+      child: Scaffold(
+      backgroundColor: AppColors.background,
+      body: Stack(
+        fit: StackFit.expand,
+        children: [
+          // عرض فيديو كاميرا الكفيف بملء الشاشة أو حالة التحميل/الخطأ
+          if (hasVideo)
+            AgoraVideoView(
+              controller: _getOrCreateVideoController(engine, remoteUid),
+            )
+          else
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.all(FamilyDesign.pagePadding),
+                child: _connState == CallConnectionState.failed
+                    ? FamilyErrorCard(
+                        message:
+                            'تعذر الاتصال ببث الكاميرا. تأكد من الاتصال بالإنترنت وإعدادات الخدمة.',
+                      )
+                    : FamilyLoadingCard(
+                        message:
+                            'جارٍ استقبال بث كاميرا ${widget.blindUserName}…',
+                      ),
+              ),
+            ),
+
+          // شريط علوي هادئ لحالة الاتصال
+          Positioned(
+            top: 0,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              child: Container(
+                margin: const EdgeInsets.all(12),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 10,
+                ),
+                decoration: BoxDecoration(
+                  color: AppColors.background.withValues(alpha: 0.82),
+                  borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
+                  border: Border.all(
+                    color: FamilyDesign.subtleBorder(context),
+                    width: 1.25,
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'مساعدة ${widget.blindUserName}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FamilyStatusBadge(
+                      label: hasVideo
+                          ? 'متصل'
+                          : _connState == CallConnectionState.failed
+                              ? 'فشل'
+                              : 'جارٍ الاتصال',
+                      color: hasVideo
+                          ? AppColors.success
+                          : _connState == CallConnectionState.failed
+                              ? scheme.error
+                              : scheme.primary,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+          // شريط تحكم سفلي موحّد (ارتفاع ≥ 64px)
+          Positioned(
+            bottom: 0,
+            left: 0,
+            right: 0,
+            child: SafeArea(
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: AppColors.background.withValues(alpha: 0.88),
+                  border: Border(
+                    top: BorderSide(
+                      color: FamilyDesign.subtleBorder(context),
+                      width: 1,
+                    ),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: _ControlButton(
+                        icon: _isMuted
+                            ? Icons.mic_off_rounded
+                            : Icons.mic_rounded,
+                        label: _isMuted ? 'تشغيل الصوت' : 'كتم الصوت',
+                        hint: 'يكتم أو يشغّل الميكروفون',
+                        background:
+                            _isMuted ? scheme.primary : AppColors.surfaceHigh,
+                        foreground:
+                            _isMuted ? scheme.onPrimary : scheme.onSurface,
+                        onPressed: _toggleMute,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _ControlButton(
+                        icon: _isTorchOn
+                            ? Icons.flashlight_on_rounded
+                            : Icons.flashlight_off_rounded,
+                        label: _isTorchOn ? 'إطفاء الفلاش' : 'تشغيل الفلاش',
+                        hint: 'يتحكم في فلاش كاميرا الكفيف',
+                        background:
+                            _isTorchOn ? scheme.primary : AppColors.surfaceHigh,
+                        foreground:
+                            _isTorchOn ? scheme.onPrimary : scheme.onSurface,
+                        onPressed: _toggleTorch,
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: _ControlButton(
+                        icon: Icons.call_end_rounded,
+                        label: 'إنهاء',
+                        hint: 'ينهي المكالمة المرئية',
+                        background: scheme.error,
+                        foreground: scheme.onError,
+                        onPressed: _ending ? null : _endCall,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    ),
+    );
+  }
+}
+
+class _ControlButton extends StatelessWidget {
+  const _ControlButton({
+    required this.icon,
+    required this.label,
+    required this.hint,
+    required this.background,
+    required this.foreground,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String label;
+  final String hint;
+  final Color background;
+  final Color foreground;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      button: true,
+      enabled: onPressed != null,
+      label: label,
+      hint: hint,
+      excludeSemantics: true,
+      onTap: onPressed,
+      child: Material(
+        color: background,
+        borderRadius: BorderRadius.circular(FamilyDesign.buttonRadius),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(FamilyDesign.buttonRadius),
+          onTap: onPressed,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 68),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(icon, color: foreground, size: 26),
+                  const SizedBox(height: 4),
+                  Text(
+                    label,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: foreground,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
