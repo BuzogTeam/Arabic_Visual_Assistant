@@ -181,13 +181,15 @@ class CloudAskViewModel extends ChangeNotifier {
     if (_disposed) return;
 
     if (!micReady) {
-      status = 'تعذر تفعيل الميكروفون، يرجى التحقق من الصلاحية.';
+      final String msg = _stt.microphonePermanentlyDenied
+          ? 'إذن الميكروفون مرفوض. يرجى تفعيله من إعدادات الهاتف.'
+          : _stt.microphoneDenied
+              ? 'يرجى منح إذن الميكروفون للتحدث بسؤالك.'
+              : 'تعذر تفعيل التعرف على الصوت. تأكد من توفر خدمة الصوت على الجهاز.';
+      status = msg;
       _notify();
       await _audioAlert.playAlert('assets/audio/error_alert.wav');
-      await _tts.feedback(
-        'تعذر تفعيل الميكروفون، يرجى التحقق من الصلاحية.',
-        kind: HapticKind.warning,
-      );
+      await _tts.feedback(msg, kind: HapticKind.warning);
       return;
     }
 
@@ -220,11 +222,13 @@ class CloudAskViewModel extends ChangeNotifier {
         _notify();
 
         if (question.isEmpty) {
-          status = 'لم أسمع سؤالاً واضحاً. حاول مرة أخرى.';
-          _tts.feedback(
-            'لم أسمع سؤالاً. حاول مرة أخرى.',
-            kind: HapticKind.warning,
-          );
+          final String msg = _stt.isSilenceTimeout
+              ? 'انتهت مهلة الاستماع ولم أسمع صوتاً. اضغط "اسأل بصوتك" وحاول مجدداً.'
+              : _stt.isNoMatch
+                  ? 'لم أتمكن من تمييز سؤالك بوضوح. حاول التحدث بوضوح أكثر.'
+                  : 'لم أسمع سؤالاً واضحاً. حاول مرة أخرى.';
+          status = msg;
+          _tts.feedback(msg, kind: HapticKind.warning);
           _notify();
           return;
         }

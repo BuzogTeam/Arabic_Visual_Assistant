@@ -1,33 +1,68 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:speech_to_text/speech_recognition_error.dart';
 import 'package:speech_to_text/speech_recognition_result.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
+import '../core/services/arabic_locale_resolver.dart';
+import '../core/services/tts_haptic_service.dart';
+
 /// خدمة التعرف على الكلام (STT) باللغة العربية لتحويل صوت المستخدم إلى نص لحظياً.
+/// متوافقة مع أندرويد 11+ (صلاحية الميكروفون، اختيار اللغة ديناميكياً، منع تعارض TTS) والويب.
 class SttService {
   final SpeechToText _speechToText;
   bool _isInitialized = false;
-  String _arabicLocaleId = 'ar-SA';
+  String? _arabicLocaleId;
+  String? _lastError;
+  bool _microphoneDenied = false;
+  bool _microphonePermanentlyDenied = false;
   void Function()? _activeOnDone;
   bool _hasNotifiedDone = true;
+  Timer? _doneGraceTimer;
+  Timer? _safetyTimeoutTimer;
 
   SttService({SpeechToText? speechToText})
-    : _speechToText = speechToText ?? SpeechToText();
+      : _speechToText = speechToText ?? SpeechToText();
 
   /// هل الميكروفون في حالة استماع نشطة حالياً
   bool get isListening => _speechToText.isListening;
+  String? get lastError => _lastError;
+  bool get microphoneDenied => _microphoneDenied;
+  bool get microphonePermanentlyDenied => _microphonePermanentlyDenied;
+  String? get resolvedLocaleId => _arabicLocaleId;
 
-  /// تهيئة الميكروفون وطلب الصلاحية وتحديد اللغة العربية المتاحة على الجهاز
+  bool get isSilenceTimeout {
+    final e = _lastError?.toLowerCase() ?? '';
+    return e.contains('speech_timeout') || e.contains('timeout');
+  }
+
+  bool get isNoMatch {
+    final e = _lastError?.toLowerCase() ?? '';
+    return e.contains('no_match') || e.contains('nomatch');
+  }
+
+  /// تهيئة الميكروفون وطلب الصلاحية صراحةً وتحديد أفضل لغة عربية متاحة على الجهاز.
   Future<bool> init() async {
+    _lastError = null;
+    _microphoneDenied = false;
+    _microphonePermanentlyDenied = false;
     try {
       if (!kIsWeb) {
-        final status = await Permission.microphone.request();
+        var status = await Permission.microphone.status;
+        if (!status.isGranted) {
+          status = await Permission.microphone.request();
+        }
         if (!status.isGranted) {
           _isInitialized = false;
+          _microphoneDenied = true;
+          _microphonePermanentlyDenied =
+              status.isPermanentlyDenied || status.isRestricted;
           return false;
         }
       }
+
       final bool available = await _speechToText.initialize(
         onStatus: _handleStatus,
         onError: _handleError,
@@ -37,56 +72,32 @@ class SttService {
       _isInitialized = available;
 
       if (available) {
-        await _resolveArabicLocale();
+        _arabicLocaleId = await ArabicLocaleResolver.resolveFromSpeech(
+          _speechToText,
+        );
+        debugPrint('SttService initialized: locale=$_arabicLocaleId');
       }
       return available;
     } catch (e) {
       debugPrint('خطأ أثناء تهيئة خدمة الاستماع الصوتي: $e');
+      _lastError = e.toString();
       _isInitialized = false;
       return false;
     }
   }
 
-  /// اختيار أفضل معرف لغة عربية متاح على الجهاز (ar-SA أولاً ثم أي لغة عربية متاحة)
-  Future<void> _resolveArabicLocale() async {
-    try {
-      final List<LocaleName> locales = await _speechToText.locales();
-      if (locales.isEmpty) {
-        _arabicLocaleId = 'ar-SA';
-        return;
-      }
-
-      for (final LocaleName locale in locales) {
-        final String normalized = locale.localeId.toLowerCase().replaceAll(
-          '_',
-          '-',
-        );
-        if (normalized == 'ar-sa') {
-          _arabicLocaleId = locale.localeId;
-          return;
-        }
-      }
-
-      for (final LocaleName locale in locales) {
-        final String normalized = locale.localeId.toLowerCase();
-        if (normalized == 'ar' ||
-            normalized.startsWith('ar-') ||
-            normalized.startsWith('ar_')) {
-          _arabicLocaleId = locale.localeId;
-          return;
-        }
-      }
-    } catch (e) {
-      debugPrint('تعذر جلب قائمة اللغات المتاحة للاستماع: $e');
+  Future<void> _pauseForTts() async {
+    if (_speechToText.isListening) {
+      await stopListening();
     }
-    _arabicLocaleId = 'ar-SA';
   }
 
-  /// بدء الاستماع باللغة العربية وتمرير النص الملتقط لحظياً إلى [onResult] وعند الانتهاء إلى [onDone]
+  /// بدء الاستماع باللغة العربية وتمرير النص الملتقط لحظياً إلى [onResult] وعند الانتهاء إلى [onDone].
   Future<void> startListening({
     required void Function(String text) onResult,
     required void Function() onDone,
   }) async {
+    _lastError = null;
     if (!_isInitialized) {
       final bool initialized = await init();
       if (!initialized) {
@@ -98,12 +109,29 @@ class SttService {
       _speechToText.errorListener = _handleError;
     }
 
-    if (_speechToText.isListening) {
-      await _speechToText.stop();
+    // إيقاف أي نطق جارٍ وتحرير AudioFocus قبل فتح الميكروفون على أندرويد.
+    await TtsHapticService.instance.stop();
+    if (!kIsWeb) {
+      await Future<void>.delayed(const Duration(milliseconds: 180));
     }
 
+    if (_speechToText.isListening) {
+      try {
+        await _speechToText.stop();
+      } catch (_) {}
+      if (!kIsWeb) {
+        await Future<void>.delayed(const Duration(milliseconds: 120));
+      }
+    }
+
+    _cancelTimers();
     _activeOnDone = onDone;
     _hasNotifiedDone = false;
+    TtsHapticService.instance.addBeforeSpeakHook(_pauseForTts);
+
+    _safetyTimeoutTimer = Timer(const Duration(seconds: 35), () {
+      _notifyDoneOnce();
+    });
 
     try {
       await _speechToText.listen(
@@ -115,21 +143,24 @@ class SttService {
         },
         listenOptions: SpeechListenOptions(
           localeId: _arabicLocaleId,
+          pauseFor: const Duration(seconds: 4),
+          listenFor: const Duration(seconds: 30),
+          onDevice: false,
           partialResults: true,
           cancelOnError: true,
           listenMode: ListenMode.dictation,
-          pauseFor: const Duration(seconds: 3),
-          listenFor: const Duration(seconds: 30),
         ),
       );
     } catch (e) {
       debugPrint('خطأ أثناء بدء الاستماع الصوتي: $e');
+      _lastError = e.toString();
       _notifyDoneOnce();
     }
   }
 
-  /// إيقاف الاستماع الصوتي
+  /// إيقاف الاستماع الصوتي.
   Future<void> stopListening() async {
+    _cancelTimers();
     try {
       if (_isInitialized && _speechToText.isListening) {
         await _speechToText.stop();
@@ -141,14 +172,35 @@ class SttService {
     }
   }
 
+  void _cancelTimers() {
+    _doneGraceTimer?.cancel();
+    _doneGraceTimer = null;
+    _safetyTimeoutTimer?.cancel();
+    _safetyTimeoutTimer = null;
+  }
+
   void _handleStatus(String status) {
-    if (status == SpeechToText.doneStatus) {
-      _notifyDoneOnce();
+    if (status == SpeechToText.listeningStatus) {
+      _doneGraceTimer?.cancel();
+      _doneGraceTimer = null;
+      return;
+    }
+    if (status == SpeechToText.doneStatus ||
+        status == SpeechToText.notListeningStatus) {
+      // مهلة قصيرة للسماح بوصول finalResult المتأخر على أندرويد قبل الإغلاق.
+      _doneGraceTimer?.cancel();
+      _doneGraceTimer = Timer(
+        const Duration(milliseconds: 350),
+        _notifyDoneOnce,
+      );
     }
   }
 
   void _handleError(SpeechRecognitionError error) {
-    debugPrint('خطأ في التعرف على الكلام: ${error.errorMsg}');
+    _lastError = error.errorMsg;
+    debugPrint(
+      'خطأ في التعرف على الكلام: ${error.errorMsg} (permanent=${error.permanent})',
+    );
     _notifyDoneOnce();
   }
 
@@ -157,6 +209,8 @@ class SttService {
       return;
     }
     _hasNotifiedDone = true;
+    _cancelTimers();
+    TtsHapticService.instance.removeBeforeSpeakHook(_pauseForTts);
     final void Function()? callback = _activeOnDone;
     _activeOnDone = null;
     callback?.call();

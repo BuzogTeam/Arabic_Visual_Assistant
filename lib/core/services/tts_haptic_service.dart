@@ -35,11 +35,37 @@ class TtsHapticService {
   /// عدّاد متصاعد لمنع تداخل أو نطق رسائل قديمة متأخرة عند ورود إطارات جديدة.
   int _speakToken = 0;
 
+  /// خطافات تُستدعى قبل النطق لإيقاف/تعليق الاستماع الصوتي (STT) ومنع تعارض AudioFocus على أندرويد.
+  final List<Future<void> Function()> _beforeSpeakHooks =
+      <Future<void> Function()>[];
+
   /// يُكمَل عند انتهاء/إلغاء النطق الحالي (يستخدمه [speakAndWait]).
   Completer<void>? _speechDone;
 
   /// آخر جملة نُطقت بالعربية (لزر "كرر آخر نطق").
   String lastSpoken = '';
+
+  void addBeforeSpeakHook(Future<void> Function() hook) {
+    if (!_beforeSpeakHooks.contains(hook)) {
+      _beforeSpeakHooks.add(hook);
+    }
+  }
+
+  void removeBeforeSpeakHook(Future<void> Function() hook) {
+    _beforeSpeakHooks.remove(hook);
+  }
+
+  Future<void> _runBeforeSpeakHooks() async {
+    if (_beforeSpeakHooks.isEmpty) return;
+    final hooks = List<Future<void> Function()>.of(_beforeSpeakHooks);
+    for (final hook in hooks) {
+      try {
+        await hook().timeout(const Duration(milliseconds: 600));
+      } catch (e) {
+        debugPrint('TtsHapticService beforeSpeakHook failed: $e');
+      }
+    }
+  }
 
   Future<void> init() async {
     if (_initialized) return;
@@ -49,6 +75,14 @@ class TtsHapticService {
       _tts.setCancelHandler(_completeSpeech);
       _tts.setErrorHandler((dynamic _) => _completeSpeech());
       await _tts.awaitSpeakCompletion(false);
+      if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+        try {
+          // QUEUE_FLUSH (0) لمنع تكديس رسائل النطق على أندرويد.
+          await _tts.setQueueMode(0);
+        } catch (e) {
+          debugPrint('TTS setQueueMode(0) skipped: $e');
+        }
+      }
       await _applyLocale(AppConstants.ttsArabicLocale,
           fallback: AppConstants.ttsArabicFallbackLocale);
       await _tts.setSpeechRate(AppSettings.instance.speechRate);
@@ -87,6 +121,8 @@ class TtsHapticService {
     final token = ++_speakToken;
     if (!english) lastSpoken = clean;
     try {
+      await _runBeforeSpeakHooks();
+      if (token != _speakToken) return;
       if (interrupt) await _tts.stop();
       if (token != _speakToken) return;
       if (english) {
@@ -119,6 +155,8 @@ class TtsHapticService {
     final token = ++_speakToken;
     lastSpoken = clean;
     try {
+      await _runBeforeSpeakHooks();
+      if (token != _speakToken) return;
       await _tts.stop();
       // نمنح مستمع الإلغاء فرصة ليُطلق نفسه قبل إنشاء المُكمِل الجديد.
       await Future<void>.delayed(const Duration(milliseconds: 80));

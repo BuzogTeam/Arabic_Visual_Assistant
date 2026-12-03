@@ -1,6 +1,8 @@
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:speech_to_text/speech_to_text.dart';
+import 'package:arabic_visual_assistant/core/services/arabic_locale_resolver.dart';
 import 'package:arabic_visual_assistant/core/services/camera_helper.dart';
 import 'package:arabic_visual_assistant/features/cloud_ai/presentation/cloud_ask_screen.dart';
 import 'package:arabic_visual_assistant/main.dart';
@@ -86,5 +88,64 @@ void main() {
     for (var i = 0; i < 8; i++) {
       expect(controller.evaluateLuminance(220), isNull);
     }
+  });
+
+  test('ArabicLocaleResolver prefers system Arabic or installed ar* locale', () {
+    final locales = <LocaleName>[
+      LocaleName('en_US', 'English (US)'),
+      LocaleName('ar_EG', 'Arabic (Egypt)'),
+      LocaleName('ar_SA', 'Arabic (Saudi Arabia)'),
+    ];
+
+    // Prefers system Arabic locale when installed
+    expect(
+      ArabicLocaleResolver.selectBestArabicLocale(
+        availableLocales: locales,
+        systemLocale: LocaleName('ar_EG', 'Arabic (Egypt)'),
+        isWeb: false,
+      ),
+      'ar_EG',
+    );
+
+    // Falls back to installed ar_SA when system is non-Arabic
+    expect(
+      ArabicLocaleResolver.selectBestArabicLocale(
+        availableLocales: locales,
+        systemLocale: LocaleName('en_US', 'English'),
+        isWeb: false,
+      ),
+      'ar_SA',
+    );
+
+    // Picks any available ar* locale when ar_SA is missing
+    expect(
+      ArabicLocaleResolver.selectBestArabicLocale(
+        availableLocales: <LocaleName>[
+          LocaleName('en_US', 'English'),
+          LocaleName('ar_AE', 'Arabic (UAE)'),
+        ],
+        systemLocale: LocaleName('en_US', 'English'),
+        isWeb: false,
+      ),
+      'ar_AE',
+    );
+
+    // Returns null on Android (device default) vs 'ar-SA' on Web when empty
+    expect(
+      ArabicLocaleResolver.selectBestArabicLocale(
+        availableLocales: const <LocaleName>[],
+        systemLocale: LocaleName('en_US', 'English'),
+        isWeb: false,
+      ),
+      isNull,
+    );
+    expect(
+      ArabicLocaleResolver.selectBestArabicLocale(
+        availableLocales: const <LocaleName>[],
+        systemLocale: null,
+        isWeb: true,
+      ),
+      'ar-SA',
+    );
   });
 }

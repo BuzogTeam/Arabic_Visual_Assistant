@@ -112,7 +112,8 @@ class _MicButton extends StatelessWidget {
         switch (state) {
           case VoiceUiState.idle:
             title = 'تحدّث بالأوامر الصوتية';
-            subtitle = 'اضغط هنا أو اضغط مطولاً في أي مكان فارغ';
+            subtitle = service.statusHint ??
+                'اضغط هنا أو اضغط مطولاً في أي مكان فارغ';
             icon = Icons.mic;
             break;
           case VoiceUiState.prompting:

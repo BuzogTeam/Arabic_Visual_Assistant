@@ -1,8 +1,11 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:speech_to_text/speech_recognition_error.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
+import 'arabic_locale_resolver.dart';
 import 'tts_haptic_service.dart';
 
 /// الأوامر الصوتية المدعومة.
@@ -51,11 +54,19 @@ class _Phrase {
   final Set<String> tokens;
 }
 
-/// خدمة الأوامر الصوتية العربية (تعمل أوفلاين متى توفرت حزمة التعرف العربية على الجهاز).
+enum _MicPermissionResult { granted, denied, permanentlyDenied }
+
+/// خدمة الأوامر الصوتية العربية (متوافقة مع أندرويد 11+ والويب مع إدارة AudioFocus).
 class OfflineVoiceCommandService extends ChangeNotifier {
-  OfflineVoiceCommandService._();
+  OfflineVoiceCommandService._() {
+    _tts.addBeforeSpeakHook(_pauseListeningForTts);
+  }
+
   static final OfflineVoiceCommandService instance =
       OfflineVoiceCommandService._();
+
+  static const Duration _androidAudioFocusDelay = Duration(milliseconds: 220);
+  static const Duration _doneGraceWindow = Duration(milliseconds: 350);
 
   final SpeechToText _speech = SpeechToText();
   final TtsHapticService _tts = TtsHapticService.instance;
@@ -63,13 +74,19 @@ class OfflineVoiceCommandService extends ChangeNotifier {
 
   VoiceUiState _state = VoiceUiState.idle;
   String _heardText = '';
+  String? _statusHint;
   String? _lastError;
+  String? _resolvedLocaleId;
+  bool _localeResolved = false;
   bool _busy = false;
   bool _initialized = false;
+  bool _userCancelled = false;
   VoidCallback? _activeDoneCallback;
+  Timer? _doneGraceTimer;
 
   VoiceUiState get state => _state;
   String get heardText => _heardText;
+  String? get statusHint => _statusHint;
   bool get isBusy => _busy;
 
   // ---------------------------------------------------------------------------
@@ -107,126 +124,348 @@ class OfflineVoiceCommandService extends ChangeNotifier {
   _ScopeEntry? get _top => _scopes.isEmpty ? null : _scopes.last;
 
   // ---------------------------------------------------------------------------
-  // التفعيل
+  // منع تعارض AudioFocus بين TTS و STT
   // ---------------------------------------------------------------------------
 
-  Future<bool> _ensureMicReady() async {
-    if (_initialized && _speech.isAvailable) return true;
-    _initialized = await _speech.initialize(
-      onError: (err) {
-        _lastError = err.errorMsg;
-        final cb = _activeDoneCallback;
-        if (cb != null) cb();
-      },
-      onStatus: (status) {
-        if (status == 'done' || status == 'notListening') {
-          final cb = _activeDoneCallback;
-          if (cb != null) cb();
-        }
-      },
+  /// يوقف الاستماع الصوتي تلقائياً قبل بدء أي نطق عبر `flutter_tts`.
+  Future<void> _pauseListeningForTts() async {
+    if (!_speech.isListening) return;
+    _cancelDoneGraceTimer();
+    try {
+      await _speech.stop();
+    } catch (e) {
+      debugPrint('OfflineVoiceCommandService _pauseListeningForTts failed: $e');
+    }
+    _completeActiveListen();
+    if (!kIsWeb) {
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+    }
+  }
+
+  void _cancelDoneGraceTimer() {
+    _doneGraceTimer?.cancel();
+    _doneGraceTimer = null;
+  }
+
+  void _completeActiveListen() {
+    _cancelDoneGraceTimer();
+    final cb = _activeDoneCallback;
+    _activeDoneCallback = null;
+    if (cb != null) cb();
+  }
+
+  void _handleSpeechError(SpeechRecognitionError err) {
+    _lastError = err.errorMsg;
+    debugPrint(
+      'OfflineVoiceCommandService error: ${err.errorMsg} (permanent=${err.permanent})',
     );
+    _completeActiveListen();
+  }
+
+  void _handleSpeechStatus(String status) {
+    if (status == SpeechToText.listeningStatus) {
+      _cancelDoneGraceTimer();
+      return;
+    }
+    if (status == SpeechToText.doneStatus ||
+        status == SpeechToText.notListeningStatus) {
+      // على أندرويد قد يصل status=notListening قبل وصول finalResult بجزء من الثانية.
+      _cancelDoneGraceTimer();
+      _doneGraceTimer = Timer(_doneGraceWindow, _completeActiveListen);
+    }
+  }
+
+  void _attachListeners() {
+    // إعادة ربط المستمعات قبل كل جلسة لأن SpeechToText() مشترك كـ Singleton مع SttService.
+    _speech.errorListener = _handleSpeechError;
+    _speech.statusListener = _handleSpeechStatus;
+  }
+
+  // ---------------------------------------------------------------------------
+  // صلاحية الميكروفون والتهيئة الديناميكية للغة العربية
+  // ---------------------------------------------------------------------------
+
+  Future<_MicPermissionResult> _ensureMicrophonePermission() async {
+    if (kIsWeb) return _MicPermissionResult.granted;
+    try {
+      var status = await Permission.microphone.status;
+      if (status.isGranted) return _MicPermissionResult.granted;
+      status = await Permission.microphone.request();
+      if (status.isGranted) return _MicPermissionResult.granted;
+      if (status.isPermanentlyDenied || status.isRestricted) {
+        return _MicPermissionResult.permanentlyDenied;
+      }
+      return _MicPermissionResult.denied;
+    } catch (e) {
+      debugPrint('Microphone permission check failed: $e');
+      return _MicPermissionResult.denied;
+    }
+  }
+
+  Future<bool> _ensureMicReady() async {
+    if (_initialized && _speech.isAvailable) {
+      _attachListeners();
+      if (!_localeResolved) {
+        _resolvedLocaleId = await ArabicLocaleResolver.resolveFromSpeech(
+          _speech,
+        );
+        _localeResolved = true;
+      }
+      return true;
+    }
+
+    try {
+      _initialized = await _speech.initialize(
+        onError: _handleSpeechError,
+        onStatus: _handleSpeechStatus,
+      );
+      if (_initialized) {
+        _attachListeners();
+        _resolvedLocaleId = await ArabicLocaleResolver.resolveFromSpeech(
+          _speech,
+        );
+        _localeResolved = true;
+        debugPrint(
+          'OfflineVoiceCommandService initialized: locale=$_resolvedLocaleId',
+        );
+      }
+    } catch (e) {
+      debugPrint('SpeechToText.initialize failed: $e');
+      _initialized = false;
+    }
     return _initialized;
   }
 
+  Future<void> _releaseAudioFocusForMic() async {
+    await _tts.stop();
+    if (!kIsWeb) {
+      await Future<void>.delayed(_androidAudioFocusDelay);
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // التفعيل
+  // ---------------------------------------------------------------------------
+
   Future<void> activate({bool skipPrompt = false}) async {
     if (_busy) {
+      _userCancelled = true;
       if (_state == VoiceUiState.listening) {
-        await _speech.stop();
+        try {
+          await _speech.stop();
+        } catch (_) {}
+        _completeActiveListen();
       } else if (_state == VoiceUiState.prompting) {
         await _tts.stop();
       }
       return;
     }
-    if (_speech.isListening) return;
+    if (_speech.isListening) {
+      try {
+        await _speech.stop();
+      } catch (_) {}
+    }
 
     _busy = true;
+    _userCancelled = false;
     _heardText = '';
+    _statusHint = null;
     _lastError = null;
+    notifyListeners();
+
     try {
       _tts.haptic(HapticKind.tap);
 
+      // 1) طلب إذن الميكروفون صراحةً على أندرويد قبل تهيئة speech_to_text.
+      final perm = await _ensureMicrophonePermission();
+      if (perm != _MicPermissionResult.granted) {
+        final msg = perm == _MicPermissionResult.permanentlyDenied
+            ? 'إذن الميكروفون مرفوض. يرجى تفعيله من إعدادات الهاتف.'
+            : 'يرجى منح إذن الميكروفون لاستخدام الأوامر الصوتية.';
+        _statusHint = msg;
+        _setState(VoiceUiState.idle);
+        _tts.haptic(HapticKind.warning);
+        await _tts.speak(msg);
+        return;
+      }
+
+      // 2) تهيئة محرك التعرف على الكلام واختيار أفضل لغة عربية متاحة ديناميكياً.
+      final micReady = await _ensureMicReady();
+      if (!micReady) {
+        const msg =
+            'خدمة التعرف على الصوت غير متاحة حالياً. تأكد من تفعيل خدمات الصوت على الجهاز.';
+        _statusHint = msg;
+        _setState(VoiceUiState.idle);
+        _tts.haptic(HapticKind.warning);
+        await _tts.speak(msg);
+        return;
+      }
+
+      // 3) نطق التوجيه قبل فتح الميكروفون ثم انتظار اكتمال النطق وتحرير AudioFocus.
       if (!skipPrompt) {
         _setState(VoiceUiState.prompting);
         await _tts.speakAndWait(
           'تفضل، أنا أستمع إليك',
-          timeout: const Duration(seconds: 6),
+          timeout: const Duration(seconds: 5),
         );
+        if (_userCancelled) return;
       }
+      await _releaseAudioFocusForMic();
+      if (_userCancelled) return;
 
-      final micReady = await _ensureMicReady();
-      if (!micReady) {
-        _setState(VoiceUiState.idle);
-        _tts.haptic(HapticKind.warning);
-        await _tts.speak(
-          'تعذر تشغيل الميكروفون. تأكد من منح إذن الميكروفون للتطبيق.',
-        );
-        return;
-      }
-
+      // 4) بدء الاستماع باستخدام أفضل لغة عربية متاحة مع استرداد تلقائي مضبوط عند الخطأ/الصمت.
       _setState(VoiceUiState.listening);
-      var heard = await _listenOnce(preferOnDevice: true);
+      var heard = await _listenOnce(localeId: _resolvedLocaleId);
 
-      // الحزمة العربية الأوفلاين غير مثبتة: نحاول مرة واحدة عبر الشبكة.
-      if (heard.trim().isEmpty && _isLanguageUnavailable(_lastError)) {
-        heard = await _listenOnce(preferOnDevice: false);
+      // استرداد مضبوط عند انشغال المحرك (error_busy) على أندرويد.
+      if (!_userCancelled &&
+          heard.trim().isEmpty &&
+          _isBusyError(_lastError)) {
+        try {
+          await _speech.cancel();
+        } catch (_) {}
+        if (!kIsWeb) {
+          await Future<void>.delayed(const Duration(milliseconds: 300));
+        }
+        heard = await _listenOnce(localeId: _resolvedLocaleId);
+      }
+
+      // استرداد عند عدم توفر اللغة المحددة: المحاولة بلغة النظام الافتراضية (localeId: null).
+      if (!_userCancelled &&
+          heard.trim().isEmpty &&
+          _isLanguageOrClientError(_lastError) &&
+          _resolvedLocaleId != null) {
+        debugPrint(
+          'Retrying STT with device default locale after error: $_lastError',
+        );
+        heard = await _listenOnce(localeId: null);
+      }
+
+      // استرداد واحد فقط عند مهلة الصمت (error_speech_timeout) على أندرويد مع تنبيه صوتي قصير.
+      if (!_userCancelled &&
+          heard.trim().isEmpty &&
+          _isSilenceTimeout(_lastError)) {
+        _setState(VoiceUiState.prompting);
+        await _tts.speakAndWait(
+          'لم أسمع صوتك بعد، تفضل بالتحدث الآن',
+          timeout: const Duration(seconds: 4),
+        );
+        if (!_userCancelled) {
+          await _releaseAudioFocusForMic();
+          if (!_userCancelled) {
+            _setState(VoiceUiState.listening);
+            heard = await _listenOnce(localeId: _resolvedLocaleId);
+          }
+        }
+      }
+
+      if (_userCancelled && heard.trim().isEmpty) return;
+
+      // 5) إغلاق الميكروفون تماماً قبل نطق النتيجة لمنع تعارض AudioFocus.
+      try {
+        await _speech.stop();
+      } catch (_) {}
+      if (!kIsWeb) {
+        await Future<void>.delayed(const Duration(milliseconds: 120));
       }
 
       _setState(VoiceUiState.processing);
-      await _handleHeard(heard);
+      await _handleHeard(heard, errorCode: _lastError);
     } catch (e) {
       debugPrint('OfflineVoiceCommandService.activate failed: $e');
+      _statusHint = 'تعذر الاستماع حالياً، حاول مرة أخرى.';
       await _tts.speak('حدث خطأ بسيط. اضغط زر الميكروفون وحاول مرة أخرى.');
     } finally {
+      _cancelDoneGraceTimer();
+      _activeDoneCallback = null;
       try {
-        _activeDoneCallback = null;
-        await _speech.stop();
+        if (_speech.isListening) {
+          await _speech.stop();
+        }
       } catch (_) {}
       _busy = false;
+      _userCancelled = false;
       _setState(VoiceUiState.idle);
     }
   }
 
-  Future<String> _listenOnce({required bool preferOnDevice}) async {
+  Future<String> _listenOnce({required String? localeId}) async {
     var heard = '';
     _lastError = null;
+    _heardText = '';
+    _attachListeners();
+
     final done = Completer<void>();
     _activeDoneCallback = () {
       if (!done.isCompleted) done.complete();
     };
 
-    await _speech.listen(
-      onResult: (result) {
-        heard = result.recognizedWords;
-        _heardText = heard;
-        notifyListeners();
-        if (result.finalResult && !done.isCompleted) {
-          done.complete();
-        }
-      },
-      listenOptions: SpeechListenOptions(
-        localeId: 'ar-SA',
-        listenFor: const Duration(seconds: 8),
-        pauseFor: const Duration(seconds: 2),
-        onDevice: preferOnDevice,
-        listenMode: ListenMode.search,
-        partialResults: true,
-        cancelOnError: true,
-      ),
-    );
+    try {
+      await _speech.listen(
+        onResult: (result) {
+          final words = result.recognizedWords.trim();
+          if (words.isNotEmpty) {
+            heard = words;
+            _heardText = heard;
+            notifyListeners();
+          }
+          if (result.finalResult) {
+            _completeActiveListen();
+          }
+        },
+        listenOptions: SpeechListenOptions(
+          localeId: localeId,
+          listenFor: const Duration(seconds: 12),
+          pauseFor: const Duration(seconds: 4),
+          // نترك onDevice = false افتراضياً لتعمل على جميع أجهزة أندرويد (تستخدم الأوفلاين تلقائياً إن توفر).
+          onDevice: false,
+          listenMode: ListenMode.confirmation,
+          partialResults: true,
+          cancelOnError: true,
+        ),
+      );
+    } catch (e) {
+      debugPrint('OfflineVoiceCommandService._listenOnce failed: $e');
+      _lastError = e.toString();
+      _completeActiveListen();
+    }
 
-    await done.future.timeout(const Duration(seconds: 12), onTimeout: () {});
+    await done.future.timeout(const Duration(seconds: 14), onTimeout: () {});
+    _cancelDoneGraceTimer();
     _activeDoneCallback = null;
-    await _speech.stop();
+    try {
+      if (_speech.isListening) {
+        await _speech.stop();
+      }
+    } catch (_) {}
     return heard;
   }
 
-  bool _isLanguageUnavailable(String? error) {
+  bool _isSilenceTimeout(String? error) {
+    if (error == null) return false;
+    final e = error.toLowerCase();
+    return e.contains('speech_timeout') || e.contains('timeout');
+  }
+
+  bool _isNoMatch(String? error) {
+    if (error == null) return false;
+    final e = error.toLowerCase();
+    return e.contains('no_match') || e.contains('nomatch');
+  }
+
+  bool _isBusyError(String? error) {
+    if (error == null) return false;
+    return error.toLowerCase().contains('busy');
+  }
+
+  bool _isLanguageOrClientError(String? error) {
     if (error == null) return false;
     final e = error.toLowerCase();
     return e.contains('language') ||
         e.contains('unavailable') ||
         e.contains('not_supported') ||
-        e.contains('server');
+        e.contains('server') ||
+        e.contains('client');
   }
 
   void _setState(VoiceUiState s) {
@@ -239,24 +478,35 @@ class OfflineVoiceCommandService extends ChangeNotifier {
   // تنفيذ الأمر
   // ---------------------------------------------------------------------------
 
-  Future<void> _handleHeard(String heard) async {
+  Future<void> _handleHeard(String heard, {String? errorCode}) async {
     final text = heard.trim();
     if (text.isEmpty) {
       _tts.haptic(HapticKind.warning);
-      await _tts.speak(
-        'لم أسمع شيئاً. اضغط زر الميكروفون وقل مثلاً: افتح العائلة.',
-      );
+      final String msg;
+      if (_isSilenceTimeout(errorCode)) {
+        msg = 'انتهت مهلة الاستماع ولم أسمع صوتاً. اضغط زر الميكروفون وحاول مجدداً.';
+      } else if (_isNoMatch(errorCode)) {
+        msg = 'لم أتمكن من تمييز كلامك بوضوح. اضغط زر الميكروفون وتحدث بوضوح.';
+      } else {
+        msg = 'لم أسمع شيئاً. اضغط زر الميكروفون وقل مثلاً: افتح العائلة.';
+      }
+      _statusHint = msg;
+      notifyListeners();
+      await _tts.speak(msg);
       return;
     }
 
     final command = parse(text);
     if (command == null) {
       _tts.haptic(HapticKind.warning);
-      await _tts.speak(
-        'لم أفهم الأمر. جرّب أن تقول: افتح العائلة، أو: ماذا أقول.',
-      );
+      const msg =
+          'لم أفهم الأمر. جرّب أن تقول: افتح العائلة، أو: ماذا أقول.';
+      _statusHint = 'سمعت: $text';
+      notifyListeners();
+      await _tts.speak(msg);
       return;
     }
+    _statusHint = null;
     await _dispatch(command);
   }
 
@@ -281,7 +531,7 @@ class OfflineVoiceCommandService extends ChangeNotifier {
   }
 
   String get _defaultHelp =>
-      'يمكنك أن تقول: استكشاف المحيط،افتح العائلة، اقرأ النص، وصف المشهد، رجوع، أو ماذا أقول.';
+      'يمكنك أن تقول: استكشاف المحيط، افتح العائلة، اقرأ النص، وصف المشهد، رجوع، أو ماذا أقول.';
 
   String _unavailableMessage(VoiceCommand command) {
     switch (command) {
