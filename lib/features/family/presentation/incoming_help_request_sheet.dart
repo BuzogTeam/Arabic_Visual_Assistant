@@ -6,8 +6,8 @@ import '../../../config/api_keys.dart';
 import '../../../core/app_contracts.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
-import '../../../core/theme/app_colors.dart';
 import '../../../services/local_audio_alert_service.dart';
+import '../../../theme/app_theme.dart';
 import '../data/family_remote_repository.dart';
 import 'helper_live_video_screen.dart';
 import 'widgets/family_ui_components.dart';
@@ -276,6 +276,7 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
     final requestType =
         _current.targetMemberId != null ? 'طلب مساعدة مباشر' : 'طلب مساعدة عام';
 
@@ -305,7 +306,7 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
                 height: 4,
                 margin: const EdgeInsets.only(bottom: 16),
                 decoration: BoxDecoration(
-                  color: AppColors.border,
+                  color: scheme.outline,
                   borderRadius: BorderRadius.circular(999),
                 ),
               ),
@@ -320,12 +321,12 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
               Semantics(
                 liveRegion: true,
                 child: FamilyCard(
-                  backgroundColor: AppColors.background,
+                  backgroundColor: extras.surfaceElevated,
                   child: Column(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.info_outline_rounded,
-                        color: AppColors.textSecondary,
+                        color: extras.subtleText,
                         size: 44,
                       ),
                       const SizedBox(height: 12),
@@ -350,12 +351,12 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
               Semantics(
                 liveRegion: true,
                 child: FamilyCard(
-                  backgroundColor: AppColors.background,
+                  backgroundColor: extras.surfaceElevated,
                   child: Column(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.check_circle_outline_rounded,
-                        color: AppColors.success,
+                        color: extras.success,
                         size: 44,
                       ),
                       const SizedBox(height: 12),
@@ -380,16 +381,16 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
               Semantics(
                 liveRegion: true,
                 child: FamilyCard(
-                  backgroundColor: AppColors.background,
-                  borderColor: AppColors.success.withValues(alpha: 0.45),
+                  backgroundColor: extras.surfaceElevated,
+                  borderColor: extras.success.withValues(alpha: 0.6),
                   child: Column(
                     children: [
-                      const SizedBox(
+                      SizedBox(
                         width: 44,
                         height: 44,
                         child: CircularProgressIndicator(
                           strokeWidth: 4,
-                          color: AppColors.success,
+                          color: extras.success,
                         ),
                       ),
                       const SizedBox(height: 16),
@@ -419,7 +420,7 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
               ),
             ] else ...[
               FamilyCard(
-                backgroundColor: AppColors.background,
+                backgroundColor: extras.surfaceElevated,
                 child: Column(
                   children: [
                     Icon(

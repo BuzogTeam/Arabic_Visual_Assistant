@@ -7,6 +7,7 @@ import '../services/cloud_assistant_service.dart';
 import '../services/local_audio_alert_service.dart';
 import '../services/stt_service.dart';
 import '../services/tts_service.dart';
+import '../theme/app_theme.dart';
 
 class TestCloudAiScreen extends StatefulWidget {
   const TestCloudAiScreen({super.key});
@@ -269,6 +270,10 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
+
     return Directionality(
       textDirection: TextDirection.rtl,
       child: Scaffold(
@@ -284,8 +289,11 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
               OutlinedButton.icon(
                 onPressed: () => _ttsService.stop(),
                 style: OutlinedButton.styleFrom(
-                  foregroundColor: Colors.red.shade700,
-                  side: BorderSide(color: Colors.red.shade400, width: 1.5),
+                  foregroundColor: scheme.error,
+                  side: BorderSide(
+                    color: scheme.error,
+                    width: extras.interactiveBorderWidth,
+                  ),
                   padding: const EdgeInsets.symmetric(vertical: 12),
                 ),
                 icon: const Icon(Icons.stop_circle_outlined),
@@ -322,9 +330,12 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
               Container(
                 height: 240,
                 decoration: BoxDecoration(
-                  color: Colors.grey.shade200,
+                  color: scheme.surface,
                   borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: Colors.grey.shade400),
+                  border: Border.all(
+                    color: scheme.outline,
+                    width: extras.interactiveBorderWidth,
+                  ),
                 ),
                 clipBehavior: Clip.antiAlias,
                 child: _selectedImageBytes != null
@@ -332,17 +343,20 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                         _selectedImageBytes!,
                         fit: BoxFit.contain,
                       )
-                    : const Center(
+                    : Center(
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
                             Icon(
                               Icons.image_outlined,
                               size: 48,
-                              color: Colors.grey,
+                              color: extras.subtleText,
                             ),
-                            SizedBox(height: 8),
-                            Text('لم يتم اختيار صورة بعد'),
+                            const SizedBox(height: 8),
+                            Text(
+                              'لم يتم اختيار صورة بعد',
+                              style: theme.textTheme.bodyMedium,
+                            ),
                           ],
                         ),
                       ),
@@ -367,17 +381,20 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                 contentPadding: const EdgeInsets.symmetric(horizontal: 12),
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(12),
-                  side: BorderSide(color: Colors.grey.shade400),
+                  side: BorderSide(
+                    color: scheme.outline,
+                    width: extras.interactiveBorderWidth,
+                  ),
                 ),
               ),
               const SizedBox(height: 16),
               FilledButton.icon(
                 onPressed: _isLoading ? null : _handleVoiceQuestion,
                 style: FilledButton.styleFrom(
-                  backgroundColor: _isListening
-                      ? Colors.red.shade600
-                      : Colors.deepPurple,
-                  foregroundColor: Colors.white,
+                  backgroundColor:
+                      _isListening ? scheme.error : scheme.primary,
+                  foregroundColor:
+                      _isListening ? scheme.onError : scheme.onPrimary,
                   padding: const EdgeInsets.symmetric(vertical: 18),
                   shape: RoundedRectangleBorder(
                     borderRadius: BorderRadius.circular(14),
@@ -476,8 +493,8 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                     child: FilledButton.icon(
                       onPressed: _isLoading ? null : _handleReadMedicine,
                       style: FilledButton.styleFrom(
-                        backgroundColor: Colors.teal,
-                        foregroundColor: Colors.white,
+                        backgroundColor: scheme.secondary,
+                        foregroundColor: scheme.onSecondary,
                       ),
                       icon: const Icon(Icons.medication_outlined),
                       label: const Padding(
@@ -497,8 +514,8 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
                     child: FilledButton.icon(
                       onPressed: _isLoading ? null : _handleReadInvoice,
                       style: FilledButton.styleFrom(
-                        backgroundColor: Colors.indigo,
-                        foregroundColor: Colors.white,
+                        backgroundColor: scheme.primary,
+                        foregroundColor: scheme.onPrimary,
                       ),
                       icon: const Icon(Icons.receipt_long_outlined),
                       label: const Padding(
@@ -547,12 +564,19 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
   }
 
   Widget _buildErrorBox(String errorText) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
+
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.red.shade50,
+        color: scheme.surface,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.red.shade700, width: 1.5),
+        border: Border.all(
+          color: scheme.error,
+          width: extras.interactiveBorderWidth,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -561,15 +585,15 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
             children: [
               Icon(
                 Icons.error_outline_rounded,
-                color: Colors.red.shade800,
+                color: scheme.error,
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   'تنبيه الخطأ التشخيصي (lastError):',
-                  style: TextStyle(
+                  style: theme.textTheme.titleMedium?.copyWith(
                     fontWeight: FontWeight.bold,
-                    color: Colors.red.shade900,
+                    color: scheme.error,
                     fontSize: 15,
                   ),
                 ),
@@ -579,10 +603,10 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
           const Divider(height: 20),
           SelectableText(
             errorText,
-            style: TextStyle(
+            style: theme.textTheme.bodyMedium?.copyWith(
               fontSize: 15,
               height: 1.5,
-              color: Colors.red.shade900,
+              color: scheme.onSurface,
               fontWeight: FontWeight.w600,
             ),
           ),
@@ -592,14 +616,20 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
   }
 
   Widget _buildResultBox(String responseText) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
     final String? provider = _cloudAssistantService.lastProvider;
 
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: Colors.green.shade50,
+        color: scheme.surface,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: Colors.green.shade600, width: 1.5),
+        border: Border.all(
+          color: extras.isHighContrast ? scheme.primary : scheme.secondary,
+          width: extras.interactiveBorderWidth,
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -608,22 +638,22 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               decoration: BoxDecoration(
-                color: Colors.green.shade700,
+                color: scheme.primary,
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.cloud_done_rounded,
-                    color: Colors.white,
+                    color: scheme.onPrimary,
                     size: 18,
                   ),
                   const SizedBox(width: 6),
                   Text(
                     'المزوّد: $provider',
-                    style: const TextStyle(
-                      color: Colors.white,
+                    style: TextStyle(
+                      color: scheme.onPrimary,
                       fontWeight: FontWeight.bold,
                       fontSize: 14,
                     ),
@@ -637,16 +667,18 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
             children: [
               Icon(
                 Icons.volume_up_rounded,
-                color: Colors.green.shade700,
+                color: theme.brightness == Brightness.light
+                    ? scheme.secondary
+                    : scheme.primary,
               ),
               const SizedBox(width: 8),
               Text(
                 _lastActionTitle != null
                     ? 'نتيجة ($_lastActionTitle):'
                     : 'الإجابة الموجهة للنطق:',
-                style: TextStyle(
+                style: theme.textTheme.titleMedium?.copyWith(
                   fontWeight: FontWeight.bold,
-                  color: Colors.green.shade800,
+                  color: scheme.onSurface,
                   fontSize: 16,
                 ),
               ),
@@ -655,7 +687,10 @@ class _TestCloudAiScreenState extends State<TestCloudAiScreen> {
           const Divider(height: 24),
           SelectableText(
             responseText,
-            style: const TextStyle(fontSize: 16, height: 1.5),
+            style: theme.textTheme.bodyLarge?.copyWith(
+              fontSize: 16,
+              height: 1.5,
+            ),
           ),
         ],
       ),

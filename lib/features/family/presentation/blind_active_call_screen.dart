@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import '../../../core/app_contracts.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
-import '../../../core/theme/app_colors.dart';
+import '../../../theme/app_theme.dart';
 import '../data/services/live_help_call_service.dart';
 import 'widgets/family_ui_components.dart';
 
@@ -94,9 +94,10 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
 
   Color _statusColor(BuildContext context, CallConnectionState state) {
     final scheme = Theme.of(context).colorScheme;
+    final extras = BasiraThemeExtras.of(context);
     switch (state) {
       case CallConnectionState.connected:
-        return AppColors.success;
+        return extras.success;
       case CallConnectionState.failed:
         return scheme.error;
       default:

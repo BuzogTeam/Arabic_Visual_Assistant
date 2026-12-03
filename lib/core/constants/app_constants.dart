@@ -10,10 +10,12 @@ class AppConstants {
   AppConstants._();
 
   // ---------------------------------------------------------------------------
-  // هوية التطبيق
+  // هوية التطبيق (بصيرة)
   // ---------------------------------------------------------------------------
-  static const String appName = 'شراع';
+  static const String appName = 'بصيرة';
   static const String appTagline = 'مساعدك البصري الذكي';
+  static const String brandLogoAsset = 'assets/icons/basira_icon.png';
+  static const String brandLogoMonoAsset = 'assets/icons/basira_icon_mono.png';
 
   // ---------------------------------------------------------------------------
   // HCI: الأحجام والمسافات (قانون فيتس)

@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import '../../../core/app_contracts.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
-import '../../../core/theme/app_colors.dart';
+import '../../../theme/app_theme.dart';
 import '../data/services/live_help_call_service.dart';
 import 'widgets/family_ui_components.dart';
 
@@ -130,6 +130,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
     final callService = _service.callService;
     final engine = callService.engine;
     final remoteUid = callService.remoteUid;
@@ -143,7 +144,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
         }
       },
       child: Scaffold(
-      backgroundColor: AppColors.background,
+      backgroundColor: theme.scaffoldBackgroundColor,
       body: Stack(
         fit: StackFit.expand,
         children: [
@@ -181,11 +182,11 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
                   vertical: 10,
                 ),
                 decoration: BoxDecoration(
-                  color: AppColors.background.withValues(alpha: 0.82),
+                  color: scheme.surface.withValues(alpha: 0.90),
                   borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
                   border: Border.all(
                     color: FamilyDesign.subtleBorder(context),
-                    width: 1.25,
+                    width: extras.interactiveBorderWidth,
                   ),
                 ),
                 child: Row(
@@ -209,7 +210,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
                               ? 'فشل'
                               : 'جارٍ الاتصال',
                       color: hasVideo
-                          ? AppColors.success
+                          ? extras.success
                           : _connState == CallConnectionState.failed
                               ? scheme.error
                               : scheme.primary,
@@ -229,11 +230,11 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
               child: Container(
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
-                  color: AppColors.background.withValues(alpha: 0.88),
+                  color: scheme.surface.withValues(alpha: 0.92),
                   border: Border(
                     top: BorderSide(
                       color: FamilyDesign.subtleBorder(context),
-                      width: 1,
+                      width: extras.interactiveBorderWidth,
                     ),
                   ),
                 ),
@@ -247,7 +248,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
                         label: _isMuted ? 'تشغيل الصوت' : 'كتم الصوت',
                         hint: 'يكتم أو يشغّل الميكروفون',
                         background:
-                            _isMuted ? scheme.primary : AppColors.surfaceHigh,
+                            _isMuted ? scheme.primary : extras.surfaceElevated,
                         foreground:
                             _isMuted ? scheme.onPrimary : scheme.onSurface,
                         onPressed: _toggleMute,
@@ -261,8 +262,9 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
                             : Icons.flashlight_off_rounded,
                         label: _isTorchOn ? 'إطفاء الفلاش' : 'تشغيل الفلاش',
                         hint: 'يتحكم في فلاش كاميرا الكفيف',
-                        background:
-                            _isTorchOn ? scheme.primary : AppColors.surfaceHigh,
+                        background: _isTorchOn
+                            ? scheme.primary
+                            : extras.surfaceElevated,
                         foreground:
                             _isTorchOn ? scheme.onPrimary : scheme.onSurface,
                         onPressed: _toggleTorch,

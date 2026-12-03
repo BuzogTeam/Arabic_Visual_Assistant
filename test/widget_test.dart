@@ -1,16 +1,37 @@
+import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:arabic_visual_assistant/main.dart';
+import 'package:arabic_visual_assistant/core/services/camera_helper.dart';
 import 'package:arabic_visual_assistant/features/cloud_ai/presentation/cloud_ask_screen.dart';
+import 'package:arabic_visual_assistant/main.dart';
+import 'package:arabic_visual_assistant/theme/app_theme.dart';
 
 void main() {
-  testWidgets('ShiraaApp HomeScreen renders primary accessible actions', (
+  testWidgets('Basira SplashScreen shows brand identity and transitions home', (
     WidgetTester tester,
   ) async {
-    await tester.pumpWidget(const ShiraaApp());
+    await tester.pumpWidget(const ShiraaApp(showSplash: true));
     await tester.pump();
 
-    expect(find.text('شراع'), findsOneWidget);
+    expect(find.text('بصيرة'), findsOneWidget);
+    expect(find.text('مساعدك البصري الذكي'), findsOneWidget);
+
+    await tester.pump(const Duration(milliseconds: 1600));
+    await tester.pumpAndSettle();
+
+    expect(find.text('بصيرة'), findsOneWidget);
+    expect(find.text('استكشاف المحيط'), findsOneWidget);
+    expect(find.text('اسأل المساعد الذكي'), findsOneWidget);
+    expect(find.text('اطلب مساعدة العائلة'), findsOneWidget);
+  });
+
+  testWidgets('Basira HomeScreen renders primary accessible actions', (
+    WidgetTester tester,
+  ) async {
+    await tester.pumpWidget(const ShiraaApp(showSplash: false));
+    await tester.pump();
+
+    expect(find.text('بصيرة'), findsOneWidget);
     expect(find.text('استكشاف المحيط'), findsOneWidget);
     expect(find.text('اسأل المساعد الذكي'), findsOneWidget);
     expect(find.text('اطلب مساعدة العائلة'), findsOneWidget);
@@ -19,7 +40,12 @@ void main() {
   testWidgets('CloudAskScreen renders wired cloud vision controls', (
     WidgetTester tester,
   ) async {
-    await tester.pumpWidget(const MaterialApp(home: CloudAskScreen()));
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.dark,
+        home: const CloudAskScreen(),
+      ),
+    );
     await tester.pump();
 
     expect(find.text('اسأل بصوتك'), findsOneWidget);
@@ -27,5 +53,38 @@ void main() {
     expect(find.text('اقرأ النص'), findsOneWidget);
     expect(find.text('قراءة دواء'), findsOneWidget);
     expect(find.text('قراءة فاتورة'), findsOneWidget);
+  });
+
+  test('AutoTorchController applies hysteresis, debounce, and manual override',
+      () {
+    final controller = AutoTorchController();
+
+    // Requires 3 consecutive dark frames (< 42) to turn ON
+    expect(controller.evaluateLuminance(30), isNull);
+    expect(controller.evaluateLuminance(35), isNull);
+    // Single bright frame resets dark streak
+    expect(controller.evaluateLuminance(60), isNull);
+    expect(controller.evaluateLuminance(20), isNull);
+    expect(controller.evaluateLuminance(25), isNull);
+    expect(controller.evaluateLuminance(40), FlashMode.torch);
+    controller.markTorchState(true);
+
+    // Mid-brightness (42..170) caused by torch lighting scene must NOT strobe OFF
+    for (var i = 0; i < 10; i++) {
+      expect(controller.evaluateLuminance(120), isNull);
+    }
+
+    // Requires 5 consecutive bright frames (> 170) to turn OFF
+    for (var i = 0; i < 4; i++) {
+      expect(controller.evaluateLuminance(185), isNull);
+    }
+    expect(controller.evaluateLuminance(190), FlashMode.off);
+    controller.markTorchState(false);
+
+    // Manual override suppresses auto changes for the session
+    controller.markTorchState(true, manualOverride: true);
+    for (var i = 0; i < 8; i++) {
+      expect(controller.evaluateLuminance(220), isNull);
+    }
   });
 }

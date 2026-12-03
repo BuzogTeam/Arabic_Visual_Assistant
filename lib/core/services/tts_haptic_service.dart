@@ -32,6 +32,9 @@ class TtsHapticService {
   String _currentLocale = '';
   bool _initialized = false;
 
+  /// عدّاد متصاعد لمنع تداخل أو نطق رسائل قديمة متأخرة عند ورود إطارات جديدة.
+  int _speakToken = 0;
+
   /// يُكمَل عند انتهاء/إلغاء النطق الحالي (يستخدمه [speakAndWait]).
   Completer<void>? _speechDone;
 
@@ -45,6 +48,7 @@ class TtsHapticService {
       _tts.setCompletionHandler(_completeSpeech);
       _tts.setCancelHandler(_completeSpeech);
       _tts.setErrorHandler((dynamic _) => _completeSpeech());
+      await _tts.awaitSpeakCompletion(false);
       await _applyLocale(AppConstants.ttsArabicLocale,
           fallback: AppConstants.ttsArabicFallbackLocale);
       await _tts.setSpeechRate(AppSettings.instance.speechRate);
@@ -80,15 +84,18 @@ class TtsHapticService {
   }) async {
     final clean = text.trim();
     if (clean.isEmpty) return;
+    final token = ++_speakToken;
     if (!english) lastSpoken = clean;
     try {
       if (interrupt) await _tts.stop();
+      if (token != _speakToken) return;
       if (english) {
         await _applyLocale(AppConstants.ttsEnglishLocale);
       } else {
         await _applyLocale(AppConstants.ttsArabicLocale,
             fallback: AppConstants.ttsArabicFallbackLocale);
       }
+      if (token != _speakToken) return;
       await _tts.speak(clean);
     } catch (e) {
       debugPrint('TtsHapticService.speak failed: $e');
@@ -109,16 +116,19 @@ class TtsHapticService {
   }) async {
     final clean = text.trim();
     if (clean.isEmpty) return;
+    final token = ++_speakToken;
     lastSpoken = clean;
     try {
       await _tts.stop();
       // نمنح مستمع الإلغاء فرصة ليُطلق نفسه قبل إنشاء المُكمِل الجديد.
       await Future<void>.delayed(const Duration(milliseconds: 80));
+      if (token != _speakToken) return;
       _completeSpeech();
       final done = Completer<void>();
       _speechDone = done;
       await _applyLocale(AppConstants.ttsArabicLocale,
           fallback: AppConstants.ttsArabicFallbackLocale);
+      if (token != _speakToken) return;
       await _tts.speak(clean);
       await done.future.timeout(timeout, onTimeout: () {});
     } catch (e) {
@@ -129,6 +139,8 @@ class TtsHapticService {
   }
 
   Future<void> stop() async {
+    ++_speakToken;
+    _completeSpeech();
     try {
       await _tts.stop();
     } catch (_) {}

@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import '../../../core/app_contracts.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
-import '../../../core/theme/app_colors.dart';
+import '../../../theme/app_theme.dart';
 import '../data/family_remote_repository.dart';
 import 'blind_active_call_screen.dart';
 import 'widgets/family_ui_components.dart';
@@ -162,17 +162,18 @@ class _BlindCameraConsentScreenState extends State<BlindCameraConsentScreen> {
                         Semantics(
                           liveRegion: true,
                           child: FamilyCard(
-                            borderColor:
-                                AppColors.success.withValues(alpha: 0.45),
+                            borderColor: BasiraThemeExtras.of(context)
+                                .success
+                                .withValues(alpha: 0.6),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 20,
                               vertical: 24,
                             ),
                             child: Column(
                               children: [
-                                const Icon(
+                                Icon(
                                   Icons.videocam_outlined,
-                                  color: AppColors.success,
+                                  color: BasiraThemeExtras.of(context).success,
                                   size: 48,
                                 ),
                                 const SizedBox(height: 14),

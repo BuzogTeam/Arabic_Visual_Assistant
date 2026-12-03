@@ -1,12 +1,10 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../theme/app_theme.dart';
 import '../constants/app_constants.dart';
 
-/// إعدادات التطبيق المحفوظة محلياً (سرعة النطق + وضع المحاكاة).
-///
-/// ملاحظة: وضع المحاكاة مفعّل افتراضياً ليعمل العرض أمام لجنة التحكيم فوراً
-/// حتى قبل وضع ملف model.tflite الحقيقي.
+/// إعدادات التطبيق المحفوظة محلياً (المظهر، التباين العالي، سرعة النطق، رسالة العون، المحاكاة).
 class AppSettings extends ChangeNotifier {
   AppSettings._();
   static final AppSettings instance = AppSettings._();
@@ -17,15 +15,24 @@ class AppSettings extends ChangeNotifier {
   static const _kSpeechRate = 'speech_rate';
   static const _kMockMode = 'mock_mode';
   static const _kHelpMessage = 'custom_help_message';
+  static const _kThemePreference = 'theme_preference';
+  static const _kPreviousBaseTheme = 'previous_base_theme';
 
   SharedPreferences? _prefs;
   double _speechRate = AppConstants.defaultSpeechRate;
   bool _mockMode = false;
   String _helpMessage = defaultHelpMessage;
+  AppThemePreference _themePreference = AppThemePreference.dark;
+  AppThemePreference _previousBaseTheme = AppThemePreference.dark;
 
   double get speechRate => _speechRate;
   bool get mockMode => _mockMode;
   String get helpMessage => _helpMessage;
+  AppThemePreference get themePreference => _themePreference;
+  bool get isHighContrast =>
+      _themePreference == AppThemePreference.highContrast;
+  bool get isLightTheme => _themePreference == AppThemePreference.light;
+  bool get isDarkTheme => _themePreference == AppThemePreference.dark;
 
   Future<void> load() async {
     try {
@@ -39,10 +46,80 @@ class AppSettings extends ChangeNotifier {
       _helpMessage = (savedMsg != null && savedMsg.isNotEmpty)
           ? savedMsg
           : defaultHelpMessage;
+
+      _themePreference = _parseTheme(
+        _prefs!.getString(_kThemePreference),
+        fallback: AppThemePreference.dark,
+      );
+      _previousBaseTheme = _parseTheme(
+        _prefs!.getString(_kPreviousBaseTheme),
+        fallback: _themePreference == AppThemePreference.light
+            ? AppThemePreference.light
+            : AppThemePreference.dark,
+      );
+      if (_previousBaseTheme == AppThemePreference.highContrast) {
+        _previousBaseTheme = AppThemePreference.dark;
+      }
     } catch (e) {
       debugPrint('AppSettings.load failed: $e');
     }
     notifyListeners();
+  }
+
+  AppThemePreference _parseTheme(
+    String? raw, {
+    required AppThemePreference fallback,
+  }) {
+    switch (raw) {
+      case 'light':
+        return AppThemePreference.light;
+      case 'high_contrast':
+        return AppThemePreference.highContrast;
+      case 'dark':
+        return AppThemePreference.dark;
+      default:
+        return fallback;
+    }
+  }
+
+  String _serializeTheme(AppThemePreference mode) {
+    switch (mode) {
+      case AppThemePreference.light:
+        return 'light';
+      case AppThemePreference.highContrast:
+        return 'high_contrast';
+      case AppThemePreference.dark:
+        return 'dark';
+    }
+  }
+
+  Future<void> setThemePreference(AppThemePreference value) async {
+    if (_themePreference == value) return;
+    _themePreference = value;
+    if (value != AppThemePreference.highContrast) {
+      _previousBaseTheme = value;
+    }
+    notifyListeners();
+    try {
+      await _prefs?.setString(_kThemePreference, _serializeTheme(value));
+      await _prefs?.setString(
+        _kPreviousBaseTheme,
+        _serializeTheme(_previousBaseTheme),
+      );
+    } catch (e) {
+      debugPrint('AppSettings.setThemePreference failed: $e');
+    }
+  }
+
+  Future<void> setHighContrast(bool enabled) async {
+    if (enabled) {
+      if (_themePreference != AppThemePreference.highContrast) {
+        _previousBaseTheme = _themePreference;
+      }
+      await setThemePreference(AppThemePreference.highContrast);
+    } else {
+      await setThemePreference(_previousBaseTheme);
+    }
   }
 
   Future<void> setSpeechRate(double value) async {

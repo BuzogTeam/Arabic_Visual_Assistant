@@ -9,6 +9,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app_contracts.dart';
+import '../constants/app_constants.dart';
  
 import '../../config/api_keys.dart';
 import '../../features/family/data/family_remote_repository.dart';
@@ -314,7 +315,7 @@ class FamilyHelpService extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   String buildInviteMessage() =>
-      'أدعوك للانضمام إلى دائرة العون العائلي في تطبيق شراع لمساعدتي عند الحاجة. '
+      'أدعوك للانضمام إلى دائرة العون العائلي في تطبيق ${AppConstants.appName} لمساعدتي عند الحاجة. '
       'رمز الدعوة: $_inviteCode\n'
       'basira://family/join?code=$_inviteCode';
 

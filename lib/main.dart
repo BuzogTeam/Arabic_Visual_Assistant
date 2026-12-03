@@ -11,12 +11,13 @@ import 'core/services/app_settings.dart';
 import 'core/services/edge_vision_service.dart';
 import 'core/services/family_help_service.dart';
 import 'core/services/tts_haptic_service.dart';
-import 'core/theme/app_theme.dart';
 import 'features/family/data/family_remote_repository.dart';
 import 'features/family/presentation/family_helper_dashboard_screen.dart';
 import 'features/family/presentation/incoming_help_request_sheet.dart';
 import 'features/home/presentation/home_screen.dart';
+import 'features/splash/presentation/splash_screen.dart';
 import 'firebase_options.dart';
+import 'theme/app_theme.dart';
 
 String? _pendingHelpRequestId;
 final Set<String> _activeNotificationRequestIds = <String>{};
@@ -128,6 +129,9 @@ Future<void> main() async {
   // تهيئة الخدمات (ترتيب التهيئة مهم: الإعدادات أولاً)
   // ---------------------------------------------------------------------------
   await AppSettings.instance.load();
+  SystemChrome.setSystemUIOverlayStyle(
+    AppTheme.systemUiOverlayStyle(AppSettings.instance.themePreference),
+  );
   await TtsHapticService.instance.init();
   await FamilyHelpService.instance.load(uid: uid);
   await EdgeVisionService.instance.init();
@@ -144,7 +148,9 @@ Future<void> main() async {
 }
 
 class ShiraaApp extends StatefulWidget {
-  const ShiraaApp({super.key});
+  const ShiraaApp({super.key, this.showSplash = true});
+
+  final bool showSplash;
 
   static final GlobalKey<NavigatorState> navigatorKey =
       GlobalKey<NavigatorState>();
@@ -154,17 +160,29 @@ class ShiraaApp extends StatefulWidget {
 }
 
 class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
+  final AppSettings _settings = AppSettings.instance;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _settings.addListener(_syncSystemBars);
+    _syncSystemBars();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkDeepLink(WidgetsBinding.instance.platformDispatcher.defaultRouteName);
+      _checkDeepLink(
+          WidgetsBinding.instance.platformDispatcher.defaultRouteName);
     });
+  }
+
+  void _syncSystemBars() {
+    SystemChrome.setSystemUIOverlayStyle(
+      AppTheme.systemUiOverlayStyle(_settings.themePreference),
+    );
   }
 
   @override
   void dispose() {
+    _settings.removeListener(_syncSystemBars);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -205,22 +223,36 @@ class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: ShiraaApp.navigatorKey,
-      title: AppConstants.appName,
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.dark,
-      darkTheme: AppTheme.dark,
-      themeMode: ThemeMode.dark,
-      // واجهة عربية RTL بالكامل.
-      locale: const Locale('ar'),
-      supportedLocales: const [Locale('ar'), Locale('en')],
-      localizationsDelegates: const [
-        GlobalMaterialLocalizations.delegate,
-        GlobalWidgetsLocalizations.delegate,
-        GlobalCupertinoLocalizations.delegate,
-      ],
-      home: const HomeScreen(),
+    return ListenableBuilder(
+      listenable: _settings,
+      builder: (context, _) {
+        final pref = _settings.themePreference;
+        final activeTheme = AppTheme.forPreference(pref);
+        final overlayStyle = AppTheme.systemUiOverlayStyle(pref);
+
+        return AnnotatedRegion<SystemUiOverlayStyle>(
+          value: overlayStyle,
+          child: MaterialApp(
+            navigatorKey: ShiraaApp.navigatorKey,
+            title: AppConstants.appName,
+            debugShowCheckedModeBanner: false,
+            theme: activeTheme,
+            darkTheme: activeTheme,
+            themeMode: pref == AppThemePreference.light
+                ? ThemeMode.light
+                : ThemeMode.dark,
+            // واجهة عربية RTL بالكامل.
+            locale: const Locale('ar'),
+            supportedLocales: const [Locale('ar'), Locale('en')],
+            localizationsDelegates: const [
+              GlobalMaterialLocalizations.delegate,
+              GlobalWidgetsLocalizations.delegate,
+              GlobalCupertinoLocalizations.delegate,
+            ],
+            home: widget.showSplash ? const SplashScreen() : const HomeScreen(),
+          ),
+        );
+      },
     );
   }
 }

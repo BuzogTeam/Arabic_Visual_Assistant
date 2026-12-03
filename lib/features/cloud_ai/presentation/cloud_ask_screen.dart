@@ -1,18 +1,18 @@
 import 'dart:async';
-import 'dart:typed_data';
 
 import 'package:camera/camera.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/services/camera_helper.dart';
 import '../../../core/services/tts_haptic_service.dart';
-import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/accessible_widgets.dart';
 import '../../../services/cloud_assistant_service.dart';
 import '../../../services/local_audio_alert_service.dart';
 import '../../../services/stt_service.dart';
+import '../../../theme/app_theme.dart';
 
 // =============================================================================
 // ViewModel (MVVM) — مربوط بالخدمة السحابية الفعلية (Groq Vision + Gemini Fallback)
@@ -25,9 +25,10 @@ class CloudAskViewModel extends ChangeNotifier {
   final ImagePicker _imagePicker = ImagePicker();
 
   CameraController? camera;
-  Uint8List? selectedImageBytes;
+  Uint8List? _selectedImageBytes;
   bool busy = false;
   bool listening = false;
+  bool torchEnabled = false;
   bool _disposed = false;
   String _spokenWords = '';
 
@@ -38,9 +39,12 @@ class CloudAskViewModel extends ChangeNotifier {
   String? lastError;
 
   bool get cameraReady => camera != null && camera!.value.isInitialized;
+  Uint8List? get selectedImageBytes => _selectedImageBytes;
+  bool get hasSelectedImage => _selectedImageBytes != null;
 
   Future<void> init() async {
     final granted = await CameraHelper.ensureCameraPermission();
+    if (_disposed) return;
     if (!granted) {
       status =
           'إذن الكاميرا غير ممنوح. يمكنك منح الإذن أو اختيار صورة من المعرض.';
@@ -48,26 +52,41 @@ class CloudAskViewModel extends ChangeNotifier {
       _notify();
       return;
     }
-    camera = await CameraHelper.openBackCamera(preset: ResolutionPreset.high);
+    final opened =
+        await CameraHelper.openBackCamera(preset: ResolutionPreset.high);
+    if (_disposed) {
+      await CameraHelper.setFlashModeSafe(opened, FlashMode.off);
+      try {
+        await opened?.dispose();
+      } catch (_) {}
+      return;
+    }
+    camera = opened;
     if (camera == null) {
       status = 'الكاميرا غير متاحة حالياً. يمكنك اختيار صورة من المعرض.';
     }
     _notify();
   }
 
-  /// اختيار صورة من المعرض (مفيد لقراءة فاتورة محفوظة أو عند غياب الكاميرا).
+  /// اختيار صورة من المعرض وعرضها مكان معاينة الكاميرا المباشرة.
   Future<void> pickFromGallery() async {
-    if (busy || listening) return;
+    if (busy || listening || _disposed) return;
     try {
       final XFile? picked = await _imagePicker.pickImage(
         source: ImageSource.gallery,
       );
-      if (picked == null) return;
+      if (picked == null || _disposed) return;
       final Uint8List bytes = await picked.readAsBytes();
-      selectedImageBytes = bytes;
+      if (_disposed || bytes.isEmpty) return;
+
+      await _turnTorchOff();
+      await CameraHelper.pausePreviewSafe(camera);
+      if (_disposed) return;
+
+      _selectedImageBytes = bytes;
       answer = '';
       lastError = null;
-      status = 'تم اختيار الصورة. اختر نوع التحليل أو اسأل بصوتك.';
+      status = 'تم عرض الصورة المختارة. اختر نوع التحليل أو اسأل بصوتك.';
       _tts.feedback('تم اختيار الصورة بنجاح', kind: HapticKind.success);
       _notify();
     } catch (e) {
@@ -77,25 +96,77 @@ class CloudAskViewModel extends ChangeNotifier {
     }
   }
 
+  /// إزالة الصورة المختارة والعودة إلى معاينة الكاميرا المباشرة.
+  Future<void> returnToCamera() async {
+    if (_disposed) return;
+    _selectedImageBytes = null;
+    status = 'تمت العودة إلى الكاميرا المباشرة.';
+    await CameraHelper.resumePreviewSafe(camera);
+    if (_disposed) return;
+    _notify();
+    _tts.haptic(HapticKind.tap);
+    unawaited(_tts.speak('تمت العودة إلى الكاميرا المباشرة', interrupt: true));
+  }
+
+  /// تشغيل/إيقاف فلاش الكاميرا يدوياً للجلسة الحالية.
+  Future<void> toggleFlash() async {
+    if (_disposed || hasSelectedImage) return;
+    if (kIsWeb || !cameraReady) {
+      _tts.feedback('الفلاش غير متاح على هذا الجهاز.', kind: HapticKind.warning);
+      return;
+    }
+    final bool next = !torchEnabled;
+    final bool ok = await CameraHelper.setFlashModeSafe(
+      camera,
+      next ? FlashMode.torch : FlashMode.off,
+    );
+    if (_disposed) return;
+    if (!ok) {
+      _tts.feedback('تعذر التحكم في الفلاش على هذا الجهاز.',
+          kind: HapticKind.warning);
+      return;
+    }
+    torchEnabled = next;
+    _tts.haptic(HapticKind.tap);
+    unawaited(
+      _tts.speak(
+        next ? 'تم تشغيل الفلاش يدوياً' : 'تم إيقاف الفلاش يدوياً',
+        interrupt: true,
+      ),
+    );
+    _notify();
+  }
+
+  Future<void> onAppPaused() async {
+    if (_disposed) return;
+    await _turnTorchOff();
+    _notify();
+  }
+
+  Future<void> _turnTorchOff() async {
+    await CameraHelper.setFlashModeSafe(camera, FlashMode.off);
+    torchEnabled = false;
+  }
+
   Future<void> describeScene() => _executeAnalysis(
-    preSpeech: 'جاري وصف المشهد، لحظة من فضلك',
-    call: (bytes) => _cloud.describeScene(bytes),
-  );
+        preSpeech: 'جاري وصف المشهد، لحظة من فضلك',
+        call: (bytes) => _cloud.describeScene(bytes),
+      );
 
   Future<void> readText() => _executeAnalysis(
-    preSpeech: 'جاري قراءة النص، لحظة من فضلك',
-    call: (bytes) => _cloud.readText(bytes),
-  );
+        preSpeech: 'جاري قراءة النص، لحظة من فضلك',
+        call: (bytes) => _cloud.readText(bytes),
+      );
 
   Future<void> readMedicine() => _executeAnalysis(
-    preSpeech: 'جاري قراءة علبة الدواء، لحظة من فضلك',
-    call: (bytes) => _cloud.readMedicine(bytes),
-  );
+        preSpeech: 'جاري قراءة علبة الدواء، لحظة من فضلك',
+        call: (bytes) => _cloud.readMedicine(bytes),
+      );
 
   Future<void> readInvoice() => _executeAnalysis(
-    preSpeech: 'جاري قراءة الفاتورة، لحظة من فضلك',
-    call: (bytes) => _cloud.readInvoice(bytes),
-  );
+        preSpeech: 'جاري قراءة الفاتورة، لحظة من فضلك',
+        call: (bytes) => _cloud.readInvoice(bytes),
+      );
 
   Future<void> askByVoice() async {
     if (busy) return;
@@ -230,18 +301,18 @@ class CloudAskViewModel extends ChangeNotifier {
   }
 
   Future<Uint8List?> _captureOrFallback() async {
+    // الأولوية للصورة المرفوعة/المختارة من المعرض حتى لا تُستبدل بصورة جديدة من الكاميرا.
+    if (_selectedImageBytes != null && _selectedImageBytes!.isNotEmpty) {
+      return _selectedImageBytes;
+    }
     if (cameraReady) {
       try {
         final XFile file = await camera!.takePicture();
         final Uint8List bytes = await file.readAsBytes();
-        selectedImageBytes = bytes;
         return bytes;
       } catch (e) {
         debugPrint('takePicture failed: $e');
       }
-    }
-    if (selectedImageBytes != null && selectedImageBytes!.isNotEmpty) {
-      return selectedImageBytes;
     }
     try {
       final XFile? picked = await _imagePicker.pickImage(
@@ -249,7 +320,7 @@ class CloudAskViewModel extends ChangeNotifier {
       );
       if (picked != null) {
         final Uint8List bytes = await picked.readAsBytes();
-        selectedImageBytes = bytes;
+        _selectedImageBytes = bytes;
         return bytes;
       }
     } catch (e) {
@@ -262,12 +333,23 @@ class CloudAskViewModel extends ChangeNotifier {
     if (!_disposed) notifyListeners();
   }
 
+  Future<void> _safeDisposeCamera(CameraController? controller) async {
+    if (controller == null) return;
+    await CameraHelper.setFlashModeSafe(controller, FlashMode.off);
+    try {
+      await controller.dispose();
+    } catch (_) {}
+  }
+
   @override
   void dispose() {
     _disposed = true;
+    torchEnabled = false;
     unawaited(_stt.stopListening());
     unawaited(_audioAlert.dispose());
-    camera?.dispose();
+    final cam = camera;
+    camera = null;
+    unawaited(_safeDisposeCamera(cam));
     _tts.stop();
     super.dispose();
   }
@@ -291,20 +373,30 @@ class CloudAskScreen extends StatefulWidget {
   State<CloudAskScreen> createState() => _CloudAskScreenState();
 }
 
-class _CloudAskScreenState extends State<CloudAskScreen> {
+class _CloudAskScreenState extends State<CloudAskScreen>
+    with WidgetsBindingObserver {
   final CloudAskViewModel _vm = CloudAskViewModel();
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _vm.init().then((_) => _runInitialAction());
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (widget.initialAction != CloudInitialAction.none) return;
+      if (!mounted || widget.initialAction != CloudInitialAction.none) return;
       TtsHapticService.instance.speak(
         'اسأل المساعد الذكي. وجّه الكاميرا نحو ما تريد، ثم اختر: اسأل بصوتك، '
         'وصف المشهد، قراءة النص، قراءة دواء، أو قراءة فاتورة.',
       );
     });
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused) {
+      unawaited(_vm.onAppPaused());
+    }
   }
 
   /// تنفيذ الأمر الصوتي (قراءة النص / وصف المشهد) بعد جاهزية الكاميرا.
@@ -327,11 +419,15 @@ class _CloudAskScreenState extends State<CloudAskScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _vm.dispose();
     super.dispose();
   }
 
   String _badgeLabel() {
+    if (_vm.hasSelectedImage) {
+      return 'صورة مختارة جاهزة للتحليل';
+    }
     if (_vm.lastProvider != null && _vm.lastProvider!.isNotEmpty) {
       return 'ذكاء اصطناعي سحابي متصل · ${_vm.lastProvider}';
     }
@@ -344,9 +440,60 @@ class _CloudAskScreenState extends State<CloudAskScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
+    final secondaryBorder =
+        extras.isHighContrast ? scheme.primary : scheme.secondary;
+
     return ListenableBuilder(
       listenable: _vm,
       builder: (context, _) {
+        final Widget viewportContent;
+        if (_vm.selectedImageBytes != null) {
+          // عرض الصورة المرفوعة/المختارة كاملة دون قص الحواف أو النصوص.
+          viewportContent = Container(
+            color: Colors.black,
+            alignment: Alignment.center,
+            child: Image.memory(
+              _vm.selectedImageBytes!,
+              fit: BoxFit.contain,
+              gaplessPlayback: true,
+            ),
+          );
+        } else if (_vm.cameraReady) {
+          viewportContent = LayoutBuilder(
+            builder: (context, constraints) {
+              final double ar = CameraHelper.portraitAspectRatio(_vm.camera!);
+              final double baseW =
+                  constraints.maxWidth.isFinite && constraints.maxWidth > 0
+                      ? constraints.maxWidth
+                      : 360.0;
+              final double baseH = baseW / ar;
+              return ClipRect(
+                child: FittedBox(
+                  fit: BoxFit.cover,
+                  alignment: Alignment.center,
+                  child: SizedBox(
+                    width: baseW,
+                    height: baseH,
+                    child: CameraPreview(_vm.camera!),
+                  ),
+                ),
+              );
+            },
+          );
+        } else {
+          viewportContent = Container(
+            color: scheme.surface,
+            alignment: Alignment.center,
+            child: Icon(
+              Icons.videocam_off,
+              size: 56,
+              color: extras.subtleText,
+            ),
+          );
+        }
+
         return Scaffold(
           appBar: AppBar(
             title: const Text('اسأل المساعد الذكي'),
@@ -355,9 +502,10 @@ class _CloudAskScreenState extends State<CloudAskScreen> {
               label: 'رجوع إلى الشاشة الرئيسية',
               excludeSemantics: true,
               child: IconButton(
-                icon: const Icon(Icons.arrow_forward),
-                iconSize: 32,
+                icon: const Icon(Icons.arrow_back),
+                iconSize: 28,
                 onPressed: () {
+                  if (!mounted) return;
                   TtsHapticService.instance.haptic(HapticKind.tap);
                   Navigator.of(context).pop();
                 },
@@ -366,12 +514,34 @@ class _CloudAskScreenState extends State<CloudAskScreen> {
             actions: [
               Semantics(
                 button: true,
+                label: _vm.torchEnabled ? 'إيقاف الفلاش' : 'تشغيل الفلاش',
+                hint: 'يتحكم في فلاش الكاميرا',
+                excludeSemantics: true,
+                child: IconButton(
+                  tooltip: _vm.torchEnabled ? 'إيقاف الفلاش' : 'تشغيل الفلاش',
+                  icon: Icon(
+                    _vm.torchEnabled
+                        ? Icons.flash_on_rounded
+                        : Icons.flash_off_rounded,
+                    color: _vm.torchEnabled
+                        ? scheme.primary
+                        : scheme.onSurface,
+                  ),
+                  iconSize: 26,
+                  onPressed: (_vm.busy || _vm.listening || _vm.hasSelectedImage)
+                      ? null
+                      : _vm.toggleFlash,
+                ),
+              ),
+              Semantics(
+                button: true,
                 label: 'اختيار صورة من المعرض',
                 hint: 'يفتح معرض الصور لاختيار صورة محفوظة لتحليلها',
                 excludeSemantics: true,
                 child: IconButton(
-                  icon: const Icon(Icons.photo_library),
-                  iconSize: 30,
+                  tooltip: 'اختيار صورة من المعرض',
+                  icon: const Icon(Icons.photo_library_rounded),
+                  iconSize: 26,
                   onPressed: (_vm.busy || _vm.listening)
                       ? null
                       : _vm.pickFromGallery,
@@ -381,54 +551,101 @@ class _CloudAskScreenState extends State<CloudAskScreen> {
           ),
           body: SafeArea(
             child: Padding(
-              padding: const EdgeInsets.all(AppConstants.screenPadding),
+              padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  AiBadge(text: _badgeLabel(), icon: Icons.cloud_done),
-                  const SizedBox(height: AppConstants.spacing),
+                  // نافذة الكاميرا / الصورة المرفوعة الموسّعة (~60-68% من ارتفاع الشاشة)
                   Expanded(
-                    flex: 3,
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(AppConstants.radius),
-                      child: Container(
-                        color: AppColors.surface,
-                        child: _vm.cameraReady
-                            ? ExcludeSemantics(
-                                child: FittedBox(
-                                  fit: BoxFit.cover,
-                                  clipBehavior: Clip.hardEdge,
-                                  child: SizedBox(
-                                    width:
-                                        _vm.camera!.value.previewSize!.height,
-                                    height:
-                                        _vm.camera!.value.previewSize!.width,
-                                    child: CameraPreview(_vm.camera!),
-                                  ),
+                    child: Semantics(
+                      label: _vm.hasSelectedImage
+                          ? 'معاينة الصورة المختارة'
+                          : 'معاينة الكاميرا المباشرة',
+                      excludeSemantics: true,
+                      child: ClipRRect(
+                        borderRadius:
+                            BorderRadius.circular(AppConstants.radius),
+                        child: Stack(
+                          fit: StackFit.expand,
+                          children: [
+                            viewportContent,
+                            Positioned(
+                              top: 10,
+                              right: 10,
+                              left: 10,
+                              child: Align(
+                                alignment: AlignmentDirectional.topStart,
+                                child: AiBadge(
+                                  text: _badgeLabel(),
+                                  icon: _vm.hasSelectedImage
+                                      ? Icons.image_rounded
+                                      : Icons.cloud_done,
                                 ),
-                              )
-                            : _vm.selectedImageBytes != null
-                                ? ExcludeSemantics(
-                                    child: Image.memory(
-                                      _vm.selectedImageBytes!,
-                                      fit: BoxFit.contain,
-                                    ),
-                                  )
-                                : const Center(
-                                    child: Icon(
-                                      Icons.videocam_off,
-                                      size: 56,
-                                      color: AppColors.textSecondary,
-                                    ),
-                                  ),
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
-                  const SizedBox(height: AppConstants.spacing),
-                  Expanded(
-                    flex: 3,
-                    child: InfoCard(
-                      borderColor: AppColors.sky,
+
+                  if (_vm.hasSelectedImage) ...[
+                    const SizedBox(height: 8),
+                    Semantics(
+                      button: true,
+                      label: 'العودة للكاميرا',
+                      hint: 'يزيل الصورة المختارة ويعيد معاينة الكاميرا المباشرة',
+                      excludeSemantics: true,
+                      onTap: _vm.returnToCamera,
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: const Size(double.infinity, 50),
+                            backgroundColor: scheme.secondary,
+                            foregroundColor: scheme.onSecondary,
+                            side: extras.isHighContrast
+                                ? BorderSide(color: scheme.primary, width: 2)
+                                : null,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(14),
+                            ),
+                          ),
+                          onPressed: _vm.busy ? null : _vm.returnToCamera,
+                          icon: const Icon(Icons.videocam_rounded, size: 22),
+                          label: const Text(
+                            'العودة للكاميرا',
+                            style: TextStyle(
+                              fontSize: 16.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+
+                  const SizedBox(height: 8),
+                  // بطاقة الحالة/الإجابة قابلة للتمرير بارتفاع متوازن لا يضغط المعاينة
+                  ConstrainedBox(
+                    constraints: BoxConstraints(
+                      minHeight: 54,
+                      maxHeight: _vm.answer.isEmpty ? 82 : 140,
+                    ),
+                    child: Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: scheme.surface,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: secondaryBorder,
+                          width: extras.interactiveBorderWidth,
+                        ),
+                      ),
                       child: Semantics(
                         liveRegion: true,
                         label: _vm.answer.isEmpty
@@ -438,17 +655,21 @@ class _CloudAskScreenState extends State<CloudAskScreen> {
                         child: SingleChildScrollView(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
                             children: [
                               if (_vm.busy || _vm.listening)
-                                const Padding(
-                                  padding: EdgeInsets.only(bottom: 8),
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 6),
                                   child: LinearProgressIndicator(
-                                    color: AppColors.yellow,
+                                    color: scheme.primary,
                                   ),
                                 ),
                               Text(
                                 _vm.answer.isEmpty ? _vm.status : _vm.answer,
-                                style: theme.textTheme.bodyLarge,
+                                style: theme.textTheme.bodyLarge?.copyWith(
+                                  fontSize: 16.5,
+                                  height: 1.4,
+                                ),
                               ),
                             ],
                           ),
@@ -456,42 +677,55 @@ class _CloudAskScreenState extends State<CloudAskScreen> {
                       ),
                     ),
                   ),
-                  const SizedBox(height: AppConstants.spacing),
-                  BigActionButton(
+
+                  const SizedBox(height: 8),
+                  // الزر الصوتي الرئيسي (≥ 64dp)
+                  _CompactCloudActionButton(
+                    minHeight: 64,
                     icon: _vm.listening ? Icons.stop_circle : Icons.mic,
                     label: _vm.listening ? 'إيقاف الاستماع' : 'اسأل بصوتك',
                     hint: 'تتحدث بسؤالك ويجيبك المساعد عن الصورة',
-                    background: _vm.listening
-                        ? AppColors.danger
-                        : AppColors.yellow,
-                    speakOnPress: '',
+                    background: _vm.listening ? scheme.error : scheme.primary,
+                    foreground:
+                        _vm.listening ? scheme.onError : scheme.onPrimary,
+                    borderColor:
+                        extras.isHighContrast ? scheme.onSurface : null,
                     onPressed: _vm.busy ? null : _vm.askByVoice,
                   ),
-                  const SizedBox(height: 12),
+
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       Expanded(
-                        child: BigActionButton(
+                        child: _CompactCloudActionButton(
+                          minHeight: 50,
                           icon: Icons.image_search,
                           label: 'صِف المشهد',
                           hint: 'يلتقط صورة ويصف لك ما أمامك',
-                          background: AppColors.sky,
-                          speakOnPress: '',
+                          background: scheme.surface,
+                          foreground: scheme.onSurface,
+                          iconColor: theme.brightness == Brightness.light
+                              ? scheme.secondary
+                              : scheme.primary,
+                          borderColor: secondaryBorder,
                           onPressed: (_vm.busy || _vm.listening)
                               ? null
                               : _vm.describeScene,
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 8),
                       Expanded(
-                        child: BigActionButton(
+                        child: _CompactCloudActionButton(
+                          minHeight: 50,
                           icon: Icons.text_fields,
                           label: 'اقرأ النص',
                           hint: 'يقرأ لك النص الظاهر في الصورة',
-                          background: AppColors.surfaceHigh,
-                          foreground: AppColors.sky,
-                          borderColor: AppColors.sky,
-                          speakOnPress: '',
+                          background: scheme.surface,
+                          foreground: scheme.onSurface,
+                          iconColor: theme.brightness == Brightness.light
+                              ? scheme.secondary
+                              : scheme.primary,
+                          borderColor: secondaryBorder,
                           onPressed: (_vm.busy || _vm.listening)
                               ? null
                               : _vm.readText,
@@ -499,33 +733,41 @@ class _CloudAskScreenState extends State<CloudAskScreen> {
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 8),
                   Row(
                     children: [
                       Expanded(
-                        child: BigActionButton(
+                        child: _CompactCloudActionButton(
+                          minHeight: 50,
                           icon: Icons.medication,
                           label: 'قراءة دواء',
                           hint: 'يقرأ اسم الدواء والجرعة وتاريخ الصلاحية',
-                          background: AppColors.surfaceHigh,
-                          foreground: AppColors.yellow,
-                          borderColor: AppColors.yellow,
-                          speakOnPress: '',
+                          background: scheme.surface,
+                          foreground: scheme.onSurface,
+                          iconColor: scheme.primary,
+                          borderColor: extras.isHighContrast
+                              ? scheme.primary
+                              : scheme.outline,
                           onPressed: (_vm.busy || _vm.listening)
                               ? null
                               : _vm.readMedicine,
                         ),
                       ),
-                      const SizedBox(width: 12),
+                      const SizedBox(width: 8),
                       Expanded(
-                        child: BigActionButton(
+                        child: _CompactCloudActionButton(
+                          minHeight: 50,
                           icon: Icons.receipt_long,
                           label: 'قراءة فاتورة',
                           hint: 'يقرأ اسم المتجر والمبلغ الإجمالي والأصناف',
-                          background: AppColors.surfaceHigh,
-                          foreground: AppColors.sky,
-                          borderColor: AppColors.sky,
-                          speakOnPress: '',
+                          background: scheme.surface,
+                          foreground: scheme.onSurface,
+                          iconColor: theme.brightness == Brightness.light
+                              ? scheme.secondary
+                              : scheme.primary,
+                          borderColor: extras.isHighContrast
+                              ? scheme.primary
+                              : scheme.outline,
                           onPressed: (_vm.busy || _vm.listening)
                               ? null
                               : _vm.readInvoice,
@@ -539,6 +781,93 @@ class _CloudAskScreenState extends State<CloudAskScreen> {
           ),
         );
       },
+    );
+  }
+}
+
+class _CompactCloudActionButton extends StatelessWidget {
+  const _CompactCloudActionButton({
+    required this.icon,
+    required this.label,
+    required this.hint,
+    required this.background,
+    required this.foreground,
+    required this.onPressed,
+    this.iconColor,
+    this.borderColor,
+    this.minHeight = 50,
+  });
+
+  final IconData icon;
+  final String label;
+  final String hint;
+  final Color background;
+  final Color foreground;
+  final Color? iconColor;
+  final Color? borderColor;
+  final VoidCallback? onPressed;
+  final double minHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final extras = BasiraThemeExtras.of(context);
+    final enabled = onPressed != null;
+    final radius = BorderRadius.circular(14);
+    final effectiveBorder = borderColor ?? background;
+    final borderWidth =
+        extras.isHighContrast ? 2.0 : (borderColor != null ? 1.5 : 1.0);
+
+    return Semantics(
+      button: true,
+      enabled: enabled,
+      label: label,
+      hint: hint,
+      excludeSemantics: true,
+      onTap: enabled ? onPressed : null,
+      child: Opacity(
+        opacity: enabled ? 1.0 : 0.5,
+        child: Material(
+          color: background,
+          shape: RoundedRectangleBorder(
+            borderRadius: radius,
+            side: BorderSide(color: effectiveBorder, width: borderWidth),
+          ),
+          child: InkWell(
+            borderRadius: radius,
+            onTap: enabled ? onPressed : null,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: minHeight,
+                minWidth: double.infinity,
+              ),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(icon, size: 22, color: iconColor ?? foreground),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontSize: minHeight >= 60 ? 18 : 15.5,
+                          fontWeight: FontWeight.w800,
+                          color: foreground,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

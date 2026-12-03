@@ -4,8 +4,8 @@ import 'package:flutter/services.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/offline_voice_command_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
-import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/voice_command_scope.dart';
+import '../../../theme/app_theme.dart';
 import 'family_helper_dashboard_screen.dart';
 import 'waiting_for_family_screen.dart';
 import 'widgets/family_ui_components.dart';
@@ -178,6 +178,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
       builder: (ctx) {
         final theme = Theme.of(ctx);
         final scheme = theme.colorScheme;
+        final extras = BasiraThemeExtras.of(ctx);
         return AlertDialog(
           backgroundColor: scheme.surface,
           shape: RoundedRectangleBorder(
@@ -192,7 +193,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
           actions: [
             TextButton(
               style: TextButton.styleFrom(
-                foregroundColor: AppColors.textSecondary,
+                foregroundColor: extras.subtleText,
                 minimumSize: const Size(64, FamilyDesign.minTapTarget),
               ),
               onPressed: () =>
@@ -391,7 +392,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                             vertical: 14,
                           ),
                           decoration: BoxDecoration(
-                            color: AppColors.surfaceHigh,
+                            color: BasiraThemeExtras.of(context).surfaceElevated,
                             borderRadius: BorderRadius.circular(12),
                           ),
                           child: FittedBox(
@@ -479,10 +480,10 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Icon(
+                        Icon(
                           Icons.cloud_off_outlined,
                           size: 20,
-                          color: AppColors.textSecondary,
+                          color: BasiraThemeExtras.of(context).subtleText,
                         ),
                         const SizedBox(width: 10),
                         Expanded(
@@ -538,7 +539,7 @@ class _MemberCard extends StatelessWidget {
             children: [
               CircleAvatar(
                 radius: 22,
-                backgroundColor: AppColors.surfaceHigh,
+                backgroundColor: BasiraThemeExtras.of(context).surfaceElevated,
                 foregroundColor: scheme.primary,
                 child: Text(
                   initial,
@@ -718,7 +719,7 @@ class _AddMemberDialogState extends State<_AddMemberDialog> {
       actions: [
         TextButton(
           style: TextButton.styleFrom(
-            foregroundColor: AppColors.textSecondary,
+            foregroundColor: BasiraThemeExtras.of(context).subtleText,
             minimumSize: const Size(64, FamilyDesign.minTapTarget),
           ),
           onPressed: () => Navigator.of(context, rootNavigator: true).pop(),
@@ -819,7 +820,7 @@ class _JoinCodeDialogState extends State<_JoinCodeDialog> {
       actions: [
         TextButton(
           style: TextButton.styleFrom(
-            foregroundColor: AppColors.textSecondary,
+            foregroundColor: BasiraThemeExtras.of(context).subtleText,
             minimumSize: const Size(64, FamilyDesign.minTapTarget),
           ),
           onPressed: () => Navigator.of(context, rootNavigator: true).pop(),

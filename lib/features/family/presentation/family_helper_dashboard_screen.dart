@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 import '../../../core/app_contracts.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
-import '../../../core/theme/app_colors.dart';
+import '../../../theme/app_theme.dart';
 import 'incoming_help_request_sheet.dart';
 import 'widgets/family_ui_components.dart';
 
@@ -173,6 +173,7 @@ class _FamilyHelperDashboardScreenState
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
 
     return ListenableBuilder(
       listenable: _service,
@@ -196,7 +197,7 @@ class _FamilyHelperDashboardScreenState
                   child: FamilyCard(
                     padding: EdgeInsets.zero,
                     borderColor: available
-                        ? AppColors.success.withValues(alpha: 0.45)
+                        ? extras.success.withValues(alpha: 0.65)
                         : FamilyDesign.subtleBorder(context),
                     child: SwitchListTile(
                       contentPadding: const EdgeInsets.symmetric(
@@ -205,8 +206,8 @@ class _FamilyHelperDashboardScreenState
                       ),
                       value: available,
                       onChanged: _toggleAvailability,
-                      activeThumbColor: scheme.onPrimary,
-                      activeTrackColor: AppColors.success,
+                      activeThumbColor: extras.onSuccess,
+                      activeTrackColor: extras.success,
                       title: Row(
                         children: [
                           Flexible(
@@ -222,8 +223,8 @@ class _FamilyHelperDashboardScreenState
                           FamilyStatusBadge(
                             label: available ? 'نشط' : 'متوقف',
                             color: available
-                                ? AppColors.success
-                                : AppColors.textSecondary,
+                                ? extras.success
+                                : extras.subtleText,
                           ),
                         ],
                       ),
@@ -252,7 +253,7 @@ class _FamilyHelperDashboardScreenState
                         width: 44,
                         height: 44,
                         decoration: BoxDecoration(
-                          color: AppColors.surfaceHigh,
+                          color: extras.surfaceElevated,
                           borderRadius: BorderRadius.circular(12),
                         ),
                         child: Icon(
@@ -437,18 +438,19 @@ class _RequestCard extends StatelessWidget {
 
   Color _statusColor(BuildContext context, HelpRequestStatus status) {
     final scheme = Theme.of(context).colorScheme;
+    final extras = BasiraThemeExtras.of(context);
     switch (status) {
       case HelpRequestStatus.pending:
         return scheme.primary;
       case HelpRequestStatus.accepted:
       case HelpRequestStatus.blindApproved:
       case HelpRequestStatus.connected:
-        return AppColors.success;
+        return extras.success;
       case HelpRequestStatus.timeout:
       case HelpRequestStatus.cancelled:
         return scheme.error;
       case HelpRequestStatus.ended:
-        return AppColors.textSecondary;
+        return extras.subtleText;
     }
   }
 
@@ -482,7 +484,7 @@ class _RequestCard extends StatelessWidget {
                 width: 44,
                 height: 44,
                 decoration: BoxDecoration(
-                  color: AppColors.surfaceHigh,
+                  color: BasiraThemeExtras.of(context).surfaceElevated,
                   borderRadius: BorderRadius.circular(12),
                 ),
                 child: Icon(
@@ -610,7 +612,7 @@ class _EditHelperNameDialogState extends State<_EditHelperNameDialog> {
       actions: [
         TextButton(
           style: TextButton.styleFrom(
-            foregroundColor: AppColors.textSecondary,
+            foregroundColor: BasiraThemeExtras.of(context).subtleText,
             minimumSize: const Size(64, FamilyDesign.minTapTarget),
           ),
           onPressed: () => Navigator.of(context, rootNavigator: true).pop(),
@@ -703,7 +705,7 @@ class _JoinFamilyCodeDialogState extends State<_JoinFamilyCodeDialog> {
       actions: [
         TextButton(
           style: TextButton.styleFrom(
-            foregroundColor: AppColors.textSecondary,
+            foregroundColor: BasiraThemeExtras.of(context).subtleText,
             minimumSize: const Size(64, FamilyDesign.minTapTarget),
           ),
           onPressed: () => Navigator.of(context, rootNavigator: true).pop(),

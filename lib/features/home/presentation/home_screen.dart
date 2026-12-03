@@ -2,15 +2,15 @@ import 'package:flutter/material.dart';
 
 import '../../../core/services/offline_voice_command_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
-import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/accessible_widgets.dart';
 import '../../../core/widgets/voice_command_scope.dart';
+import '../../../theme/app_theme.dart';
 import '../../cloud_ai/presentation/cloud_ask_screen.dart';
 import '../../family/presentation/family_circle_screen.dart';
 import '../../settings/presentation/settings_screen.dart';
 import '../../vision/presentation/live_vision_screen.dart';
 
-/// الشاشة الرئيسية لتطبيق "بصيرة": تصميم نفسي هادئ وعالي الوضوح للمكفوفين.
+/// الشاشة الرئيسية لتطبيق "بصيرة": تصميم نفسي هادئ وعالي الوضوح للمكفوفين وضعاف البصر.
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -23,17 +23,12 @@ class _HomeScreenState extends State<HomeScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      TtsHapticService.instance.speak(
-        'مرحباً بك في بصيرة، مساعدك البصري الذكي. '
-        'اختر من الشاشة: استكشاف المحيط، أو المساعد الذكي، أو مساعدة العائلة. '
-        'أو اضغط زر الميكروفون في الأسفل، أو اضغط مطولاً في أي مكان لتتحدث بأمرك.',
-      );
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       TtsHapticService.instance.speak(
         'مرحباً بك في بصيرة، مساعدك البصري الذكي. '
         'الزر الأول: استكشاف المحيط. الزر الثاني: اسأل المساعد الذكي. '
-        'الزر الثالث: اطلب مساعدة العائلة.',
+        'الزر الثالث: اطلب مساعدة العائلة. '
+        'أو اضغط زر الميكروفون في الأسفل، أو اضغط مطولاً في أي مكان لتتحدث بأمرك.',
       );
     });
   }
@@ -72,19 +67,23 @@ class _HomeScreenState extends State<HomeScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
+
     return VoiceCommandScope(
       handlers: _voiceHandlers,
       helpText:
           'يمكنك أن تقول: استكشاف المحيط، أو: افتح العائلة، أو: اقرأ النص، أو: وصف المشهد، أو: ماذا أقول.',
       child: Scaffold(
-        backgroundColor: AppColors.background,
+        backgroundColor: theme.scaffoldBackgroundColor,
         body: SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
+            padding: const EdgeInsets.fromLTRB(20, 16, 20, 14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                // 1. الشريط العلوي بشعار "بصيرة" وزر الإعدادات في الزاوية
+                // 1. الشريط العلوي بشعار "بصيرة" الرسمي وزر الإعدادات
                 BaseeraLogoHeader(
                   onSettingsTap: () async {
                     await _open(const SettingsScreen());
@@ -102,14 +101,14 @@ class _HomeScreenState extends State<HomeScreen> {
                     label: 'استكشاف المحيط',
                     subtitle: 'تعرّف فوري على الطريق والعوائق بدون إنترنت',
                     hint: 'يفتح الكاميرا وينطق ما أمامك مباشرة',
-                    background: AppColors.navy,
-                    foreground: AppColors.white,
+                    background: scheme.primary,
+                    foreground: scheme.onPrimary,
                     onPressed: () => _open(const LiveVisionScreen()),
                   ),
                 ),
                 const SizedBox(height: 14),
 
-                // 3. البطاقة الثانية: المساعد الذكي باللون التركوازي الهادئ
+                // 3. البطاقة الثانية: المساعد الذكي بلمسة تركواز بصيرة وعالي التباين
                 Expanded(
                   flex: 3,
                   child: BigActionButton(
@@ -118,14 +117,19 @@ class _HomeScreenState extends State<HomeScreen> {
                     label: 'اسأل المساعد الذكي',
                     subtitle: 'وصف تفصيلي للمشهد أو قراءة النصوص',
                     hint: 'يلتقط صورة ويصفها أو يقرأ النص المكتوب',
-                    background: AppColors.teal,
-                    foreground: AppColors.white,
+                    background: scheme.surface,
+                    foreground: scheme.onSurface,
+                    borderColor: extras.isHighContrast
+                        ? scheme.primary
+                        : scheme.secondary,
+                    iconBadgeColor: scheme.secondary,
+                    iconColor: scheme.onSecondary,
                     onPressed: () => _open(const CloudAskScreen()),
                   ),
                 ),
                 const SizedBox(height: 14),
 
-                // 4. البطاقة الثالثة: مساعدة العائلة بخلفية بيضاء نقية وإطار واضح
+                // 4. البطاقة الثالثة: مساعدة العائلة ببطاقة واضحة وحدود بارزة
                 Expanded(
                   flex: 3,
                   child: BigActionButton(
@@ -134,9 +138,13 @@ class _HomeScreenState extends State<HomeScreen> {
                     label: 'اطلب مساعدة العائلة',
                     subtitle: 'اتصال سريع أو إرسال موقعك لعائلتك',
                     hint: 'يفتح دائرة العائلة لطلب المساعدة',
-                    background: AppColors.white,
-                    foreground: AppColors.navy,
-                    borderColor: AppColors.navy,
+                    background: scheme.surface,
+                    foreground: scheme.onSurface,
+                    borderColor: extras.isHighContrast
+                        ? scheme.primary
+                        : scheme.outline,
+                    iconBadgeColor: extras.surfaceElevated,
+                    iconColor: scheme.primary,
                     onPressed: () => _open(const FamilyCircleScreen()),
                   ),
                 ),

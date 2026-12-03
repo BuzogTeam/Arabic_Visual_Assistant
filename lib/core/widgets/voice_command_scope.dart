@@ -4,7 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../constants/app_constants.dart';
 import '../services/offline_voice_command_service.dart';
-import '../theme/app_colors.dart';
+import '../../theme/app_theme.dart';
 
 /// يلفّ شاشة كاملة (Scaffold) ويضيف لها:
 ///  - زر ميكروفون عائم ضخم أسفل الشاشة.
@@ -56,8 +56,9 @@ class _VoiceCommandScopeState extends State<VoiceCommandScope> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
     return ColoredBox(
-      color: AppColors.background,
+      color: theme.scaffoldBackgroundColor,
       child: GestureDetector(
         behavior: HitTestBehavior.translucent,
         // ضغط مطوّل في أي مكان فارغ يفعّل الاستماع.
@@ -131,7 +132,16 @@ class _MicButton extends StatelessWidget {
             break;
         }
 
-        final base = active ? AppColors.sky : AppColors.yellow;
+        final theme = Theme.of(context);
+        final scheme = theme.colorScheme;
+        final extras = BasiraThemeExtras.of(context);
+
+        final bg = active
+            ? (extras.isHighContrast ? scheme.primary : scheme.secondary)
+            : scheme.primary;
+        final fg = active
+            ? (extras.isHighContrast ? scheme.onPrimary : scheme.onSecondary)
+            : scheme.onPrimary;
         final radius = BorderRadius.circular(28);
 
         return Semantics(
@@ -148,33 +158,43 @@ class _MicButton extends StatelessWidget {
             child: Ink(
               decoration: BoxDecoration(
                 borderRadius: radius,
-                gradient: LinearGradient(
-                  begin: Alignment.topCenter,
-                  end: Alignment.bottomCenter,
-                  colors: [
-                    Color.lerp(base, Colors.white, 0.08) ?? base,
-                    Color.lerp(base, Colors.black, 0.12) ?? base,
-                  ],
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: base.withAlpha(70),
-                    blurRadius: 18,
-                    offset: const Offset(0, 6),
-                  ),
-                ],
+                color: extras.isHighContrast ? bg : null,
+                gradient: extras.isHighContrast
+                    ? null
+                    : LinearGradient(
+                        begin: AlignmentDirectional.centerStart,
+                        end: AlignmentDirectional.centerEnd,
+                        colors: active
+                            ? [scheme.secondary, scheme.primary]
+                            : [
+                                bg,
+                                Color.lerp(bg, scheme.secondary, 0.25) ?? bg,
+                              ],
+                      ),
+                border: extras.isHighContrast
+                    ? Border.all(color: scheme.onSurface, width: 2)
+                    : null,
+                boxShadow: extras.isHighContrast
+                    ? null
+                    : [
+                        BoxShadow(
+                          color: bg.withValues(alpha: 0.28),
+                          blurRadius: 16,
+                          offset: const Offset(0, 6),
+                        ),
+                      ],
               ),
               child: InkWell(
                 borderRadius: radius,
                 onTap: () => service.activate(),
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(minHeight: 88),
+                  constraints: const BoxConstraints(minHeight: 84),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
                         horizontal: 20, vertical: 12),
                     child: Row(
                       children: [
-                        Icon(icon, size: 40, color: AppColors.onAccent),
+                        Icon(icon, size: 38, color: fg),
                         const SizedBox(width: 14),
                         Expanded(
                           child: Column(
@@ -185,10 +205,10 @@ class _MicButton extends StatelessWidget {
                                 title,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
-                                style: const TextStyle(
-                                  fontSize: AppConstants.fontBodyLarge + 2,
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontSize: AppConstants.fontBodyLarge + 1,
                                   fontWeight: FontWeight.w800,
-                                  color: AppColors.onAccent,
+                                  color: fg,
                                 ),
                               ),
                               if (subtitle != null)
@@ -196,17 +216,17 @@ class _MicButton extends StatelessWidget {
                                   subtitle,
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                    fontSize: 16,
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    fontSize: 15,
                                     fontWeight: FontWeight.w600,
-                                    color: AppColors.onAccent,
+                                    color: fg.withValues(alpha: 0.92),
                                   ),
                                 ),
                             ],
                           ),
                         ),
                         const SizedBox(width: 10),
-                        _VoiceWaves(active: listening),
+                        _VoiceWaves(active: listening, color: fg),
                       ],
                     ),
                   ),
@@ -222,9 +242,10 @@ class _MicButton extends StatelessWidget {
 
 /// موجة صوتية متحركة (أعمدة) تظهر أثناء الاستماع فقط.
 class _VoiceWaves extends StatefulWidget {
-  const _VoiceWaves({required this.active});
+  const _VoiceWaves({required this.active, required this.color});
 
   final bool active;
+  final Color color;
 
   @override
   State<_VoiceWaves> createState() => _VoiceWavesState();
@@ -232,14 +253,15 @@ class _VoiceWaves extends StatefulWidget {
 
 class _VoiceWavesState extends State<_VoiceWaves>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _controller = AnimationController(
-    vsync: this,
-    duration: const Duration(milliseconds: 900),
-  );
+  late final AnimationController _controller;
 
   @override
   void initState() {
     super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    );
     if (widget.active) _controller.repeat();
   }
 
@@ -285,7 +307,7 @@ class _VoiceWavesState extends State<_VoiceWaves>
                                           i * 0.9,
                                     )),
                     decoration: BoxDecoration(
-                      color: AppColors.onAccent,
+                      color: widget.color,
                       borderRadius: BorderRadius.circular(3),
                     ),
                   ),

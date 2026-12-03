@@ -3,10 +3,10 @@ import 'package:flutter/material.dart';
 import '../../../core/constants/app_constants.dart';
 import '../../../core/services/app_settings.dart';
 import '../../../core/services/tts_haptic_service.dart';
-import '../../../core/theme/app_colors.dart';
 import '../../../core/widgets/accessible_widgets.dart';
+import '../../../theme/app_theme.dart';
 
-/// شاشة الإعدادات في "بصيرة": مرتبة وهادئة ومخصصة لاحتياجات المستخدم الكفيف.
+/// شاشة الإعدادات في "بصيرة": المظهر، التباين العالي، سرعة النطق، رسالة العون، وعن التطبيق.
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
 
@@ -22,10 +22,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
       _tts.speak(
-        'الإعدادات. يمكنك ضبط سرعة النطق أو تخصيص رسالة طلب العون.',
+        'الإعدادات. يمكنك اختيار مظهر التطبيق، تفعيل وضع التباين العالي، '
+        'ضبط سرعة النطق، أو تخصيص رسالة طلب العون.',
       );
     });
+  }
+
+  Future<void> _selectTheme(AppThemePreference mode, String spokenLabel) async {
+    await _settings.setThemePreference(mode);
+    _tts.haptic(HapticKind.tap);
+    _tts.speak(spokenLabel);
+  }
+
+  Future<void> _toggleHighContrast(bool enabled) async {
+    await _settings.setHighContrast(enabled);
+    _tts.haptic(HapticKind.tap);
+    _tts.speak(
+      enabled
+          ? 'تم تفعيل وضع التباين العالي لضعاف البصر'
+          : 'تم إيقاف وضع التباين العالي',
+    );
   }
 
   Future<void> _changeRate(double delta) async {
@@ -62,28 +80,21 @@ class _SettingsScreenState extends State<SettingsScreen> {
     return ListenableBuilder(
       listenable: _settings,
       builder: (context, _) {
+        final theme = Theme.of(context);
+        final scheme = theme.colorScheme;
+        final extras = BasiraThemeExtras.of(context);
+
         return Scaffold(
-          backgroundColor: AppColors.background,
+          backgroundColor: theme.scaffoldBackgroundColor,
           appBar: AppBar(
-            backgroundColor: AppColors.background,
-            elevation: 0,
-            centerTitle: true,
-            title: const Text(
-              'الإعدادات',
-              style: TextStyle(
-                color: AppColors.navy,
-                fontSize: 22,
-                fontWeight: FontWeight.w800,
-              ),
-            ),
+            title: const Text('الإعدادات'),
             leading: Semantics(
               button: true,
               label: 'رجوع إلى الشاشة الرئيسية',
               excludeSemantics: true,
               child: IconButton(
-                icon: const Icon(Icons.arrow_back_ios_new_rounded,
-                    color: AppColors.navy),
-                iconSize: 24,
+                icon: const Icon(Icons.arrow_back),
+                iconSize: 26,
                 onPressed: () {
                   _tts.haptic(HapticKind.tap);
                   Navigator.of(context).pop();
@@ -95,7 +106,75 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: ListView(
               padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
               children: [
-                // 1. قسم سرعة النطق (مدمج في بطاقة واحدة نظيفة)
+                // 1. قسم المظهر وإمكانية الوصول
+                const _SectionTitle(
+                  icon: Icons.contrast_rounded,
+                  title: 'المظهر وإمكانية الوصول',
+                ),
+                const SizedBox(height: 10),
+                InfoCard(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _ThemeOptionButton(
+                              icon: Icons.dark_mode_rounded,
+                              label: 'الوضع الداكن',
+                              selected: _settings.isDarkTheme,
+                              onTap: () => _selectTheme(
+                                AppThemePreference.dark,
+                                'تم اختيار الوضع الداكن الهادئ',
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: _ThemeOptionButton(
+                              icon: Icons.light_mode_rounded,
+                              label: 'الوضع الفاتح',
+                              selected: _settings.isLightTheme,
+                              onTap: () => _selectTheme(
+                                AppThemePreference.light,
+                                'تم اختيار الوضع الفاتح',
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Divider(color: scheme.outline),
+                      SwitchListTile(
+                        contentPadding: EdgeInsets.zero,
+                        secondary: Icon(
+                          Icons.visibility_rounded,
+                          color: scheme.primary,
+                          size: 26,
+                        ),
+                        title: Text(
+                          'وضع التباين العالي',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        subtitle: Text(
+                          'خلفية سوداء داكنة مع نص أبيض وأزرار صفراء بحدود واضحة لضعاف البصر.',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontSize: 14,
+                          ),
+                        ),
+                        value: _settings.isHighContrast,
+                        onChanged: _toggleHighContrast,
+                      ),
+                    ],
+                  ),
+                ),
+
+                const SizedBox(height: 24),
+
+                // 2. قسم سرعة النطق
                 const _SectionTitle(
                   icon: Icons.record_voice_over_rounded,
                   title: 'سرعة النطق الصوتي',
@@ -112,16 +191,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           width: double.infinity,
                           padding: const EdgeInsets.symmetric(vertical: 14),
                           decoration: BoxDecoration(
-                            color: AppColors.tealSoft,
+                            color: extras.surfaceElevated,
                             borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: scheme.outline,
+                              width: extras.interactiveBorderWidth,
+                            ),
                           ),
                           child: Text(
                             _rateLabel(_settings.speechRate),
                             textAlign: TextAlign.center,
-                            style: const TextStyle(
+                            style: theme.textTheme.headlineMedium?.copyWith(
                               fontSize: 26,
                               fontWeight: FontWeight.w800,
-                              color: AppColors.navy,
+                              color: scheme.onSurface,
                             ),
                           ),
                         ),
@@ -133,8 +216,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             child: _CompactRateButton(
                               icon: Icons.remove_rounded,
                               label: 'أبطأ',
-                              background: AppColors.surfaceHigh,
-                              foreground: AppColors.navy,
+                              background: extras.surfaceElevated,
+                              foreground: scheme.onSurface,
+                              borderColor: extras.isHighContrast
+                                  ? scheme.primary
+                                  : scheme.outline,
                               onTap: () => _changeRate(-0.1),
                             ),
                           ),
@@ -143,8 +229,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             child: _CompactRateButton(
                               icon: Icons.add_rounded,
                               label: 'أسرع',
-                              background: AppColors.navy,
-                              foreground: AppColors.white,
+                              background: scheme.primary,
+                              foreground: scheme.onPrimary,
+                              borderColor: extras.isHighContrast
+                                  ? scheme.onSurface
+                                  : scheme.primary,
                               onTap: () => _changeRate(0.1),
                             ),
                           ),
@@ -155,27 +244,19 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         width: double.infinity,
                         height: 54,
                         child: OutlinedButton.icon(
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: AppColors.teal,
-                            side: const BorderSide(
-                                color: AppColors.teal, width: 1.5),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
                           onPressed: () {
                             _tts.haptic(HapticKind.tap);
                             _tts.speak(
                                 'مرحباً، هذا اختبار لسرعة الصوت في بصيرة');
                           },
-                          icon: const Icon(Icons.volume_up_rounded, size: 24),
-                          label: const Text(
-                            'تجربة الصوت',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
-                            ),
+                          icon: Icon(
+                            Icons.volume_up_rounded,
+                            size: 24,
+                            color: theme.brightness == Brightness.light
+                                ? scheme.secondary
+                                : scheme.primary,
                           ),
+                          label: const Text('تجربة الصوت'),
                         ),
                       ),
                     ],
@@ -184,7 +265,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                 const SizedBox(height: 24),
 
-                // 2. قسم رسالة طلب العون للعائلة
+                // 3. قسم رسالة طلب العون للعائلة
                 const _SectionTitle(
                   icon: Icons.family_restroom_rounded,
                   title: 'رسالة طلب العون',
@@ -201,15 +282,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         child: Container(
                           padding: const EdgeInsets.all(14),
                           decoration: BoxDecoration(
-                            color: AppColors.surfaceHigh,
+                            color: extras.surfaceElevated,
                             borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: scheme.outline,
+                              width: extras.interactiveBorderWidth,
+                            ),
                           ),
                           child: Text(
                             _settings.helpMessage,
-                            style: const TextStyle(
-                              fontSize: 16,
+                            style: theme.textTheme.bodyLarge?.copyWith(
+                              fontSize: 16.5,
                               height: 1.45,
-                              color: AppColors.navy,
                               fontWeight: FontWeight.w600,
                             ),
                           ),
@@ -220,9 +304,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         height: 56,
                         child: ElevatedButton.icon(
                           style: ElevatedButton.styleFrom(
-                            backgroundColor: AppColors.teal,
-                            foregroundColor: AppColors.white,
-                            elevation: 0,
+                            backgroundColor: extras.isHighContrast
+                                ? scheme.primary
+                                : scheme.secondary,
+                            foregroundColor: extras.isHighContrast
+                                ? scheme.onPrimary
+                                : scheme.onSecondary,
                             shape: RoundedRectangleBorder(
                               borderRadius: BorderRadius.circular(14),
                             ),
@@ -232,13 +319,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                             _editHelpMessageDialog();
                           },
                           icon: const Icon(Icons.edit_rounded, size: 22),
-                          label: const Text(
-                            'تعديل رسالة العون',
-                            style: TextStyle(
-                              fontSize: 17,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
+                          label: const Text('تعديل رسالة العون'),
                         ),
                       ),
                     ],
@@ -247,27 +328,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                 const SizedBox(height: 24),
 
-                // 3. خيارات العرض التجريبي (مطوية بهدوء حتى لا تزعج المستخدم)
+                // 4. خيارات العرض التجريبي (مطوية بهدوء)
                 Container(
                   decoration: BoxDecoration(
-                    color: AppColors.white,
+                    color: scheme.surface,
                     borderRadius: BorderRadius.circular(18),
-                    border: Border.all(color: AppColors.border, width: 1.5),
+                    border: Border.all(
+                      color: scheme.outline,
+                      width: extras.interactiveBorderWidth,
+                    ),
                   ),
                   child: Theme(
-                    data: Theme.of(context)
-                        .copyWith(dividerColor: Colors.transparent),
+                    data: theme.copyWith(dividerColor: Colors.transparent),
                     child: ExpansionTile(
                       tilePadding: const EdgeInsets.symmetric(
                           horizontal: 16, vertical: 4),
-                      iconColor: AppColors.navy,
-                      collapsedIconColor: AppColors.textSecondary,
-                      title: const Text(
+                      iconColor: scheme.onSurface,
+                      collapsedIconColor: extras.subtleText,
+                      title: Text(
                         'خيارات العرض التجريبي',
-                        style: TextStyle(
-                          fontSize: 16,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontSize: 16.5,
                           fontWeight: FontWeight.w700,
-                          color: AppColors.navy,
                         ),
                       ),
                       children: [
@@ -275,20 +357,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
                           child: SwitchListTile(
                             contentPadding: EdgeInsets.zero,
-                            activeColor: AppColors.teal,
-                            title: const Text(
+                            title: Text(
                               'وضع المحاكاة التجريبي',
-                              style: TextStyle(
+                              style: theme.textTheme.titleMedium?.copyWith(
                                 fontSize: 16,
                                 fontWeight: FontWeight.w700,
-                                color: AppColors.navy,
                               ),
                             ),
-                            subtitle: const Text(
+                            subtitle: Text(
                               'يعرض نتائج تجريبية عند عدم توفر الكاميرا أو النموذج.',
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                color: AppColors.textSecondary,
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontSize: 14,
                               ),
                             ),
                             value: _settings.mockMode,
@@ -302,6 +381,76 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           ),
                         ),
                       ],
+                    ),
+                  ),
+                ),
+
+                const SizedBox(height: 24),
+
+                // 5. عن تطبيق بصيرة (يعرض الشعار الرسمي وحوار التعريف)
+                Semantics(
+                  button: true,
+                  label: 'عن تطبيق ${AppConstants.appName}',
+                  hint: 'يعرض معلومات وهوية تطبيق بصيرة',
+                  excludeSemantics: true,
+                  child: Material(
+                    color: scheme.surface,
+                    borderRadius: BorderRadius.circular(AppConstants.radius),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(AppConstants.radius),
+                      onTap: () {
+                        _tts.haptic(HapticKind.tap);
+                        showBasiraAboutDialog(context);
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          borderRadius:
+                              BorderRadius.circular(AppConstants.radius),
+                          border: Border.all(
+                            color: extras.isHighContrast
+                                ? scheme.primary
+                                : scheme.outline,
+                            width: extras.interactiveBorderWidth,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            const BasiraLogoMark(size: 52),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'عن تطبيق ${AppConstants.appName}',
+                                    style:
+                                        theme.textTheme.titleMedium?.copyWith(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    AppConstants.appTagline,
+                                    style:
+                                        theme.textTheme.bodyMedium?.copyWith(
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(
+                              Icons.info_outline_rounded,
+                              color: theme.brightness == Brightness.light
+                                  ? scheme.secondary
+                                  : scheme.primary,
+                              size: 26,
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ),
@@ -322,21 +471,102 @@ class _SectionTitle extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final isLight = theme.brightness == Brightness.light;
+
     return Semantics(
       header: true,
       child: Row(
         children: [
-          Icon(icon, color: AppColors.teal, size: 22),
+          Icon(
+            icon,
+            color: isLight ? scheme.secondary : scheme.primary,
+            size: 22,
+          ),
           const SizedBox(width: 8),
           Text(
             title,
-            style: const TextStyle(
+            style: theme.textTheme.titleMedium?.copyWith(
               fontSize: 18,
               fontWeight: FontWeight.w800,
-              color: AppColors.navy,
+              color: scheme.onSurface,
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ThemeOptionButton extends StatelessWidget {
+  const _ThemeOptionButton({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
+
+    final bg = selected ? scheme.primary : extras.surfaceElevated;
+    final fg = selected ? scheme.onPrimary : scheme.onSurface;
+    final border = selected
+        ? (extras.isHighContrast ? scheme.onSurface : scheme.primary)
+        : (extras.isHighContrast ? scheme.primary : scheme.outline);
+
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      excludeSemantics: true,
+      onTap: onTap,
+      child: Material(
+        color: bg,
+        borderRadius: BorderRadius.circular(14),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(14),
+          onTap: onTap,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 58),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: border,
+                width: extras.isHighContrast ? 2 : 1.5,
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(icon, color: fg, size: 22),
+                const SizedBox(width: 6),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w800,
+                      color: fg,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -348,6 +578,7 @@ class _CompactRateButton extends StatelessWidget {
     required this.label,
     required this.background,
     required this.foreground,
+    required this.borderColor,
     required this.onTap,
   });
 
@@ -355,10 +586,14 @@ class _CompactRateButton extends StatelessWidget {
   final String label;
   final Color background;
   final Color foreground;
+  final Color borderColor;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final extras = BasiraThemeExtras.of(context);
+
     return Semantics(
       button: true,
       label: label,
@@ -375,9 +610,8 @@ class _CompactRateButton extends StatelessWidget {
             decoration: BoxDecoration(
               borderRadius: BorderRadius.circular(14),
               border: Border.all(
-                color: background == AppColors.surfaceHigh
-                    ? AppColors.border
-                    : background,
+                color: borderColor,
+                width: extras.interactiveBorderWidth,
               ),
             ),
             child: Row(
@@ -387,7 +621,7 @@ class _CompactRateButton extends StatelessWidget {
                 const SizedBox(width: 6),
                 Text(
                   label,
-                  style: TextStyle(
+                  style: theme.textTheme.labelLarge?.copyWith(
                     fontSize: 18,
                     fontWeight: FontWeight.w800,
                     color: foreground,
@@ -443,13 +677,20 @@ class _EditHelpMessageDialogState extends State<_EditHelpMessageDialog> {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
+
     return AlertDialog(
-      backgroundColor: AppColors.white,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      title: const Text(
-        'تخصيص رسالة العون',
-        style: TextStyle(color: AppColors.navy, fontWeight: FontWeight.w800),
+      backgroundColor: scheme.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(AppConstants.radius),
+        side: BorderSide(
+          color: scheme.outline,
+          width: extras.interactiveBorderWidth,
+        ),
       ),
+      title: const Text('تخصيص رسالة العون'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -462,20 +703,21 @@ class _EditHelpMessageDialogState extends State<_EditHelpMessageDialog> {
               minLines: 2,
               textInputAction: TextInputAction.done,
               onSubmitted: (_) => _submit(),
-              style: const TextStyle(fontSize: 16, color: AppColors.navy),
+              style: theme.textTheme.bodyLarge?.copyWith(fontSize: 16.5),
               decoration: InputDecoration(
                 labelText: 'نص رسالة طلب المساعدة',
                 hintText: AppSettings.defaultHelpMessage,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
               ),
             ),
             if (_errorText != null) ...[
               const SizedBox(height: 8),
               Text(
                 _errorText!,
-                style: const TextStyle(color: AppColors.danger, fontSize: 14),
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.error,
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ],
             const SizedBox(height: 8),
@@ -483,11 +725,16 @@ class _EditHelpMessageDialogState extends State<_EditHelpMessageDialog> {
               alignment: AlignmentDirectional.centerStart,
               child: TextButton.icon(
                 onPressed: _resetDefault,
-                icon: const Icon(Icons.restore_rounded,
-                    size: 20, color: AppColors.teal),
-                label: const Text(
+                icon: Icon(
+                  Icons.restore_rounded,
+                  size: 20,
+                  color: theme.brightness == Brightness.light
+                      ? scheme.secondary
+                      : scheme.primary,
+                ),
+                label: Text(
                   'استعادة النص الافتراضي',
-                  style: TextStyle(color: AppColors.teal),
+                  style: TextStyle(color: scheme.primary),
                 ),
               ),
             ),
@@ -497,13 +744,13 @@ class _EditHelpMessageDialogState extends State<_EditHelpMessageDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context, rootNavigator: true).pop(),
-          child: const Text('إلغاء',
-              style: TextStyle(color: AppColors.textSecondary)),
+          child: Text('إلغاء', style: TextStyle(color: extras.subtleText)),
         ),
         ElevatedButton(
           style: ElevatedButton.styleFrom(
-            backgroundColor: AppColors.navy,
-            foregroundColor: AppColors.white,
+            minimumSize: const Size(88, 48),
+            backgroundColor: scheme.primary,
+            foregroundColor: scheme.onPrimary,
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           ),

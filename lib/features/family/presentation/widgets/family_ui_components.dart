@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../../../../core/services/tts_haptic_service.dart';
-import '../../../../core/theme/app_colors.dart';
+import '../../../../theme/app_theme.dart';
 
 /// ثوابت التصميم الموحّد لقسم العائلة.
 class FamilyDesign {
@@ -17,8 +17,11 @@ class FamilyDesign {
   static const double primaryButtonHeight = 80;
   static const double secondaryButtonHeight = 72;
 
-  static Color subtleBorder(BuildContext context) =>
-      AppColors.border.withValues(alpha: 0.45);
+  static Color subtleBorder(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final extras = BasiraThemeExtras.of(context);
+    return extras.isHighContrast ? scheme.outline : scheme.outline;
+  }
 }
 
 /// زر رجوع متوافق تماماً مع العربية (RTL) وبمساحة لمس لا تقل عن 48×48.
@@ -110,16 +113,17 @@ class FamilyCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final extras = BasiraThemeExtras.of(context);
     return Container(
       width: double.infinity,
       padding: padding,
       decoration: BoxDecoration(
-        color: backgroundColor,
-        gradient: backgroundColor == null ? AppColors.cardGradient : null,
+        color: backgroundColor ?? scheme.surface,
         borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
         border: Border.all(
           color: borderColor ?? FamilyDesign.subtleBorder(context),
-          width: 1.25,
+          width: extras.interactiveBorderWidth,
         ),
       ),
       child: child,
@@ -142,12 +146,25 @@ class FamilyStatusBadge extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
+    final isLight = theme.brightness == Brightness.light;
+    // في الوضع الفاتح نستخدم #0F2942 للنص الصغير إذا كان اللون تركوازياً للحفاظ على تباين ≥ 4.5:1.
+    final textColor =
+        isLight && color == scheme.secondary ? scheme.onSurface : color;
+
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.14),
+        color: extras.isHighContrast
+            ? extras.surfaceElevated
+            : color.withValues(alpha: 0.14),
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: color.withValues(alpha: 0.45), width: 1),
+        border: Border.all(
+          color: extras.isHighContrast ? color : color.withValues(alpha: 0.55),
+          width: extras.isHighContrast ? 2 : 1.25,
+        ),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -168,8 +185,8 @@ class FamilyStatusBadge extends StatelessWidget {
               label,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                color: color,
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: textColor,
                 fontSize: 14,
                 fontWeight: FontWeight.w700,
               ),
@@ -215,6 +232,7 @@ class FamilyActionButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
     final enabled = onPressed != null && !isLoading;
 
     final Color bg;
@@ -225,22 +243,28 @@ class FamilyActionButton extends StatelessWidget {
       case FamilyButtonTone.primary:
         bg = scheme.primary;
         fg = scheme.onPrimary;
-        border = null;
+        border = extras.isHighContrast ? scheme.onSurface : null;
         break;
       case FamilyButtonTone.secondary:
-        bg = AppColors.surfaceHigh;
+        bg = extras.surfaceElevated;
         fg = scheme.onSurface;
-        border = FamilyDesign.subtleBorder(context);
+        border = extras.isHighContrast
+            ? scheme.primary
+            : FamilyDesign.subtleBorder(context);
         break;
       case FamilyButtonTone.danger:
-        bg = scheme.error.withValues(alpha: 0.14);
+        bg = extras.isHighContrast
+            ? scheme.surface
+            : scheme.error.withValues(alpha: 0.14);
         fg = scheme.error;
-        border = scheme.error.withValues(alpha: 0.55);
+        border = extras.isHighContrast
+            ? scheme.error
+            : scheme.error.withValues(alpha: 0.6);
         break;
       case FamilyButtonTone.success:
-        bg = AppColors.success;
-        fg = scheme.onPrimary;
-        border = null;
+        bg = extras.success;
+        fg = extras.onSuccess;
+        border = extras.isHighContrast ? scheme.onSurface : null;
         break;
     }
 
@@ -269,7 +293,10 @@ class FamilyActionButton extends StatelessWidget {
             borderRadius: BorderRadius.circular(FamilyDesign.buttonRadius),
             side: border == null
                 ? BorderSide.none
-                : BorderSide(color: border, width: 1.5),
+                : BorderSide(
+                    color: border,
+                    width: extras.interactiveBorderWidth,
+                  ),
           ),
           child: InkWell(
             borderRadius: BorderRadius.circular(FamilyDesign.buttonRadius),
@@ -404,6 +431,7 @@ class FamilyEmptyCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final extras = BasiraThemeExtras.of(context);
     return FamilyCard(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
       child: Column(
@@ -413,10 +441,10 @@ class FamilyEmptyCard extends StatelessWidget {
             width: 56,
             height: 56,
             decoration: BoxDecoration(
-              color: AppColors.surfaceHigh,
+              color: extras.surfaceElevated,
               borderRadius: BorderRadius.circular(16),
             ),
-            child: Icon(icon, size: 28, color: AppColors.textSecondary),
+            child: Icon(icon, size: 28, color: extras.subtleText),
           ),
           const SizedBox(height: 14),
           Text(
