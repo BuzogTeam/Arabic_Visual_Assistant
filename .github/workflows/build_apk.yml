@@ -1,78 +1,56 @@
-name: Build Android APK
+ name: Build Basira Lightweight Release APK
 
 on:
   push:
     branches:
-      - integration/merge-all
-      - main
-      - master
+      - integration-2
   workflow_dispatch:
-    inputs:
-      build_mode:
-        description: 'Build mode (release or debug)'
-        required: false
-        default: 'release'
-        type: choice
-        options:
-          - release
-          - debug
 
 jobs:
-  build-apk:
-    name: Build Flutter Android APK
+  build-android-apk:
+    name: Build Lightweight APK (arm64-v8a)
     runs-on: ubuntu-latest
+    timeout-minutes: 25
 
     steps:
-      - name: Checkout repository
+      - name: 1. Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: 2. Set up Java 17 (Temurin)
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
           java-version: '17'
+          cache: 'gradle'
 
-      - name: Setup Flutter
+      - name: 3. Set up Flutter SDK
         uses: subosito/flutter-action@v2
         with:
           channel: 'stable'
           cache: true
 
-      - name: Prepare CI environment
+      - name: 4. Restore google-services.json if stored in GitHub Secrets
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          ONESIGNAL_APP_ID: ${{ secrets.ONESIGNAL_APP_ID }}
-          ONESIGNAL_REST_API_KEY: ${{ secrets.ONESIGNAL_REST_API_KEY }}
-          ONESIGNAL_ANDROID_CHANNEL_ID: ${{ secrets.ONESIGNAL_ANDROID_CHANNEL_ID }}
-          AGORA_APP_ID: ${{ secrets.AGORA_APP_ID }}
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          rm -f android/local.properties
-          if [ -n "$GEMINI_API_KEY$GROQ_API_KEY$ONESIGNAL_APP_ID$ONESIGNAL_REST_API_KEY$ONESIGNAL_ANDROID_CHANNEL_ID$AGORA_APP_ID" ]; then
-            cat <<EOF > lib/config/api_keys.dart
-          class ApiKeys {
-            static const String geminiApiKey = '${GEMINI_API_KEY:-YOUR_GEMINI_API_KEY}';
-            static const String groqApiKey = '${GROQ_API_KEY:-YOUR_GROQ_API_KEY}';
-            static const String oneSignalAppId = '${ONESIGNAL_APP_ID}';
-            static const String oneSignalRestApiKey = '${ONESIGNAL_REST_API_KEY}';
-            static const String oneSignalAndroidChannelId = '${ONESIGNAL_ANDROID_CHANNEL_ID}';
-            static const String agoraAppId = '${AGORA_APP_ID}';
-          }
-          EOF
-          elif [ ! -f lib/config/api_keys.dart ] && [ -f lib/config/api_keys.example.dart ]; then
-            cp lib/config/api_keys.example.dart lib/config/api_keys.dart
+          if [ ! -f android/app/google-services.json ] && [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            echo "$GOOGLE_SERVICES_JSON" | base64 --decode > android/app/google-services.json || echo "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            echo "Restored android/app/google-services.json from Secrets."
           fi
 
-      - name: Install dependencies
+      - name: 5. Install Flutter Dependencies
         run: flutter pub get
 
-      - name: Build Android APK
-        run: flutter build apk --release --target-platform android-arm64 --split-per-abi --android-skip-build-dependency-validation
+      - name: 6. Verify Code Quality (Analyze)
+        run: flutter analyze
 
-      - name: Upload APK artifact
+      - name: 7. Build Lightweight Split Release APK (arm64-v8a)
+        run: flutter build apk --release --split-per-abi --target-platform android-arm64
+
+      - name: 8. Upload Lightweight APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: arabic-visual-assistant-arm64-release
+          name: basira-lightweight-apk-arm64
           path: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 30
