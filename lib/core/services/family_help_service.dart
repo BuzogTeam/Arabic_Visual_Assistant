@@ -12,6 +12,7 @@ import '../app_contracts.dart';
 import '../constants/app_constants.dart';
 import '../../config/api_keys.dart';
 import '../../features/family/data/family_remote_repository.dart';
+import '../../features/family/data/services/incoming_call_bridge.dart';
 import '../../features/family/data/services/live_help_call_service.dart';
 import 'app_settings.dart';
 import 'tts_haptic_service.dart';
@@ -611,13 +612,13 @@ class FamilyHelpService extends ChangeNotifier {
     if (_uid != null && _familyId != null) {
       try {
         final String? targetUid = (to != null && to.isCloud) ? to.id : null;
-        final targets = await _repo.getAvailableFamilyMemberUids(
+        final targets = await _repo.getAvailableFamilyMemberTargets(
           _familyId!,
           excludeUid: _uid,
           targetMemberId: targetUid,
         );
 
-        if (targets.isEmpty) {
+        if (targets.uids.isEmpty && targets.subscriptionIds.isEmpty) {
           if (_localMembers.isNotEmpty) {
             return _sendLocalQuickHelp(to: to);
           }
@@ -638,11 +639,16 @@ class FamilyHelpService extends ChangeNotifier {
 
         final customMsg = AppSettings.instance.helpMessage;
         await _repo.sendPushNotification(
-          targetExternalIds: targets,
+          targetExternalIds: targets.uids,
+          targetSubscriptionIds: targets.subscriptionIds,
           title: 'طلب مساعدة عاجل 🆘',
           message: to != null ? '$customMsg (موجه إلى ${to.name})' : customMsg,
           collapseId: request.requestId,
           requestId: request.requestId,
+          notificationType: 'help_request',
+          callerName: _helperName,
+          agoraChannelId: request.agoraChannelId,
+          familyId: _familyId,
         );
 
         _listenToRequest(request.requestId);
@@ -663,6 +669,7 @@ class FamilyHelpService extends ChangeNotifier {
 
   /// قبول طلب المساعدة (يُنفَّذ من جهاز فرد العائلة) — ذري عبر Transaction.
   Future<HelpRequestModel?> acceptHelpRequest(String requestId) async {
+    unawaited(IncomingCallBridge.instance.dismissIncomingCall(requestId));
     if (_uid == null) return null;
     try {
       final result = await _repo.acceptHelpRequest(
@@ -672,14 +679,17 @@ class FamilyHelpService extends ChangeNotifier {
       );
 
       if (result != null && _familyId != null) {
-        final others = await _repo.getAvailableFamilyMemberUids(
+        final others = await _repo.getAvailableFamilyMemberTargets(
           _familyId!,
           excludeUid: _uid,
         );
-        others.remove(result.acceptedByUserId);
-        if (others.isNotEmpty) {
+        final otherUids = others.uids
+            .where((id) => id != result.acceptedByUserId)
+            .toList();
+        if (otherUids.isNotEmpty) {
           await _repo.sendPushNotification(
-            targetExternalIds: others,
+            targetExternalIds: otherUids,
+            targetSubscriptionIds: others.subscriptionIds,
             title: 'تم قبول الطلب',
             message:
                 'تقدم ${result.acceptedByName} لمساعدة أحد أفراد العائلة.',
@@ -735,6 +745,7 @@ class FamilyHelpService extends ChangeNotifier {
   }
 
   Future<void> endLiveCall() async {
+    unawaited(IncomingCallBridge.instance.dismissIncomingCall(null));
     await _callService?.leaveCall();
   }
 
@@ -756,18 +767,19 @@ class FamilyHelpService extends ChangeNotifier {
       }
       if (targetFamilyId != null && targetFamilyId.isNotEmpty) {
         try {
-          final targets = await _repo.getAvailableFamilyMemberUids(
+          final targets = await _repo.getAvailableFamilyMemberTargets(
             targetFamilyId,
             excludeUid: _uid,
           );
-          if (targets.isNotEmpty) {
+          if (targets.uids.isNotEmpty || targets.subscriptionIds.isNotEmpty) {
             await _repo.sendPushNotification(
-              targetExternalIds: targets,
+              targetExternalIds: targets.uids,
+              targetSubscriptionIds: targets.subscriptionIds,
               title: 'تم إلغاء طلب المساعدة',
               message: 'انتقل المستخدم إلى المساعد الذكي أو ألغى الطلب.',
               collapseId: targetId,
               requestId: targetId,
-              notificationType: 'help_cancelled',
+              notificationType: 'call_cancelled',
             );
           }
         } catch (e) {
@@ -823,11 +835,33 @@ class FamilyHelpService extends ChangeNotifier {
     _timeoutTimer = Timer(const Duration(seconds: 45), () async {
       if (_activeRequest?.requestId == requestId &&
           _activeRequest?.status == HelpRequestStatus.pending) {
+        final targetFamilyId = _activeRequest?.familyId ?? _familyId;
         try {
           await _repo.updateRequestStatus(
               requestId, HelpRequestStatus.timeout);
         } catch (e) {
           debugPrint('Timeout update failed: $e');
+        }
+        if (targetFamilyId != null && targetFamilyId.isNotEmpty) {
+          try {
+            final targets = await _repo.getAvailableFamilyMemberTargets(
+              targetFamilyId,
+              excludeUid: _uid,
+            );
+            if (targets.uids.isNotEmpty || targets.subscriptionIds.isNotEmpty) {
+              await _repo.sendPushNotification(
+                targetExternalIds: targets.uids,
+                targetSubscriptionIds: targets.subscriptionIds,
+                title: 'انتهت مهلة طلب المساعدة',
+                message: 'لم يتم الرد على طلب المساعدة خلال المهلة المحددة.',
+                collapseId: requestId,
+                requestId: requestId,
+                notificationType: 'call_cancelled',
+              );
+            }
+          } catch (e) {
+            debugPrint('Timeout cancel push skipped: $e');
+          }
         }
         _cleanup();
         notifyListeners();

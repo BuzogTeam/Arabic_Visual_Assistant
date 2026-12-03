@@ -1,10 +1,16 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- الشبكة والإشعارات والاهتزاز وإبقاء الشاشة نشطة -->
+    <!-- الشبكة والإشعارات والاهتزاز وإبقاء الشاشة نشطة ومكالمات العون العائلي في الخلفية -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.VIBRATE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_PHONE_CALL"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CAMERA"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS"/>
 
     <!-- الكاميرا والصور والصوت والبلوتوث (للاستكشاف، المساعد الذكي، ومكالمة العائلة) -->
     <uses-permission android:name="android.permission.CAMERA"/>
@@ -51,6 +57,21 @@
                 <data android:scheme="basira" android:host="family"/>
             </intent-filter>
         </activity>
+        <activity
+            android:name=".IncomingCallActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:screenOrientation="portrait"
+            android:theme="@style/NormalTheme" />
+        <receiver
+            android:name=".IncomingCallActionReceiver"
+            android:exported="false" />
+        <meta-data
+            android:name="com.onesignal.NotificationServiceExtension"
+            android:value="com.example.arabic_visual_assistant.BasiraNotificationServiceExtension" />
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

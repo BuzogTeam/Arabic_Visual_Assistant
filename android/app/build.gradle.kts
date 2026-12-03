@@ -55,4 +55,6 @@ flutter {
 
 dependencies {
     implementation("com.google.ai.edge.litert:litert-gpu-api:1.0.1")
+    implementation("com.onesignal:OneSignal:5.11.0")
+    implementation("androidx.core:core-ktx:1.13.1")
 }

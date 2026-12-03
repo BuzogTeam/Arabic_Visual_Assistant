@@ -118,11 +118,14 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
       case CallConnectionState.connected:
         return 'البث المباشر نشط — الكاميرا الخلفية تعمل الآن';
       case CallConnectionState.reconnecting:
-        return 'جارٍ إعادة الاتصال…';
+        return _service.callService.usingTcpCloudProxy
+            ? 'جارٍ الاتصال عبر الوسيط السحابي الآمن (منفذ 443)…'
+            : 'جارٍ إعادة الاتصال…';
       case CallConnectionState.disconnected:
         return 'تم إنهاء المكالمة';
       case CallConnectionState.failed:
-        return 'تعذر الاتصال بالبث المباشر';
+        return _service.callService.lastErrorMessage ??
+            'تعذر الاتصال بالبث المباشر';
       case CallConnectionState.idle:
         return 'جاهز للاتصال';
     }

@@ -22,19 +22,30 @@ enum CallConnectionState {
   failed,
 }
 
+/// تصنيف واضح لأخطاء الاتصال في Agora لتقديم رسائل عربية دقيقة للمستخدم.
+enum CallFailureKind {
+  none,
+  permissionDenied,
+  authOrToken,
+  helperUnreachable,
+  networkRelayTimeout,
+  unknown,
+}
+
 /// خدمة البث المباشر (كاميرا الكفيف الخلفية + صوت ثنائي الاتجاه عبر Agora).
 ///
-/// تلتزم بضوابط الخصوصية الصارمة:
-/// - لا تفتح الكاميرا الخلفية للكفيف إلا بعد تحوّل حالة الطلب في Firestore
-///   إلى [HelpRequestStatus.blindApproved].
-/// - تحرّر الكاميرا ومحرك Agora بالكامل داخل [leaveCall] و[dispose]
-///   لعدم التعارض مع `camera_helper.dart`.
+/// تدعم **Agora Cloud Proxy (TLS/TCP 443)** تلقائياً مع التبديل الاحتياطي السريع
+/// للعمل على شبكات الجوال والإنترنت المقيدة (CGNAT / حجب منافذ UDP) بدون VPN
+/// فور تفعيل Cloud Proxy في لوحة Agora Console.
 class LiveHelpCallService {
   LiveHelpCallService({
     TtsHapticService? tts,
     FamilyRemoteRepository? repository,
   })  : _tts = tts ?? TtsHapticService.instance,
         _repo = repository ?? FamilyRemoteRepository.instance;
+
+  static const Duration _directStallFallbackDelay = Duration(seconds: 6);
+  static const Duration _relayTimeoutDuration = Duration(seconds: 20);
 
   final TtsHapticService _tts;
   final FamilyRemoteRepository _repo;
@@ -45,11 +56,16 @@ class LiveHelpCallService {
   RtcEngine? _engine;
   StreamSubscription<HelpRequestModel?>? _requestSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _torchSub;
+  Timer? _proxyFallbackTimer;
+  Timer? _relayTimeoutTimer;
 
   CallConnectionState _currentState = CallConnectionState.idle;
+  CallFailureKind _lastFailureKind = CallFailureKind.none;
+  String? _lastErrorMessage;
   String? _activeRequestId;
   String? _activeChannelId;
   String _effectiveAppId = '';
+  String _activeToken = '';
   String _helperDisplayName = 'فرد العائلة';
   bool _isBlindUser = false;
   bool _isMuted = false;
@@ -58,26 +74,22 @@ class LiveHelpCallService {
   bool _isDisposed = false;
   bool _blindMediaStarted = false;
   bool _announcedConnected = false;
+  bool _usingTcpCloudProxy = false;
+  bool _switchingToTcpProxy = false;
   int? _remoteUid;
 
   /// بث تغيّرات حالة الاتصال.
   Stream<CallConnectionState> get connectionStateStream =>
       _connectionStateController.stream;
 
-  /// الحالة الحالية للاتصال.
   CallConnectionState get currentState => _currentState;
-
-  /// محرك Agora الحالي (لاستخدامه مع `AgoraVideoView` في واجهة المساعد).
+  CallFailureKind get lastFailureKind => _lastFailureKind;
+  String? get lastErrorMessage => _lastErrorMessage;
   RtcEngine? get engine => _engine;
-
-  /// معرّف الطرف الآخر في القناة (إن وُجد).
   int? get remoteUid => _remoteUid;
-
-  /// هل الميكروفون مكتوم حالياً؟
   bool get isMuted => _isMuted;
-
-  /// هل الفلاش مفعّل حالياً؟
   bool get isTorchOn => _isTorchOn;
+  bool get usingTcpCloudProxy => _usingTcpCloudProxy;
 
   void _emitState(CallConnectionState state) {
     _currentState = state;
@@ -86,23 +98,47 @@ class LiveHelpCallService {
     }
   }
 
+  void _cancelWatchdogs() {
+    _proxyFallbackTimer?.cancel();
+    _proxyFallbackTimer = null;
+    _relayTimeoutTimer?.cancel();
+    _relayTimeoutTimer = null;
+  }
+
+  void _recordFailure(
+    CallFailureKind kind,
+    String arabicMessage, {
+    bool speak = true,
+  }) {
+    _lastFailureKind = kind;
+    _lastErrorMessage = arabicMessage;
+    _cancelWatchdogs();
+    _emitState(CallConnectionState.failed);
+    if (speak) {
+      unawaited(_tts.feedback(arabicMessage, kind: HapticKind.warning));
+    }
+  }
+
   /// انضمام الكفيف إلى جلسة المساعدة المباشرة.
-  ///
-  /// لا تفتح الكاميرا الخلفية إلا بعد تحوّل حالة الطلب في Firestore إلى
-  /// [HelpRequestStatus.blindApproved] (أو [HelpRequestStatus.connected]).
   Future<void> joinAsBlindUser({
     required String channelId,
     required String appId,
     String? requestId,
     String? helperName,
+    String token = '',
   }) async {
     if (_isDisposed) return;
     _isBlindUser = true;
     _isLeaving = false;
     _blindMediaStarted = false;
     _announcedConnected = false;
+    _usingTcpCloudProxy = false;
+    _switchingToTcpProxy = false;
+    _lastFailureKind = CallFailureKind.none;
+    _lastErrorMessage = null;
     _activeChannelId = channelId;
     _activeRequestId = requestId;
+    _activeToken = token;
     if (helperName != null && helperName.trim().isNotEmpty) {
       _helperDisplayName = helperName.trim();
     }
@@ -122,7 +158,6 @@ class LiveHelpCallService {
       return;
     }
 
-    // في حال عدم تمرير requestId مباشرةً، لا نفتح الكاميرا إلا عند وجود موافقة صريحة.
     await _tts.feedback(
       'بانتظار موافقة الكفيف على مشاركة الكاميرا قبل بدء البث.',
       kind: HapticKind.warning,
@@ -135,13 +170,19 @@ class LiveHelpCallService {
     required String channelId,
     required String appId,
     String? requestId,
+    String token = '',
   }) async {
     if (_isDisposed) return;
     _isBlindUser = false;
     _isLeaving = false;
     _announcedConnected = false;
+    _usingTcpCloudProxy = false;
+    _switchingToTcpProxy = false;
+    _lastFailureKind = CallFailureKind.none;
+    _lastErrorMessage = null;
     _activeChannelId = channelId;
     _activeRequestId = requestId;
+    _activeToken = token;
 
     final resolvedAppId = _resolveAppId(appId);
     if (resolvedAppId == null) {
@@ -160,8 +201,6 @@ class LiveHelpCallService {
     await _startHelperAgoraSession(channelId: channelId, appId: resolvedAppId);
   }
 
-  /// يستمع لتغيّر حالة الطلب في Firestore على جهاز المرافق لإنهاء المكالمة تلقائياً
-  /// فور إنهاء أو إلغاء الجلسة من طرف الكفيف (بدلاً من البقاء في حالة reconnecting).
   void _listenForHelperSessionEnd(String requestId) {
     _requestSub?.cancel();
     _requestSub = _repo.streamHelpRequest(requestId).listen(
@@ -179,7 +218,6 @@ class LiveHelpCallService {
     );
   }
 
-  /// كتم أو إلغاء كتم الميكروفون المحلي.
   Future<void> toggleMute(bool mute) async {
     _isMuted = mute;
     try {
@@ -189,7 +227,6 @@ class LiveHelpCallService {
     }
   }
 
-  /// التحكم في فلاش الكاميرا الخلفية (مباشرةً لدى الكفيف أو عبر Firestore لدى المساعد).
   Future<void> setTorchEnabled(bool enabled) async {
     _isTorchOn = enabled;
     if (_isBlindUser) {
@@ -210,12 +247,12 @@ class LiveHelpCallService {
     }
   }
 
-  /// إنهاء المكالمة وتحرير جميع الموارد وتحديث Firestore إلى `ended`.
   Future<void> leaveCall() async {
     if (_isLeaving) return;
     _isLeaving = true;
 
     try {
+      _cancelWatchdogs();
       await _requestSub?.cancel();
       _requestSub = null;
       await _torchSub?.cancel();
@@ -230,6 +267,8 @@ class LiveHelpCallService {
       _remoteUid = null;
       _blindMediaStarted = false;
       _announcedConnected = false;
+      _usingTcpCloudProxy = false;
+      _switchingToTcpProxy = false;
       _isTorchOn = false;
       _isMuted = false;
 
@@ -248,11 +287,11 @@ class LiveHelpCallService {
     }
   }
 
-  /// تحرير جميع الموارد والكاميرا لمنع تسرب الذاكرة أو التعارض مع `camera_helper.dart`.
   void dispose() {
     if (_isDisposed) return;
     _isDisposed = true;
     _isLeaving = true;
+    _cancelWatchdogs();
 
     _requestSub?.cancel();
     _requestSub = null;
@@ -284,7 +323,6 @@ class LiveHelpCallService {
           _helperDisplayName = model.acceptedByName!.trim();
         }
 
-        // مرحلة الانتظار (accepted): ممنوع فتح الكاميرا قبل blindApproved.
         if (model.status == HelpRequestStatus.pending ||
             model.status == HelpRequestStatus.accepted) {
           if (_currentState != CallConnectionState.waitingApproval) {
@@ -293,13 +331,13 @@ class LiveHelpCallService {
           return;
         }
 
-        // مرحلة الموافقة: افتح الكاميرا الخلفية وابدأ البث.
         if ((model.status == HelpRequestStatus.blindApproved ||
                 model.status == HelpRequestStatus.connected) &&
             !_blindMediaStarted) {
           _blindMediaStarted = true;
-          final channel =
-              model.agoraChannelId.isNotEmpty ? model.agoraChannelId : (_activeChannelId ?? '');
+          final channel = model.agoraChannelId.isNotEmpty
+              ? model.agoraChannelId
+              : (_activeChannelId ?? '');
           await _startBlindAgoraSession(
             channelId: channel,
             appId: _effectiveAppId,
@@ -308,7 +346,6 @@ class LiveHelpCallService {
           return;
         }
 
-        // إنهاء الجلسة من الطرف الآخر.
         if (model.status == HelpRequestStatus.ended ||
             model.status == HelpRequestStatus.cancelled ||
             model.status == HelpRequestStatus.timeout) {
@@ -320,7 +357,6 @@ class LiveHelpCallService {
       },
     );
 
-    // الاستماع لأمر الفلاش من فرد العائلة عبر مستند الطلب في Firestore.
     _torchSub?.cancel();
     _torchSub = FirebaseFirestore.instance
         .collection('help_requests')
@@ -346,8 +382,129 @@ class LiveHelpCallService {
   }
 
   // ---------------------------------------------------------------------------
-  // تهيئة وتشغيل Agora بأمان داخل try/catch
+  // تهيئة وتشغيل Agora مع Cloud Proxy (TLS/TCP 443) بدون VPN
   // ---------------------------------------------------------------------------
+
+  ChannelMediaOptions get _activeMediaOptions => _isBlindUser
+      ? const ChannelMediaOptions(
+          clientRoleType: ClientRoleType.clientRoleBroadcaster,
+          publishCameraTrack: true,
+          publishMicrophoneTrack: true,
+          autoSubscribeAudio: true,
+          autoSubscribeVideo: false,
+        )
+      : const ChannelMediaOptions(
+          clientRoleType: ClientRoleType.clientRoleBroadcaster,
+          publishCameraTrack: false,
+          publishMicrophoneTrack: true,
+          autoSubscribeAudio: true,
+          autoSubscribeVideo: true,
+        );
+
+  Future<void> _configureCloudProxy(
+    RtcEngine engine, {
+    required bool forceTcp443,
+  }) async {
+    try {
+      // وفق توثيق Agora: نعيد الضبط إلى noneProxy قبل التبديل إلى tcpProxy.
+      await engine.setCloudProxy(CloudProxyType.noneProxy);
+      if (forceTcp443) {
+        await engine.setCloudProxy(CloudProxyType.tcpProxy);
+        _usingTcpCloudProxy = true;
+        debugPrint(
+          'Agora Cloud Proxy: switched to CloudProxyType.tcpProxy (TLS/TCP port 443)',
+        );
+      } else {
+        _usingTcpCloudProxy = false;
+        debugPrint(
+          'Agora Cloud Proxy: configured automatic mode (CloudProxyType.noneProxy with TLS 443 fallback)',
+        );
+      }
+    } catch (e) {
+      debugPrint('Agora setCloudProxy(forceTcp443=$forceTcp443) failed: $e');
+    }
+  }
+
+  void _armConnectionWatchdogs(String channelId) {
+    _cancelWatchdogs();
+    if (!_usingTcpCloudProxy) {
+      _proxyFallbackTimer = Timer(_directStallFallbackDelay, () {
+        if (_isDisposed ||
+            _isLeaving ||
+            _currentState == CallConnectionState.connected ||
+            _usingTcpCloudProxy) {
+          return;
+        }
+        debugPrint(
+          'Agora direct/UDP connection stalled after '
+          '${_directStallFallbackDelay.inSeconds}s on channel=$channelId — '
+          'falling back to CloudProxyType.tcpProxy (TLS/TCP 443).',
+        );
+        unawaited(_fallbackToTcpCloudProxy(reason: 'direct_stall_timeout'));
+      });
+    } else {
+      _relayTimeoutTimer = Timer(_relayTimeoutDuration, () {
+        if (_isDisposed ||
+            _isLeaving ||
+            _currentState == CallConnectionState.connected) {
+          return;
+        }
+        debugPrint(
+          'Agora TLS/TCP 443 Cloud Proxy relay timed out after '
+          '${_relayTimeoutDuration.inSeconds}s on channel=$channelId.',
+        );
+        _recordFailure(
+          CallFailureKind.networkRelayTimeout,
+          'انتهت مهلة الاتصال عبر الوسيط السحابي الآمن (منفذ 443). '
+          'تحقق من الاتصال بالإنترنت وتفعيل Cloud Proxy في لوحة أغورا.',
+        );
+      });
+    }
+  }
+
+  /// التبديل التلقائي إلى Agora Force TCP Cloud Proxy (TLS/TCP 443) عند تعثر UDP/CGNAT.
+  Future<void> _fallbackToTcpCloudProxy({required String reason}) async {
+    if (_isDisposed ||
+        _isLeaving ||
+        _usingTcpCloudProxy ||
+        _switchingToTcpProxy) {
+      return;
+    }
+    final engine = _engine;
+    final channelId = _activeChannelId;
+    if (engine == null || channelId == null || channelId.isEmpty) return;
+
+    _switchingToTcpProxy = true;
+    _cancelWatchdogs();
+    _emitState(CallConnectionState.reconnecting);
+    debugPrint(
+      'Agora fallbackToTcpCloudProxy triggered (reason=$reason, channel=$channelId)',
+    );
+
+    try {
+      try {
+        await engine.leaveChannel();
+      } catch (_) {}
+
+      await _configureCloudProxy(engine, forceTcp443: true);
+
+      await engine.joinChannel(
+        token: _activeToken,
+        channelId: channelId,
+        uid: 0,
+        options: _activeMediaOptions,
+      );
+      _armConnectionWatchdogs(channelId);
+    } catch (e) {
+      debugPrint('Agora fallbackToTcpCloudProxy failed: $e');
+      _recordFailure(
+        CallFailureKind.networkRelayTimeout,
+        'تعذر الاتصال عبر الوسيط السحابي (منفذ 443). تحقق من الشبكة وإعدادات أغورا.',
+      );
+    } finally {
+      _switchingToTcpProxy = false;
+    }
+  }
 
   Future<void> _startBlindAgoraSession({
     required String channelId,
@@ -355,14 +512,14 @@ class LiveHelpCallService {
     required String requestId,
   }) async {
     if (channelId.isEmpty) {
-      _emitState(CallConnectionState.failed);
-      await _tts.feedback(
+      _recordFailure(
+        CallFailureKind.unknown,
         'تعذر بدء البث لعدم توفر معرّف القناة.',
-        kind: HapticKind.warning,
       );
       return;
     }
 
+    _activeChannelId = channelId;
     _emitState(CallConnectionState.connecting);
     try {
       final engine = await _createAndInitEngine(appId);
@@ -371,6 +528,7 @@ class LiveHelpCallService {
       await engine.setChannelProfile(
         ChannelProfileType.channelProfileCommunication,
       );
+      await _configureCloudProxy(engine, forceTcp443: false);
       await engine.enableAudio();
       await engine.setCameraCapturerConfiguration(
         const CameraCapturerConfiguration(
@@ -381,29 +539,22 @@ class LiveHelpCallService {
       await engine.startPreview();
 
       await engine.joinChannel(
-        token: '',
+        token: _activeToken,
         channelId: channelId,
         uid: 0,
-        options: const ChannelMediaOptions(
-          clientRoleType: ClientRoleType.clientRoleBroadcaster,
-          publishCameraTrack: true,
-          publishMicrophoneTrack: true,
-          autoSubscribeAudio: true,
-          autoSubscribeVideo: false,
-        ),
+        options: _activeMediaOptions,
       );
 
       await _enableWakelock();
-      // ننتظر رد النداء الفعلي onJoinChannelSuccess قبل بث connected والنطق للمستخدم.
+      _armConnectionWatchdogs(channelId);
     } catch (e) {
       debugPrint('LiveHelpCallService._startBlindAgoraSession failed: $e');
       _blindMediaStarted = false;
       await _releaseEngine();
       await _disableWakelock();
-      _emitState(CallConnectionState.failed);
-      await _tts.feedback(
-        'تعذر تشغيل البث المباشر. تأكد من الاتصال بالإنترنت وإعدادات الخدمة.',
-        kind: HapticKind.warning,
+      _recordFailure(
+        CallFailureKind.networkRelayTimeout,
+        'تعذر تشغيل البث المباشر. تحقق من الاتصال بالإنترنت وإعدادات الخدمة.',
       );
     }
   }
@@ -413,10 +564,14 @@ class LiveHelpCallService {
     required String appId,
   }) async {
     if (channelId.isEmpty) {
-      _emitState(CallConnectionState.failed);
+      _recordFailure(
+        CallFailureKind.unknown,
+        'تعذر الانضمام لعدم توفر معرّف القناة.',
+      );
       return;
     }
 
+    _activeChannelId = channelId;
     _emitState(CallConnectionState.connecting);
     try {
       final engine = await _createAndInitEngine(appId);
@@ -425,35 +580,27 @@ class LiveHelpCallService {
       await engine.setChannelProfile(
         ChannelProfileType.channelProfileCommunication,
       );
+      await _configureCloudProxy(engine, forceTcp443: false);
       await engine.enableAudio();
       await engine.enableVideo();
-      // تعطيل الكاميرا المحلية للمساعد صراحةً حتى لا تُفتح كاميرا جهازه دون داعٍ.
       await engine.enableLocalVideo(false);
 
-      // المساعد يستقبل فيديو الكفيف فقط ويتحدث عبر الميكروفون دون بث كاميرته.
       await engine.joinChannel(
-        token: '',
+        token: _activeToken,
         channelId: channelId,
         uid: 0,
-        options: const ChannelMediaOptions(
-          clientRoleType: ClientRoleType.clientRoleBroadcaster,
-          publishCameraTrack: false,
-          publishMicrophoneTrack: true,
-          autoSubscribeAudio: true,
-          autoSubscribeVideo: true,
-        ),
+        options: _activeMediaOptions,
       );
 
       await _enableWakelock();
-      // ننتظر رد النداء الفعلي onJoinChannelSuccess قبل بث connected.
+      _armConnectionWatchdogs(channelId);
     } catch (e) {
       debugPrint('LiveHelpCallService._startHelperAgoraSession failed: $e');
       await _releaseEngine();
       await _disableWakelock();
-      _emitState(CallConnectionState.failed);
-      await _tts.feedback(
-        'تعذر الاتصال بجلسة المساعدة المرئية.',
-        kind: HapticKind.warning,
+      _recordFailure(
+        CallFailureKind.networkRelayTimeout,
+        'تعذر الاتصال بجلسة المساعدة المرئية. تحقق من الاتصال بالإنترنت.',
       );
     }
   }
@@ -472,7 +619,15 @@ class LiveHelpCallService {
       engine.registerEventHandler(
         RtcEngineEventHandler(
           onJoinChannelSuccess: (RtcConnection connection, int elapsed) {
+            debugPrint(
+              'Agora onJoinChannelSuccess: channel=${connection.channelId} '
+              'uid=${connection.localUid} elapsed=${elapsed}ms '
+              'tcpCloudProxy=$_usingTcpCloudProxy',
+            );
             if (_isDisposed || _isLeaving) return;
+            _cancelWatchdogs();
+            _lastFailureKind = CallFailureKind.none;
+            _lastErrorMessage = null;
             _emitState(CallConnectionState.connected);
             if (_isBlindUser && !_announcedConnected) {
               _announcedConnected = true;
@@ -494,9 +649,27 @@ class LiveHelpCallService {
               );
             }
           },
+          onProxyConnected: (
+            String channel,
+            int uid,
+            ProxyType proxyType,
+            String localProxyIp,
+            int elapsed,
+          ) {
+            debugPrint(
+              'Agora onProxyConnected: channel=$channel uid=$uid '
+              'proxyType=$proxyType elapsed=${elapsed}ms',
+            );
+          },
           onUserJoined: (RtcConnection connection, int remoteUid, int elapsed) {
+            debugPrint(
+              'Agora onUserJoined: channel=${connection.channelId} '
+              'remoteUid=$remoteUid elapsed=${elapsed}ms',
+            );
             if (_isDisposed || _isLeaving) return;
             _remoteUid = remoteUid;
+            _lastFailureKind = CallFailureKind.none;
+            _lastErrorMessage = null;
             _emitState(CallConnectionState.connected);
           },
           onUserOffline: (
@@ -504,10 +677,16 @@ class LiveHelpCallService {
             int remoteUid,
             UserOfflineReasonType reason,
           ) {
+            debugPrint(
+              'Agora onUserOffline: remoteUid=$remoteUid reason=$reason',
+            );
             if (_isDisposed || _isLeaving) return;
             if (_remoteUid == remoteUid) {
               _remoteUid = null;
             }
+            _lastFailureKind = CallFailureKind.helperUnreachable;
+            _lastErrorMessage =
+                'تعذر الوصول إلى الطرف الآخر أو انقطع اتصاله بالجلسة.';
             if (_isBlindUser) {
               _tts.feedback(
                 'انقطع الاتصال مع المساعد',
@@ -516,24 +695,73 @@ class LiveHelpCallService {
             }
             _emitState(CallConnectionState.reconnecting);
           },
+          onTokenPrivilegeWillExpire: (RtcConnection connection, String token) {
+            debugPrint(
+              'Agora onTokenPrivilegeWillExpire: channel=${connection.channelId} '
+              '(App Certificate enabled without server token renewal)',
+            );
+          },
+          onRequestToken: (RtcConnection connection) {
+            debugPrint(
+              'Agora onRequestToken: channel=${connection.channelId} '
+              '(token required/expired)',
+            );
+            if (_isDisposed || _isLeaving) return;
+            _recordFailure(
+              CallFailureKind.authOrToken,
+              'انتهت صلاحية رمز التوثيق للاتصال (Agora Token). '
+              'يرجى التحقق من إعدادات الشهادة في لوحة أغورا.',
+            );
+          },
           onConnectionStateChanged: (
             RtcConnection connection,
             ConnectionStateType state,
             ConnectionChangedReasonType reason,
           ) {
+            debugPrint(
+              'Agora onConnectionStateChanged: channel=${connection.channelId} '
+              'state=$state reason=$reason tcpProxy=$_usingTcpCloudProxy '
+              'tokenEmpty=${_activeToken.isEmpty}',
+            );
             if (_isDisposed || _isLeaving) return;
+            if (_switchingToTcpProxy &&
+                state == ConnectionStateType.connectionStateDisconnected) {
+              // تجاهل حدث قطع الاتصال المؤقت أثناء التبديل إلى الوسيط السحابي 443.
+              return;
+            }
+
+            if (_isAuthConnectionReason(reason)) {
+              _recordFailure(
+                CallFailureKind.authOrToken,
+                'خطأ في توثيق خدمة الاتصال (مفتاح أو رمز أغورا غير صالح أو يتطلب Token). '
+                'تحقق من إعدادات المشروع في لوحة أغورا.',
+              );
+              return;
+            }
+
             switch (state) {
               case ConnectionStateType.connectionStateConnecting:
                 _emitState(CallConnectionState.connecting);
                 break;
               case ConnectionStateType.connectionStateConnected:
+                _cancelWatchdogs();
                 _emitState(CallConnectionState.connected);
                 break;
               case ConnectionStateType.connectionStateReconnecting:
                 _emitState(CallConnectionState.reconnecting);
-                if (_isBlindUser) {
+                if (!_usingTcpCloudProxy &&
+                    (reason ==
+                            ConnectionChangedReasonType
+                                .connectionChangedInterrupted ||
+                        reason ==
+                            ConnectionChangedReasonType.connectionChangedLost ||
+                        reason ==
+                            ConnectionChangedReasonType
+                                .connectionChangedKeepAliveTimeout)) {
+                  unawaited(_fallbackToTcpCloudProxy(reason: reason.name));
+                } else if (_isBlindUser) {
                   _tts.feedback(
-                    'انقطع الاتصال مع المساعد',
+                    'انقطع الاتصال مع المساعد، جارٍ إعادة المحاولة',
                     kind: HapticKind.warning,
                   );
                 }
@@ -542,25 +770,67 @@ class LiveHelpCallService {
                 _emitState(CallConnectionState.disconnected);
                 break;
               case ConnectionStateType.connectionStateFailed:
-                _emitState(CallConnectionState.failed);
-                if (_isBlindUser) {
-                  _tts.feedback(
-                    'انقطع الاتصال مع المساعد',
-                    kind: HapticKind.warning,
-                  );
+                if (!_usingTcpCloudProxy) {
+                  unawaited(_fallbackToTcpCloudProxy(reason: reason.name));
+                  return;
                 }
+                _recordFailure(
+                  CallFailureKind.networkRelayTimeout,
+                  'تعذر الاتصال بالشبكة حتى عبر الوسيط السحابي (منفذ 443). '
+                  'تحقق من الاتصال بالإنترنت وتفعيل Cloud Proxy في لوحة أغورا.',
+                );
                 break;
             }
           },
           onError: (ErrorCodeType err, String msg) {
-            debugPrint('Agora onError($err): $msg');
+            debugPrint(
+              'Agora onError: code=$err msg="$msg" '
+              'channel=$_activeChannelId tcpProxy=$_usingTcpCloudProxy '
+              'tokenEmpty=${_activeToken.isEmpty}',
+            );
             if (_isDisposed || _isLeaving) return;
-            _emitState(CallConnectionState.failed);
-            unawaited(
-              _tts.feedback(
-                'تعذر الاتصال بالبث المباشر. تأكد من الاتصال بالإنترنت وإعدادات الخدمة.',
-                kind: HapticKind.warning,
-              ),
+
+            if (err == ErrorCodeType.errNoPermission ||
+                err == ErrorCodeType.errVdmCameraNotAuthorized) {
+              _recordFailure(
+                CallFailureKind.permissionDenied,
+                'أذونات الكاميرا أو الميكروفون مرفوضة. يرجى تفعيلها من إعدادات الهاتف.',
+              );
+              return;
+            }
+
+            if (err == ErrorCodeType.errInvalidAppId ||
+                err == ErrorCodeType.errInvalidToken ||
+                err == ErrorCodeType.errTokenExpired ||
+                err == ErrorCodeType.errClientIsBannedByServer ||
+                err == ErrorCodeType.errSetClientRoleNotAuthorized) {
+              _recordFailure(
+                CallFailureKind.authOrToken,
+                'خطأ في مصادقة خدمة الاتصال (مفتاح App ID أو Token غير صالح). '
+                'تحقق من إعدادات أغورا.',
+              );
+              return;
+            }
+
+            if (err == ErrorCodeType.errTimedout ||
+                err == ErrorCodeType.errNetDown ||
+                err == ErrorCodeType.errInitNetEngine ||
+                err == ErrorCodeType.errNoServerResources) {
+              if (!_usingTcpCloudProxy) {
+                unawaited(_fallbackToTcpCloudProxy(reason: err.name));
+                return;
+              }
+              _recordFailure(
+                CallFailureKind.networkRelayTimeout,
+                'تعذر الوصول لخوادم الاتصال عبر منفذ 443. '
+                'تحقق من الاتصال بالإنترنت وتفعيل Cloud Proxy في لوحة أغورا.',
+              );
+              return;
+            }
+
+            _recordFailure(
+              CallFailureKind.unknown,
+              'تعذر الاتصال بالبث المباشر ($err). تحقق من الاتصال بالإنترنت.',
             );
           },
         ),
@@ -570,13 +840,23 @@ class LiveHelpCallService {
       return engine;
     } catch (e) {
       debugPrint('Agora initialize failed: $e');
-      _emitState(CallConnectionState.failed);
-      await _tts.feedback(
+      _recordFailure(
+        CallFailureKind.unknown,
         'تعذر تهيئة خدمة البث المباشر حالياً.',
-        kind: HapticKind.warning,
       );
       return null;
     }
+  }
+
+  bool _isAuthConnectionReason(ConnectionChangedReasonType reason) {
+    return reason == ConnectionChangedReasonType.connectionChangedInvalidAppId ||
+        reason == ConnectionChangedReasonType.connectionChangedInvalidToken ||
+        reason == ConnectionChangedReasonType.connectionChangedTokenExpired ||
+        reason == ConnectionChangedReasonType.connectionChangedBannedByServer ||
+        reason ==
+            ConnectionChangedReasonType.connectionChangedRejectedByServer ||
+        reason ==
+            ConnectionChangedReasonType.connectionChangedInconsistentAppid;
   }
 
   Future<void> _releaseEngine() async {
@@ -618,10 +898,9 @@ class LiveHelpCallService {
     debugPrint(
       'LiveHelpCallService: ApiKeys.agoraAppId فارغ — تخطي تهيئة Agora بأمان.',
     );
-    _emitState(CallConnectionState.failed);
-    await _tts.feedback(
+    _recordFailure(
+      CallFailureKind.authOrToken,
       'خدمة البث المرئي غير مهيأة حالياً. مفتاح أغورا غير متوفر.',
-      kind: HapticKind.warning,
     );
   }
 
@@ -629,10 +908,9 @@ class LiveHelpCallService {
     try {
       final micStatus = await Permission.microphone.request();
       if (!micStatus.isGranted) {
-        _emitState(CallConnectionState.failed);
-        await _tts.feedback(
+        _recordFailure(
+          CallFailureKind.permissionDenied,
           'إذن الميكروفون مطلوب لإجراء المكالمة الصوتية. يرجى تفعيله من الإعدادات.',
-          kind: HapticKind.warning,
         );
         return false;
       }
@@ -640,10 +918,9 @@ class LiveHelpCallService {
       if (requireCamera) {
         final camStatus = await Permission.camera.request();
         if (!camStatus.isGranted) {
-          _emitState(CallConnectionState.failed);
-          await _tts.feedback(
+          _recordFailure(
+            CallFailureKind.permissionDenied,
             'إذن الكاميرا مطلوب لمشاركة الرؤية مع فرد العائلة. يرجى تفعيله من الإعدادات.',
-            kind: HapticKind.warning,
           );
           return false;
         }
@@ -652,10 +929,9 @@ class LiveHelpCallService {
       return true;
     } catch (e) {
       debugPrint('LiveHelpCallService._ensurePermissions failed: $e');
-      _emitState(CallConnectionState.failed);
-      await _tts.feedback(
+      _recordFailure(
+        CallFailureKind.permissionDenied,
         'تعذر التحقق من أذونات الكاميرا والميكروفون.',
-        kind: HapticKind.warning,
       );
       return false;
     }

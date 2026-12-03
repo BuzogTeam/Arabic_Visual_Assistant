@@ -128,6 +128,43 @@ class FamilyRemoteRepository {
     }, SetOptions(merge: true));
   }
 
+  /// حفظ وتحديث معرّف اشتراك OneSignal ورمز الإشعارات الفوري (FCM/APNs) في `users/{uid}`
+  /// عند تسجيل الدخول وعند تغيّر التوكن تلقائياً لضمان إيقاظ التطبيق في الخلفية أو بعد إغلاقه.
+  Future<void> savePushSubscription({
+    required String uid,
+    String? subscriptionId,
+    String? pushToken,
+    bool? optedIn,
+  }) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) return;
+
+    final cleanSub = subscriptionId?.trim();
+    final cleanToken = pushToken?.trim();
+    final payload = <String, dynamic>{
+      'uid': cleanUid,
+      if (cleanSub != null && cleanSub.isNotEmpty) ...<String, dynamic>{
+        'oneSignalSubscriptionId': cleanSub,
+        'oneSignalPlayerId': cleanSub,
+      },
+      if (cleanToken != null && cleanToken.isNotEmpty) ...<String, dynamic>{
+        'pushToken': cleanToken,
+        'fcmToken': cleanToken,
+      },
+      if (optedIn != null) 'pushOptedIn': optedIn,
+      'pushUpdatedAt': FieldValue.serverTimestamp(),
+      'updatedAt': FieldValue.serverTimestamp(),
+    };
+
+    // لا تكتب إذا لم يتوفر أي حقل دفع فعلي سوى uid والطابع الزمني
+    if (payload.length <= 3) return;
+
+    await _db
+        .collection('users')
+        .doc(cleanUid)
+        .set(payload, SetOptions(merge: true));
+  }
+
   /// تحديث اسم العضو داخل `memberProfiles.{uid}` في مستند العائلة ليظهر فوراً للطرف الآخر.
   Future<void> updateMemberProfileInFamily({
     required String familyId,
@@ -698,67 +735,175 @@ class FamilyRemoteRepository {
   // جلب أفراد العائلة المتاحين
   // -------------------------------------------------------------------------
 
+  /// أُرجع قائمة `uid` و `oneSignalSubscriptionId` للأفراد المتاحين في الدائرة.
+  Future<({List<String> uids, List<String> subscriptionIds})>
+      getAvailableFamilyMemberTargets(
+    String familyId, {
+    String? excludeUid,
+    String? targetMemberId,
+  }) async {
+    final List<String> candidateUids;
+    if (targetMemberId != null) {
+      candidateUids = <String>[targetMemberId];
+    } else {
+      final familySnap = await _db.collection('families').doc(familyId).get();
+      if (!familySnap.exists) {
+        return (uids: const <String>[], subscriptionIds: const <String>[]);
+      }
+      final allMembers =
+          List<String>.from(familySnap.data()?['members'] ?? <String>[]);
+      if (excludeUid != null) allMembers.remove(excludeUid);
+      if (allMembers.isEmpty) {
+        return (uids: const <String>[], subscriptionIds: const <String>[]);
+      }
+      candidateUids = allMembers;
+    }
+
+    final uids = <String>[];
+    final subIds = <String>[];
+    for (var i = 0; i < candidateUids.length; i += 30) {
+      final chunk = candidateUids.sublist(
+        i,
+        i + 30 > candidateUids.length ? candidateUids.length : i + 30,
+      );
+      Query<Map<String, dynamic>> query = _db
+          .collection('users')
+          .where(FieldPath.documentId, whereIn: chunk);
+      if (targetMemberId == null) {
+        query = query.where('isAvailable', isEqualTo: true);
+      }
+      final usersSnap = await query.get();
+      for (final doc in usersSnap.docs) {
+        uids.add(doc.id);
+        final data = doc.data();
+        final subId = (data['oneSignalSubscriptionId'] as String?)?.trim() ??
+            (data['oneSignalPlayerId'] as String?)?.trim();
+        if (subId != null && subId.isNotEmpty) {
+          subIds.add(subId);
+        }
+      }
+    }
+
+    if (targetMemberId != null && uids.isEmpty) {
+      uids.add(targetMemberId);
+    }
+
+    return (uids: uids, subscriptionIds: subIds);
+  }
+
   /// أُرجع قائمة `uid` للأفراد المتاحين (مع استبعاد [excludeUid] — عادةً الكفيف).
   Future<List<String>> getAvailableFamilyMemberUids(
     String familyId, {
     String? excludeUid,
     String? targetMemberId,
   }) async {
-    // طلب مباشر لفرد محدد
-    if (targetMemberId != null) return <String>[targetMemberId];
-
-    final familySnap = await _db.collection('families').doc(familyId).get();
-    if (!familySnap.exists) return <String>[];
-
-    final allMembers =
-        List<String>.from(familySnap.data()?['members'] ?? <String>[]);
-    if (excludeUid != null) allMembers.remove(excludeUid);
-    if (allMembers.isEmpty) return <String>[];
-
-    // Firestore whereIn يقبل حتى 30 عنصراً — كافٍ لدائرة عائلية.
-    final usersSnap = await _db
-        .collection('users')
-        .where(FieldPath.documentId, whereIn: allMembers)
-        .where('isAvailable', isEqualTo: true)
-        .get();
-
-    return usersSnap.docs.map((d) => d.id).toList();
+    final targets = await getAvailableFamilyMemberTargets(
+      familyId,
+      excludeUid: excludeUid,
+      targetMemberId: targetMemberId,
+    );
+    return targets.uids;
   }
 
   // -------------------------------------------------------------------------
-  // إرسال إشعارات OneSignal REST API
+  // إرسال إشعارات المكالمات العاجلة (Cloud/Edge Function أو OneSignal)
   // -------------------------------------------------------------------------
 
-  /// يُرسل إشعاراً فورياً عبر OneSignal REST API.
+  /// رابط نقطة إرسال الإشعارات الآمنة على الخادم (يُمرَّر عبر `--dart-define=PUSH_DISPATCH_URL=...`
+  /// بدون تضمين أي مفتاح REST سري داخل التطبيق).
+  static const String _pushDispatchUrl = String.fromEnvironment(
+    'PUSH_DISPATCH_URL',
+    defaultValue: '',
+  );
+
+  /// يُرسل إشعاراً عالي الأولوية (Wake-Up) لإيقاظ جهاز المساعد حتى عند إغلاق التطبيق.
   Future<void> sendPushNotification({
     required List<String> targetExternalIds,
+    List<String> targetSubscriptionIds = const <String>[],
     required String title,
     required String message,
     required String collapseId,
     required String requestId,
     String notificationType = 'help_request',
+    String? callerName,
+    String? agoraChannelId,
+    String? familyId,
   }) async {
+    if (targetExternalIds.isEmpty && targetSubscriptionIds.isEmpty) return;
+
+    final dataPayload = <String, String>{
+      'requestId': requestId,
+      'type': notificationType,
+      if (callerName != null && callerName.trim().isNotEmpty)
+        'callerName': callerName.trim(),
+      if (agoraChannelId != null && agoraChannelId.trim().isNotEmpty)
+        'agoraChannelId': agoraChannelId.trim(),
+      if (familyId != null && familyId.trim().isNotEmpty)
+        'familyId': familyId.trim(),
+    };
+
+    // 1) المسار الآمن المفضّل: عبر Cloud / Edge Function (بدون مفتاح سري في العميل).
+    if (_pushDispatchUrl.trim().isNotEmpty) {
+      try {
+        final response = await http
+            .post(
+              Uri.parse(_pushDispatchUrl.trim()),
+              headers: const <String, String>{
+                'Content-Type': 'application/json; charset=utf-8',
+              },
+              body: jsonEncode(<String, dynamic>{
+                'targetExternalIds': targetExternalIds,
+                'targetSubscriptionIds': targetSubscriptionIds,
+                'title': title,
+                'message': message,
+                'collapseId': collapseId,
+                'data': dataPayload,
+                'priority': 10,
+                'ttl': 45,
+              }),
+            )
+            .timeout(const Duration(seconds: 10));
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          debugPrint('Server push dispatch sent (${response.statusCode})');
+          return;
+        }
+        debugPrint(
+          'Server push dispatch error (${response.statusCode}): ${response.body}',
+        );
+      } catch (e) {
+        debugPrint('Server push dispatch failed: $e');
+      }
+    }
+
+    // 2) احتياطي للتطوير المحلي فقط إذا زُوِّد OneSignal REST key في api_keys.dart المحلي.
     if (ApiKeys.oneSignalAppId.isEmpty ||
         ApiKeys.oneSignalRestApiKey.isEmpty) {
-      debugPrint('OneSignal: مفاتيح فارغة — تُتخطى الإشعارات.');
+      debugPrint(
+        'Push dispatch skipped: configure PUSH_DISPATCH_URL or OneSignal server function.',
+      );
       return;
     }
-    if (targetExternalIds.isEmpty) return;
 
     try {
+      final useSubscriptionIds = targetSubscriptionIds.isNotEmpty &&
+          (targetExternalIds.isEmpty ||
+              targetSubscriptionIds.length >= targetExternalIds.length);
       final body = <String, dynamic>{
         'app_id': ApiKeys.oneSignalAppId,
-        'include_aliases': <String, dynamic>{
-          'external_id': targetExternalIds,
-        },
+        if (useSubscriptionIds)
+          'include_subscription_ids': targetSubscriptionIds
+        else
+          'include_aliases': <String, dynamic>{
+            'external_id': targetExternalIds,
+          },
         'target_channel': 'push',
         'headings': <String, String>{'ar': title, 'en': title},
         'contents': <String, String>{'ar': message, 'en': message},
         'collapse_id': collapseId,
-        'data': <String, String>{
-          'requestId': requestId,
-          'type': notificationType,
-        },
+        'priority': 10,
+        'ttl': 45,
+        'android_visibility': 1,
+        'data': dataPayload,
         if (ApiKeys.oneSignalAndroidChannelId.isNotEmpty)
           'android_channel_id': ApiKeys.oneSignalAndroidChannelId,
         'ios_sound': 'family_alert.wav',

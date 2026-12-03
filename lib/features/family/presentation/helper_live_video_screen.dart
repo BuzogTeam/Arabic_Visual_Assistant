@@ -159,12 +159,13 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
                 padding: const EdgeInsets.all(FamilyDesign.pagePadding),
                 child: _connState == CallConnectionState.failed
                     ? FamilyErrorCard(
-                        message:
+                        message: callService.lastErrorMessage ??
                             'تعذر الاتصال ببث الكاميرا. تأكد من الاتصال بالإنترنت وإعدادات الخدمة.',
                       )
                     : FamilyLoadingCard(
-                        message:
-                            'جارٍ استقبال بث كاميرا ${widget.blindUserName}…',
+                        message: callService.usingTcpCloudProxy
+                            ? 'جارٍ الاتصال عبر الوسيط السحابي الآمن (منفذ 443) لاستقبال بث ${widget.blindUserName}…'
+                            : 'جارٍ استقبال بث كاميرا ${widget.blindUserName}…',
                       ),
               ),
             ),

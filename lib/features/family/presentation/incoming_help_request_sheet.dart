@@ -9,6 +9,7 @@ import '../../../core/services/tts_haptic_service.dart';
 import '../../../services/local_audio_alert_service.dart';
 import '../../../theme/app_theme.dart';
 import '../data/family_remote_repository.dart';
+import '../data/services/incoming_call_bridge.dart';
 import 'helper_live_video_screen.dart';
 import 'widgets/family_ui_components.dart';
 
@@ -67,6 +68,9 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
   void initState() {
     super.initState();
     _current = widget.request;
+    unawaited(
+      IncomingCallBridge.instance.dismissIncomingCall(_current.requestId),
+    );
     _acceptedByMe = _current.acceptedByUserId != null &&
         _current.acceptedByUserId == _service.uid;
 
