@@ -38,6 +38,7 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
   bool _navigatedToConsent = false;
   bool _retrying = false;
   bool _cancelling = false;
+  bool _switchingToAi = false;
   String? _streamError;
   late String _currentRequestId;
 
@@ -51,7 +52,10 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
       final targetText = widget.targetMember != null
           ? 'إلى ${widget.targetMember!.name}'
           : 'إلى أفراد العائلة';
-      _tts.speak('تم إرسال طلب المساعدة $targetText. يرجى الانتظار.');
+      _tts.speak(
+        'تم إرسال طلب المساعدة $targetText. يرجى الانتظار، '
+        'أو اضغط على زر اطلب مساعدة الذكاء الاصطناعي الآن للانتقال فوراً إلى المساعد الذكي.',
+      );
     });
   }
 
@@ -158,8 +162,20 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
   }
 
   Future<void> _askAiInstead() async {
-    await _service.cancelCurrentRequest();
+    if (_switchingToAi || _cancelling) return;
+    setState(() {
+      _switchingToAi = true;
+      _cancelling = true;
+    });
+    _sub?.cancel();
+    _waitingCueTimer?.cancel();
+    _localTimeoutTimer?.cancel();
+    await _service.cancelCurrentRequest(requestId: _currentRequestId);
     if (!mounted) return;
+    _tts.haptic(HapticKind.tap);
+    unawaited(
+      _tts.speak('تم إلغاء طلب العائلة والانتقال إلى المساعد الذكي.'),
+    );
     await Navigator.of(context).pushReplacement(
       MaterialPageRoute<void>(
         builder: (_) => const CloudAskScreen(),
@@ -170,7 +186,10 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
   Future<void> _cancelAndExit() async {
     if (_cancelling) return;
     _cancelling = true;
-    await _service.cancelCurrentRequest();
+    _sub?.cancel();
+    _waitingCueTimer?.cancel();
+    _localTimeoutTimer?.cancel();
+    await _service.cancelCurrentRequest(requestId: _currentRequestId);
     _tts.feedback('تم إلغاء طلب المساعدة.', kind: HapticKind.tap);
     if (mounted) Navigator.of(context).pop();
   }
@@ -242,12 +261,22 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
         const Spacer(),
         const SizedBox(height: FamilyDesign.itemGap),
         FamilyActionButton(
+          icon: Icons.auto_awesome_rounded,
+          label: 'اطلب مساعدة الذكاء الاصطناعي الآن',
+          hint: 'يلغي طلب العائلة المعلق وينقلك فوراً إلى المساعد الذكي',
+          tone: FamilyButtonTone.primary,
+          isLoading: _switchingToAi,
+          speakOnPress: '',
+          onPressed: _switchingToAi ? null : _askAiInstead,
+        ),
+        const SizedBox(height: FamilyDesign.itemGap),
+        FamilyActionButton(
           icon: Icons.close_rounded,
           label: 'إلغاء والعودة',
           hint: 'يعود إلى شاشة دائرة العائلة',
           tone: FamilyButtonTone.danger,
           speakOnPress: '',
-          onPressed: _cancelAndExit,
+          onPressed: _switchingToAi ? null : _cancelAndExit,
         ),
       ],
     );
@@ -264,7 +293,8 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
         const Spacer(),
         Semantics(
           liveRegion: true,
-          label: targetLabel,
+          label:
+              '$targetLabel يمكنك الضغط على زر اطلب مساعدة الذكاء الاصطناعي الآن في أي لحظة.',
           child: FamilyCard(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
             child: Column(
@@ -285,7 +315,7 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'سيتم تنبيهك صوتياً فور قبول الطلب.',
+                  'سيتم تنبيهك صوتياً فور قبول الطلب، أو يمكنك طلب الذكاء الاصطناعي فوراً.',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodyMedium,
                 ),
@@ -294,6 +324,17 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
           ),
         ),
         const Spacer(),
+        const SizedBox(height: FamilyDesign.sectionGap),
+        FamilyActionButton(
+          icon: Icons.auto_awesome_rounded,
+          label: 'اطلب مساعدة الذكاء الاصطناعي الآن',
+          subtitle: 'يلغي الاتصال المعلق ويبدأ وصف المشهد فوراً',
+          hint: 'يلغي طلب العائلة المعلق وينقلك فوراً إلى المساعد الذكي',
+          tone: FamilyButtonTone.primary,
+          isLoading: _switchingToAi,
+          speakOnPress: '',
+          onPressed: _switchingToAi ? null : _askAiInstead,
+        ),
         const SizedBox(height: FamilyDesign.itemGap),
         FamilyActionButton(
           icon: Icons.close_rounded,
@@ -301,7 +342,7 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
           hint: 'يلغي طلب المساعدة الحالي',
           tone: FamilyButtonTone.danger,
           speakOnPress: '',
-          onPressed: _cancelAndExit,
+          onPressed: _switchingToAi ? null : _cancelAndExit,
         ),
       ],
     );
@@ -344,21 +385,23 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
         const Spacer(),
         const SizedBox(height: FamilyDesign.sectionGap),
         FamilyActionButton(
-          icon: Icons.refresh_rounded,
-          label: 'إعادة المحاولة',
-          hint: 'يعيد إرسال طلب المساعدة إلى العائلة',
+          icon: Icons.auto_awesome_rounded,
+          label: 'اطلب مساعدة الذكاء الاصطناعي الآن',
+          hint: 'يفتح المساعد الذكي لوصف المشهد أو قراءة النصوص فوراً',
           tone: FamilyButtonTone.primary,
-          isLoading: _retrying,
+          isLoading: _switchingToAi,
           speakOnPress: '',
-          onPressed: _retrying ? null : _retry,
+          onPressed: _switchingToAi ? null : _askAiInstead,
         ),
         const SizedBox(height: FamilyDesign.itemGap),
         FamilyActionButton(
-          icon: Icons.auto_awesome_outlined,
-          label: 'اسأل الذكاء الاصطناعي بدلاً من ذلك',
-          hint: 'يفتح المساعد الذكي لوصف المشهد أو قراءة النصوص',
+          icon: Icons.refresh_rounded,
+          label: 'إعادة المحاولة',
+          hint: 'يعيد إرسال طلب المساعدة إلى العائلة',
           tone: FamilyButtonTone.secondary,
-          onPressed: _askAiInstead,
+          isLoading: _retrying,
+          speakOnPress: '',
+          onPressed: (_retrying || _switchingToAi) ? null : _retry,
         ),
         const SizedBox(height: FamilyDesign.itemGap),
         FamilyActionButton(
@@ -367,7 +410,7 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
           hint: 'يعود إلى شاشة دائرة العائلة',
           tone: FamilyButtonTone.danger,
           speakOnPress: '',
-          onPressed: _cancelAndExit,
+          onPressed: _switchingToAi ? null : _cancelAndExit,
         ),
       ],
     );

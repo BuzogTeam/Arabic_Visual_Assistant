@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -32,6 +34,8 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
   @override
   void initState() {
     super.initState();
+    // ضمان حفظ رمز الدعوة في Firestore وتشغيل البث اللحظي لأعضاء الدائرة فور فتح الشاشة.
+    unawaited(_service.ensureCloudInviteCode());
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       final announce = widget.announceOnOpen;
@@ -127,10 +131,19 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
     if (code.isEmpty) return;
     await Clipboard.setData(ClipboardData(text: code));
     if (!mounted) return;
-    _tts.feedback('تم نسخ رمز الدعوة العائلي.', kind: HapticKind.success);
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      const SnackBar(content: Text('تم نسخ رمز الدعوة العائلي')),
+    _tts.feedback(
+      'تم نسخ رمز الدعوة العائلي ${code.split("").join(" ")}',
+      kind: HapticKind.success,
     );
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text('تم نسخ رمز الدعوة العائلي: $code')),
+    );
+  }
+
+  Future<void> _shareInviteCode() async {
+    _tts.haptic(HapticKind.tap);
+    unawaited(_tts.speak('جارٍ فتح نافذة مشاركة رمز الدعوة العائلي.'));
+    await _service.shareInvite();
   }
 
   Future<void> _addMemberDialog() async {
@@ -143,8 +156,12 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
     if (!mounted || result == null) return;
     await _service.addMember(name: result.name, phone: result.phone);
     if (!mounted) return;
-    _tts.feedback('تمت إضافة ${result.name} إلى دائرة العائلة.',
-        kind: HapticKind.success);
+    final msg = 'تمت إضافة ${result.name} إلى دائرة العون بنجاح';
+    setState(() {
+      _status = msg;
+      _statusIsError = false;
+    });
+    _tts.feedback(msg, kind: HapticKind.success);
   }
 
   Future<void> _joinDialog() async {
@@ -156,11 +173,22 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
 
     if (!mounted || code == null) return;
 
-    final ok = await _service.joinWithCode(code);
+    final result = await _service.joinWithCodeDetailed(code);
     if (!mounted) return;
-    final msg = ok
-        ? 'تم الانضمام وحفظ رمز الدائرة العائلية.'
-        : (_service.lastError ?? 'الرمز غير صحيح. حاول مرة أخرى.');
+
+    final String msg;
+    final bool ok = result.isSuccess;
+    if (ok) {
+      final name = (result.memberName?.trim().isNotEmpty ?? false)
+          ? result.memberName!.trim()
+          : 'فرد العائلة';
+      msg = 'تمت إضافة $name إلى دائرة العون بنجاح';
+    } else {
+      msg = result.errorMessage ??
+          _service.lastError ??
+          'رمز الدعوة غير صحيح. تأكد من كتابته وحاول مرة أخرى.';
+    }
+
     setState(() {
       _status = msg;
       _statusIsError = !ok;
@@ -379,6 +407,9 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                 const FamilySectionHeader(title: 'رمز الدعوة العائلي'),
                 const SizedBox(height: FamilyDesign.itemGap),
                 FamilyCard(
+                  borderColor: BasiraThemeExtras.of(context).isHighContrast
+                      ? scheme.primary
+                      : scheme.secondary.withValues(alpha: 0.6),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
@@ -389,11 +420,18 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 16,
-                            vertical: 14,
+                            vertical: 16,
                           ),
                           decoration: BoxDecoration(
                             color: BasiraThemeExtras.of(context).surfaceElevated,
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: BasiraThemeExtras.of(context).isHighContrast
+                                  ? scheme.primary
+                                  : scheme.outline,
+                              width: BasiraThemeExtras.of(context)
+                                  .interactiveBorderWidth,
+                            ),
                           ),
                           child: FittedBox(
                             fit: BoxFit.scaleDown,
@@ -403,9 +441,9 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                                   : _service.inviteCode,
                               textDirection: TextDirection.ltr,
                               style: TextStyle(
-                                fontSize: 30,
+                                fontSize: 34,
                                 fontWeight: FontWeight.w900,
-                                letterSpacing: 6,
+                                letterSpacing: 7,
                                 color: scheme.primary,
                               ),
                             ),
@@ -424,24 +462,25 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                         children: [
                           Expanded(
                             child: FamilyActionButton(
-                              icon: Icons.share_outlined,
-                              label: 'مشاركة',
-                              hint: 'يشارك رابط ورمز الدعوة مع أفراد العائلة',
-                              tone: FamilyButtonTone.secondary,
+                              icon: Icons.copy_rounded,
+                              label: 'نسخ الرمز',
+                              hint: 'ينسخ رمز الدعوة إلى الحافظة',
+                              tone: FamilyButtonTone.primary,
                               minHeight: FamilyDesign.secondaryButtonHeight,
-                              onPressed: _service.shareInvite,
+                              speakOnPress: '',
+                              onPressed: _copyInviteCode,
                             ),
                           ),
                           const SizedBox(width: 10),
                           Expanded(
                             child: FamilyActionButton(
-                              icon: Icons.copy_rounded,
-                              label: 'نسخ الرمز',
-                              hint: 'ينسخ رمز الدعوة إلى الحافظة',
+                              icon: Icons.share_outlined,
+                              label: 'مشاركة الرمز',
+                              hint: 'يشارك رابط ورمز الدعوة مع أفراد العائلة',
                               tone: FamilyButtonTone.secondary,
                               minHeight: FamilyDesign.secondaryButtonHeight,
                               speakOnPress: '',
-                              onPressed: _copyInviteCode,
+                              onPressed: _shareInviteCode,
                             ),
                           ),
                         ],
@@ -563,16 +602,26 @@ class _MemberCard extends StatelessWidget {
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      member.phone,
-                      textDirection: TextDirection.ltr,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        fontSize: 15,
+                    const SizedBox(height: 4),
+                    if (member.isCloud)
+                      FamilyStatusBadge(
+                        label: member.isAvailable
+                            ? 'متصل بالدائرة · متاح'
+                            : 'متصل بالدائرة · غير متاح',
+                        color: member.isAvailable
+                            ? BasiraThemeExtras.of(context).success
+                            : BasiraThemeExtras.of(context).subtleText,
+                      )
+                    else if (member.phone.trim().isNotEmpty)
+                      Text(
+                        member.phone,
+                        textDirection: TextDirection.ltr,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontSize: 15,
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),
@@ -612,18 +661,20 @@ class _MemberCard extends StatelessWidget {
                   onPressed: busy ? null : onDirectHelp,
                 ),
               ),
-              const SizedBox(width: 10),
-              Expanded(
-                flex: 2,
-                child: FamilyActionButton(
-                  icon: Icons.call_outlined,
-                  label: 'اتصال',
-                  hint: 'يتصل هاتفياً بـ ${member.name}',
-                  tone: FamilyButtonTone.secondary,
-                  minHeight: FamilyDesign.secondaryButtonHeight,
-                  onPressed: onCall,
+              if (member.phone.trim().isNotEmpty) ...[
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: FamilyActionButton(
+                    icon: Icons.call_outlined,
+                    label: 'اتصال',
+                    hint: 'يتصل هاتفياً بـ ${member.name}',
+                    tone: FamilyButtonTone.secondary,
+                    minHeight: FamilyDesign.secondaryButtonHeight,
+                    onPressed: onCall,
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
         ],
@@ -764,10 +815,10 @@ class _JoinCodeDialogState extends State<_JoinCodeDialog> {
   }
 
   void _submit() {
-    final code = _ctrl.text.trim();
+    final code = FamilyHelpService.normalizeInviteCode(_ctrl.text);
     if (code.length < 4) {
       setState(() {
-        _errorText = 'يرجى إدخال رمز دعوة صحيح (4 أحرف على الأقل).';
+        _errorText = 'يرجى إدخال رمز دعوة صحيح (4 أحرف أو أرقام على الأقل).';
       });
       TtsHapticService.instance.feedback(
         'الرمز قصير جداً. أدخل رمزاً صحيحاً.',
@@ -797,12 +848,24 @@ class _JoinCodeDialogState extends State<_JoinCodeDialog> {
             TextField(
               controller: _ctrl,
               autofocus: true,
+              obscureText: false,
+              autocorrect: false,
+              enableSuggestions: false,
               textDirection: TextDirection.ltr,
               textCapitalization: TextCapitalization.characters,
               textInputAction: TextInputAction.done,
               onSubmitted: (_) => _submit(),
-              style: theme.textTheme.bodyLarge,
-              decoration: const InputDecoration(labelText: 'رمز الدعوة'),
+              style: theme.textTheme.titleLarge?.copyWith(
+                color: scheme.onSurface,
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 3,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'رمز الدعوة',
+                hintText: 'مثال: A7K9M2',
+                prefixIcon: Icon(Icons.vpn_key_rounded),
+              ),
             ),
             if (_errorText != null) ...[
               const SizedBox(height: 10),

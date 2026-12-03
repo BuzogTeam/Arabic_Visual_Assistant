@@ -7,6 +7,7 @@ import '../../../core/app_contracts.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../theme/app_theme.dart';
+import '../../cloud_ai/presentation/cloud_ask_screen.dart';
 import '../data/services/live_help_call_service.dart';
 import 'widgets/family_ui_components.dart';
 
@@ -29,6 +30,7 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
   StreamSubscription<CallConnectionState>? _connSub;
   CallConnectionState _connState = CallConnectionState.connecting;
   bool _ending = false;
+  bool _switchingToAi = false;
   bool _popped = false;
 
   void _safePop() {
@@ -46,19 +48,53 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
     _connState = callService.currentState;
     if (_connState == CallConnectionState.disconnected) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _safePop());
+    } else if (_connState != CallConnectionState.connected) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        TtsHapticService.instance.speak(
+          'جارٍ الاتصال بالمساعدة المباشرة. يمكنك الضغط على زر اطلب مساعدة الذكاء الاصطناعي الآن في أي وقت.',
+        );
+      });
     }
     _connSub = callService.connectionStateStream.listen((state) {
       if (!mounted) return;
       setState(() => _connState = state);
-      if (state == CallConnectionState.disconnected && !_ending) {
+      if (state == CallConnectionState.disconnected &&
+          !_ending &&
+          !_switchingToAi) {
         _safePop();
       }
     });
   }
 
+  Future<void> _switchToAiNow() async {
+    if (_ending || _switchingToAi) return;
+    setState(() {
+      _ending = true;
+      _switchingToAi = true;
+    });
+    _connSub?.cancel();
+    await _service.cancelCurrentRequest(requestId: widget.request.requestId);
+    await _service.endLiveCall();
+    if (!mounted) return;
+    TtsHapticService.instance.haptic(HapticKind.tap);
+    unawaited(
+      TtsHapticService.instance.speak(
+        'تم إنهاء الاتصال المعلق والانتقال إلى المساعد الذكي.',
+      ),
+    );
+    _popped = true;
+    await Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => const CloudAskScreen(),
+      ),
+    );
+  }
+
   Future<void> _endHelp() async {
     if (_ending) return;
     setState(() => _ending = true);
+    await _service.cancelCurrentRequest(requestId: widget.request.requestId);
     await _service.endLiveCall();
     _safePop();
   }
@@ -199,13 +235,28 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
                       ),
                       const Spacer(),
                       const SizedBox(height: FamilyDesign.sectionGap),
+                      if (_connState != CallConnectionState.connected) ...[
+                        FamilyActionButton(
+                          icon: Icons.auto_awesome_rounded,
+                          label: 'اطلب مساعدة الذكاء الاصطناعي الآن',
+                          subtitle: 'يلغي الاتصال المعلق ويفتح المساعد الذكي فوراً',
+                          hint:
+                              'يلغي الاتصال المعلق وينقلك فوراً إلى المساعد الذكي',
+                          tone: FamilyButtonTone.primary,
+                          minHeight: 74,
+                          isLoading: _switchingToAi,
+                          speakOnPress: '',
+                          onPressed: _ending ? null : _switchToAiNow,
+                        ),
+                        const SizedBox(height: FamilyDesign.itemGap),
+                      ],
                       FamilyActionButton(
                         icon: Icons.call_end_rounded,
                         label: 'إنهاء المساعدة',
                         hint: 'ينهي المكالمة ويغلق الكاميرا والميكروفون',
                         tone: FamilyButtonTone.danger,
                         minHeight: 68,
-                        isLoading: _ending,
+                        isLoading: _ending && !_switchingToAi,
                         haptic: HapticKind.warning,
                         speakOnPress: '',
                         onPressed: _ending ? null : _endHelp,

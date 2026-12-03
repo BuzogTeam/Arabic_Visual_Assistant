@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 import 'package:arabic_visual_assistant/core/services/arabic_locale_resolver.dart';
 import 'package:arabic_visual_assistant/core/services/camera_helper.dart';
+import 'package:arabic_visual_assistant/core/services/family_help_service.dart';
 import 'package:arabic_visual_assistant/features/cloud_ai/presentation/cloud_ask_screen.dart';
 import 'package:arabic_visual_assistant/main.dart';
 import 'package:arabic_visual_assistant/theme/app_theme.dart';
@@ -147,5 +148,11 @@ void main() {
       ),
       'ar-SA',
     );
+  });
+
+  test('FamilyHelpService.normalizeInviteCode converts Arabic-Indic digits', () {
+    expect(FamilyHelpService.normalizeInviteCode(' a٧k-٩m٢ '), 'A7K9M2');
+    expect(FamilyHelpService.normalizeInviteCode('  ٠١٢٣٤٥٦٧٨٩  '), '0123456789');
+    expect(FamilyHelpService.normalizeInviteCode('ab–۳۴۵'), 'AB345');
   });
 }

@@ -49,6 +49,15 @@ class LocalAudioAlertService {
     }
   }
 
+  /// إيقاف أي تنبيه صوتي جارٍ فوراً (مثلاً عند إلغاء طلب مساعدة).
+  Future<void> stop() async {
+    try {
+      await _audioPlayer.stop();
+    } catch (e) {
+      debugPrint('خطأ أثناء إيقاف التنبيه الصوتي: $e');
+    }
+  }
+
   /// تحرير الموارد عند عدم الحاجة
   Future<void> dispose() async {
     try {

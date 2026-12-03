@@ -111,10 +111,12 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
           _errorMessage = null;
           if (_isClosedStatus(model.status)) {
             _closedMessage = _closedMessageFor(model.status);
+            unawaited(_audioAlert.stop());
           } else if (model.status == HelpRequestStatus.accepted &&
               model.acceptedByUserId != _service.uid) {
             _acceptedByMe = false;
             _takenByOtherName = model.acceptedByName ?? 'فرد آخر';
+            unawaited(_audioAlert.stop());
           }
         });
 

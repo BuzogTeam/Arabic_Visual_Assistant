@@ -113,19 +113,28 @@ class _FamilyHelperDashboardScreenState
 
     if (!mounted || code == null) return;
 
-    final ok = await _service.joinWithCode(code);
+    final result = await _service.joinWithCodeDetailed(code);
     if (!mounted) return;
-    if (ok) {
+    if (result.familyId != null && result.familyId!.isNotEmpty) {
       setState(() {
         _useOrderedQuery = true;
         _syncStream(_service.familyId, force: true);
       });
     }
+    final name = (result.memberName?.trim().isNotEmpty ?? false)
+        ? result.memberName!.trim()
+        : 'فرد العائلة';
+    final msg = result.isSuccess
+        ? 'تمت إضافة $name إلى دائرة العون بنجاح'
+        : (result.errorMessage ??
+            _service.lastError ??
+            'تعذر الانضمام. تأكد من صحة الرمز.');
     _tts.feedback(
-      ok
-          ? 'تم الانضمام إلى دائرة العائلة بنجاح.'
-          : (_service.lastError ?? 'تعذر الانضمام. تأكد من صحة الرمز.'),
-      kind: ok ? HapticKind.success : HapticKind.warning,
+      msg,
+      kind: result.isSuccess ? HapticKind.success : HapticKind.warning,
+    );
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(msg)),
     );
   }
 
@@ -653,10 +662,10 @@ class _JoinFamilyCodeDialogState extends State<_JoinFamilyCodeDialog> {
   }
 
   void _submit() {
-    final code = _ctrl.text.trim();
+    final code = FamilyHelpService.normalizeInviteCode(_ctrl.text);
     if (code.length < 4) {
       setState(() {
-        _errorText = 'يرجى إدخال رمز دعوة صحيح (4 أحرف على الأقل).';
+        _errorText = 'يرجى إدخال رمز دعوة صحيح (4 أحرف أو أرقام على الأقل).';
       });
       return;
     }
@@ -682,12 +691,24 @@ class _JoinFamilyCodeDialogState extends State<_JoinFamilyCodeDialog> {
             TextField(
               controller: _ctrl,
               autofocus: true,
+              obscureText: false,
+              autocorrect: false,
+              enableSuggestions: false,
               textDirection: TextDirection.ltr,
               textCapitalization: TextCapitalization.characters,
               textInputAction: TextInputAction.done,
               onSubmitted: (_) => _submit(),
-              style: theme.textTheme.bodyLarge,
-              decoration: const InputDecoration(labelText: 'رمز الدعوة'),
+              style: theme.textTheme.titleLarge?.copyWith(
+                color: scheme.onSurface,
+                fontSize: 22,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 3,
+              ),
+              decoration: const InputDecoration(
+                labelText: 'رمز الدعوة',
+                hintText: 'مثال: A7K9M2',
+                prefixIcon: Icon(Icons.vpn_key_rounded),
+              ),
             ),
             if (_errorText != null) ...[
               const SizedBox(height: 10),

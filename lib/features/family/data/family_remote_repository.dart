@@ -8,6 +8,54 @@ import 'package:http/http.dart' as http;
 import '../../../config/api_keys.dart';
 import '../../../core/app_contracts.dart';
 
+/// نتيجة محاولة الانضمام إلى دائرة عائلية عبر رمز الدعوة.
+enum JoinFamilyOutcome {
+  success,
+  duplicate,
+  invalidCode,
+  expired,
+  permissionDenied,
+  networkError,
+}
+
+/// عضو متزامن لحظياً من مستند العائلة في Firestore.
+class CloudFamilyMember {
+  const CloudFamilyMember({
+    required this.uid,
+    required this.displayName,
+    this.phone = '',
+    this.role = 'family_helper',
+    this.status = 'active',
+    this.isAvailable = true,
+  });
+
+  final String uid;
+  final String displayName;
+  final String phone;
+  final String role;
+  final String status;
+  final bool isAvailable;
+}
+
+/// النتيجة التفصيلية للانضمام عبر رمز الدعوة.
+class JoinFamilyResult {
+  const JoinFamilyResult({
+    required this.outcome,
+    this.familyId,
+    this.memberName,
+    this.members = const <CloudFamilyMember>[],
+    this.errorMessage,
+  });
+
+  final JoinFamilyOutcome outcome;
+  final String? familyId;
+  final String? memberName;
+  final List<CloudFamilyMember> members;
+  final String? errorMessage;
+
+  bool get isSuccess => outcome == JoinFamilyOutcome.success;
+}
+
 /// طبقة البيانات السحابية (Firestore + OneSignal REST API).
 ///
 /// تفصل منطق الشبكة عن حالة الواجهة ([FamilyHelpService] / [ChangeNotifier]).
@@ -38,6 +86,7 @@ class FamilyRemoteRepository {
       final data = existing.data()!;
       final updates = <String, dynamic>{
         'uid': uid,
+        'status': 'active',
         'updatedAt': FieldValue.serverTimestamp(),
       };
       if (displayName != null && displayName.trim().isNotEmpty) {
@@ -57,6 +106,7 @@ class FamilyRemoteRepository {
       'uid': uid,
       'displayName': displayName,
       'role': role.name,
+      'status': 'active',
       'isAvailable': true,
       'updatedAt': FieldValue.serverTimestamp(),
     }, SetOptions(merge: true));
@@ -78,36 +128,127 @@ class FamilyRemoteRepository {
     }, SetOptions(merge: true));
   }
 
+  /// تحديث اسم العضو داخل `memberProfiles.{uid}` في مستند العائلة ليظهر فوراً للطرف الآخر.
+  Future<void> updateMemberProfileInFamily({
+    required String familyId,
+    required String uid,
+    required String displayName,
+    bool? isAvailable,
+  }) async {
+    final clean = displayName.trim();
+    if (familyId.isEmpty || uid.isEmpty || clean.isEmpty) return;
+    try {
+      await _db.collection('families').doc(familyId).update(<String, dynamic>{
+        'memberProfiles.$uid.name': clean,
+        'memberProfiles.$uid.uid': uid,
+        'memberProfiles.$uid.status': 'active',
+        if (isAvailable != null)
+          'memberProfiles.$uid.isAvailable': isAvailable,
+      });
+    } catch (e) {
+      debugPrint('updateMemberProfileInFamily skipped: $e');
+    }
+  }
+
   // -------------------------------------------------------------------------
   // رمز / رابط الدعوة العائلي
   // -------------------------------------------------------------------------
 
-  /// إنشاء أو جلب رمز الدعوة للكفيف. ينشئ مستند `families` إن لم يوجد.
-  Future<String> generateOrGetInviteCode(String uid) async {
+  /// يجلب رمز الدعوة السحابي الموجود مسبقاً للمستخدم إن وُجد دون إنشاء مستند جديد.
+  Future<String?> getExistingInviteCode(String uid, {String? familyId}) async {
+    try {
+      if (familyId != null && familyId.trim().isNotEmpty) {
+        final doc = await _db.collection('families').doc(familyId.trim()).get();
+        final saved = doc.data()?['inviteCode'] as String?;
+        if (saved != null && saved.trim().isNotEmpty) {
+          return saved.trim().toUpperCase();
+        }
+      }
+      final existing = await _db
+          .collection('families')
+          .where('blindUserId', isEqualTo: uid)
+          .limit(1)
+          .get();
+      if (existing.docs.isNotEmpty) {
+        final saved = existing.docs.first.data()['inviteCode'] as String?;
+        if (saved != null && saved.trim().isNotEmpty) {
+          return saved.trim().toUpperCase();
+        }
+      }
+    } catch (e) {
+      debugPrint('getExistingInviteCode failed: $e');
+    }
+    return null;
+  }
+
+  /// إنشاء أو جلب رمز الدعوة للكفيف. ينشئ مستند `families` إن لم يوجد،
+  /// مع الحفاظ على [preferredCode] (إن كان صالحاً) حتى يطابق الرمز المعروض للمستخدم.
+  Future<({String code, String familyId})> generateOrGetInviteCode(
+    String uid, {
+    String? preferredCode,
+    String? ownerDisplayName,
+  }) async {
     final ref = _db.collection('families');
+    final ownerName = (ownerDisplayName?.trim().isNotEmpty ?? false)
+        ? ownerDisplayName!.trim()
+        : 'صاحب الدائرة';
     final existing =
         await ref.where('blindUserId', isEqualTo: uid).limit(1).get();
     if (existing.docs.isNotEmpty) {
       final doc = existing.docs.first;
-      final savedCode = doc.data()['inviteCode'] as String?;
-      if (savedCode != null && savedCode.trim().isNotEmpty) {
-        await _setActiveFamilyIfUnset(uid, doc.id, role: UserRole.blind.name);
-        return savedCode.trim();
+      final savedCode = (doc.data()['inviteCode'] as String?)?.trim();
+      final effectiveCode = (savedCode != null && savedCode.isNotEmpty)
+          ? savedCode.toUpperCase()
+          : _pickOrGenerateCode(preferredCode);
+      final updates = <String, dynamic>{
+        if (savedCode == null || savedCode.isEmpty)
+          'inviteCode': effectiveCode,
+        'status': 'active',
+        'memberProfiles.$uid': <String, dynamic>{
+          'uid': uid,
+          'name': ownerName,
+          'role': UserRole.blind.name,
+          'status': 'active',
+          'isAvailable': true,
+        },
+      };
+      try {
+        await doc.reference.update(updates);
+      } catch (e) {
+        debugPrint('generateOrGetInviteCode profile sync skipped: $e');
       }
-      final newCode = _generateCode();
-      await doc.reference.update(<String, dynamic>{'inviteCode': newCode});
       await _setActiveFamilyIfUnset(uid, doc.id, role: UserRole.blind.name);
-      return newCode;
+      return (code: effectiveCode, familyId: doc.id);
     }
-    final code = _generateCode();
+
+    final code = _pickOrGenerateCode(preferredCode);
     final created = await ref.add(<String, dynamic>{
       'blindUserId': uid,
+      'ownerName': ownerName,
       'inviteCode': code,
+      'status': 'active',
       'members': <String>[uid],
+      'memberProfiles': <String, dynamic>{
+        uid: <String, dynamic>{
+          'uid': uid,
+          'name': ownerName,
+          'role': UserRole.blind.name,
+          'status': 'active',
+          'isAvailable': true,
+        },
+      },
       'createdAt': FieldValue.serverTimestamp(),
     });
     await _setActiveFamilyIfUnset(uid, created.id, role: UserRole.blind.name);
-    return code;
+    return (code: code, familyId: created.id);
+  }
+
+  String _pickOrGenerateCode(String? preferred) {
+    final clean = preferred?.trim().toUpperCase() ?? '';
+    if (clean.length >= 4 && RegExp(r'^[A-Z0-9]+$').hasMatch(clean)) {
+      return clean;
+    }
+    return _generateCode();
   }
 
   Future<void> _setActiveFamilyIfUnset(
@@ -123,32 +264,292 @@ class FamilyRemoteRepository {
         'uid': uid,
         'activeFamilyId': familyId,
         if (userSnap.data()?['role'] == null) 'role': role,
+        'status': 'active',
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
     }
   }
 
-  /// انضمام فرد العائلة بالرمز — يُضيف `uid` إلى `members` ويحفظ `activeFamilyId`
-  /// و `role: 'family_helper'` في وثيقة المستخدم `users/{uid}`.
-  Future<bool> joinFamilyByCode(String code, String uid) async {
-    final snap = await _db
+  /// انضمام فرد العائلة بالرمز — يتحقق من الصلاحية والتكرار والانتهاء، ويحدّث
+  /// `families/{familyId}` و `users/{uid}` فوراً ويعيد الأعضاء المحدّثين.
+  Future<JoinFamilyResult> joinFamilyByCode(
+    String normalizedCode,
+    String uid, {
+    String? displayName,
+  }) async {
+    try {
+      final snap = await _db
+          .collection('families')
+          .where('inviteCode', isEqualTo: normalizedCode)
+          .limit(1)
+          .get();
+
+      if (snap.docs.isEmpty) {
+        return const JoinFamilyResult(
+          outcome: JoinFamilyOutcome.invalidCode,
+          errorMessage:
+              'رمز الدعوة غير صحيح أو غير موجود. تأكد من كتابته بشكل صحيح وحاول مرة أخرى.',
+        );
+      }
+
+      final familyDoc = snap.docs.first;
+      final data = familyDoc.data();
+
+      // التحقق من انتهاء صلاحية الرمز (إن كان الحقل موجوداً في المستند)
+      if (data['expiresAt'] != null) {
+        final expiresAt = _parseTimestamp(data['expiresAt']);
+        if (DateTime.now().isAfter(expiresAt)) {
+          return const JoinFamilyResult(
+            outcome: JoinFamilyOutcome.expired,
+            errorMessage:
+                'انتهت صلاحية رمز الدعوة. اطلب رمز دعوة جديداً من فرد العائلة.',
+          );
+        }
+      }
+
+      final existingMembers =
+          List<String>.from(data['members'] ?? const <String>[]);
+      final blindOwnerId = data['blindUserId'] as String? ?? '';
+
+      if (blindOwnerId == uid) {
+        final members = await getFamilyMembers(familyDoc.id, excludeUid: uid);
+        return JoinFamilyResult(
+          outcome: JoinFamilyOutcome.duplicate,
+          familyId: familyDoc.id,
+          members: members,
+          errorMessage:
+              'هذا رمز الدعوة الخاص بك بالفعل. شاركه مع أحد أفراد عائلتك للانضمام.',
+        );
+      }
+
+      final cleanName = (displayName?.trim().isNotEmpty ?? false)
+          ? displayName!.trim()
+          : 'فرد العائلة';
+
+      if (existingMembers.contains(uid)) {
+        await _db.collection('users').doc(uid).set(<String, dynamic>{
+          'uid': uid,
+          'activeFamilyId': familyDoc.id,
+          'role': 'family_helper',
+          'status': 'active',
+          'isAvailable': true,
+          'updatedAt': FieldValue.serverTimestamp(),
+        }, SetOptions(merge: true));
+        final members = await getFamilyMembers(familyDoc.id, excludeUid: uid);
+        return JoinFamilyResult(
+          outcome: JoinFamilyOutcome.duplicate,
+          familyId: familyDoc.id,
+          members: members,
+          errorMessage: 'أنت منضم بالفعل إلى هذه الدائرة العائلية.',
+        );
+      }
+
+      await familyDoc.reference.update(<String, dynamic>{
+        'members': FieldValue.arrayUnion(<String>[uid]),
+        'status': 'active',
+        'memberProfiles.$uid': <String, dynamic>{
+          'uid': uid,
+          'name': cleanName,
+          'role': 'family_helper',
+          'status': 'active',
+          'isAvailable': true,
+          'joinedAt': FieldValue.serverTimestamp(),
+        },
+      });
+
+      await _db.collection('users').doc(uid).set(<String, dynamic>{
+        'uid': uid,
+        'displayName': cleanName,
+        'activeFamilyId': familyDoc.id,
+        'role': 'family_helper',
+        'status': 'active',
+        'isAvailable': true,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+
+      final updatedMembers =
+          await getFamilyMembers(familyDoc.id, excludeUid: uid);
+      final ownerName = _extractOwnerName(data, updatedMembers);
+
+      return JoinFamilyResult(
+        outcome: JoinFamilyOutcome.success,
+        familyId: familyDoc.id,
+        memberName: ownerName,
+        members: updatedMembers,
+      );
+    } on FirebaseException catch (e) {
+      debugPrint('joinFamilyByCode FirebaseException(${e.code}): ${e.message}');
+      if (e.code == 'permission-denied') {
+        return const JoinFamilyResult(
+          outcome: JoinFamilyOutcome.permissionDenied,
+          errorMessage:
+              'تعذر الانضمام بسبب صلاحيات قاعدة البيانات. يرجى تحديث قواعد Firestore.',
+        );
+      }
+      return const JoinFamilyResult(
+        outcome: JoinFamilyOutcome.networkError,
+        errorMessage:
+            'تعذر الاتصال بقاعدة البيانات للتحقق من الرمز. تحقق من الاتصال بالإنترنت.',
+      );
+    } catch (e) {
+      debugPrint('joinFamilyByCode failed: $e');
+      return const JoinFamilyResult(
+        outcome: JoinFamilyOutcome.networkError,
+        errorMessage: 'حدث خطأ أثناء التحقق من رمز الدعوة. حاول مرة أخرى.',
+      );
+    }
+  }
+
+  String _extractOwnerName(
+    Map<String, dynamic> familyData,
+    List<CloudFamilyMember> members,
+  ) {
+    final ownerId = familyData['blindUserId'] as String?;
+    if (ownerId != null) {
+      for (final m in members) {
+        if (m.uid == ownerId && m.displayName.trim().isNotEmpty) {
+          return m.displayName.trim();
+        }
+      }
+    }
+    final direct = (familyData['ownerName'] as String?)?.trim();
+    if (direct != null && direct.isNotEmpty) return direct;
+    if (members.isNotEmpty) return members.first.displayName;
+    return 'أحد أفراد العائلة';
+  }
+
+  /// استماع لحظي لأعضاء الدائرة العائلية (`families/{familyId}`) مع دمج `memberProfiles` و `users`.
+  Stream<List<CloudFamilyMember>> streamFamilyMembers(
+    String familyId, {
+    String? excludeUid,
+  }) {
+    return _db
         .collection('families')
-        .where('inviteCode', isEqualTo: code.trim().toUpperCase())
-        .limit(1)
-        .get();
-    if (snap.docs.isEmpty) return false;
-    final familyDoc = snap.docs.first;
-    await familyDoc.reference.update(<String, dynamic>{
-      'members': FieldValue.arrayUnion(<String>[uid]),
-    });
-    await _db.collection('users').doc(uid).set(<String, dynamic>{
-      'uid': uid,
-      'activeFamilyId': familyDoc.id,
-      'role': 'family_helper',
-      'isAvailable': true,
-      'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
-    return true;
+        .doc(familyId)
+        .snapshots()
+        .asyncMap((snap) => _parseMembersFromFamilyDoc(snap, excludeUid));
+  }
+
+  /// جلب فوري لأعضاء الدائرة العائلية من Firestore.
+  Future<List<CloudFamilyMember>> getFamilyMembers(
+    String familyId, {
+    String? excludeUid,
+  }) async {
+    try {
+      final snap = await _db.collection('families').doc(familyId).get();
+      return _parseMembersFromFamilyDoc(snap, excludeUid);
+    } catch (e) {
+      debugPrint('getFamilyMembers failed: $e');
+      return const <CloudFamilyMember>[];
+    }
+  }
+
+  Future<List<CloudFamilyMember>> _parseMembersFromFamilyDoc(
+    DocumentSnapshot<Map<String, dynamic>> snap,
+    String? excludeUid,
+  ) async {
+    if (!snap.exists || snap.data() == null) return const <CloudFamilyMember>[];
+    final data = snap.data()!;
+    final rawMembers = List<String>.from(data['members'] ?? const <String>[]);
+    final blindOwnerId = data['blindUserId'] as String? ?? '';
+    if (blindOwnerId.isNotEmpty && !rawMembers.contains(blindOwnerId)) {
+      rawMembers.insert(0, blindOwnerId);
+    }
+
+    final memberIds = rawMembers
+        .where((id) => id.trim().isNotEmpty && id != excludeUid)
+        .toSet()
+        .toList();
+    if (memberIds.isEmpty) return const <CloudFamilyMember>[];
+
+    final profilesRaw = data['memberProfiles'];
+    final profilesMap =
+        profilesRaw is Map ? Map<String, dynamic>.from(profilesRaw) : const {};
+
+    // نحاول إثراء البيانات من مجموعة users (مغلّف بـ try/catch حتى لا يختفي العضو لو فشل الاستعلام).
+    final Map<String, Map<String, dynamic>> userDocs =
+        <String, Map<String, dynamic>>{};
+    try {
+      // تقسيم الاستعلام إذا تجاوز 30 عنصراً (حد Firestore whereIn)
+      for (var i = 0; i < memberIds.length; i += 30) {
+        final chunk = memberIds.sublist(
+          i,
+          i + 30 > memberIds.length ? memberIds.length : i + 30,
+        );
+        final usersSnap = await _db
+            .collection('users')
+            .where(FieldPath.documentId, whereIn: chunk)
+            .get();
+        for (final doc in usersSnap.docs) {
+          userDocs[doc.id] = doc.data();
+        }
+      }
+    } catch (e) {
+      debugPrint('streamFamilyMembers users enrichment skipped: $e');
+    }
+
+    final List<CloudFamilyMember> result = <CloudFamilyMember>[];
+    for (final uid in memberIds) {
+      final profileRaw = profilesMap[uid];
+      final profile = profileRaw is Map
+          ? Map<String, dynamic>.from(profileRaw)
+          : const <String, dynamic>{};
+      final user = userDocs[uid] ?? const <String, dynamic>{};
+
+      final status = (profile['status'] as String?) ??
+          (user['status'] as String?) ??
+          'active';
+      // لا نخفي الحالات 'active' أو 'pending'؛ نتجاهل المحذوف فقط.
+      if (status == 'removed' || status == 'declined') continue;
+
+      final role = (user['role'] as String?) ??
+          (profile['role'] as String?) ??
+          (uid == blindOwnerId ? UserRole.blind.name : 'family_helper');
+
+      final rawName = (user['displayName'] as String?)?.trim();
+      final profileName = (profile['name'] as String?)?.trim();
+      final name = (rawName != null && rawName.isNotEmpty)
+          ? rawName
+          : (profileName != null && profileName.isNotEmpty)
+              ? profileName
+              : (uid == blindOwnerId ? 'صاحب الدائرة' : 'فرد العائلة');
+
+      final isAvailable =
+          (user['isAvailable'] as bool?) ??
+          (profile['isAvailable'] as bool?) ??
+          true;
+      final phone = (user['phone'] as String?)?.trim() ??
+          (profile['phone'] as String?)?.trim() ??
+          '';
+
+      result.add(
+        CloudFamilyMember(
+          uid: uid,
+          displayName: name,
+          phone: phone,
+          role: role,
+          status: status,
+          isAvailable: isAvailable,
+        ),
+      );
+    }
+
+    return result;
+  }
+
+  /// إزالة عضو من الدائرة العائلية في Firestore.
+  Future<void> removeMemberFromFamily({
+    required String familyId,
+    required String memberUid,
+  }) async {
+    try {
+      await _db.collection('families').doc(familyId).update(<String, dynamic>{
+        'members': FieldValue.arrayRemove(<String>[memberUid]),
+        'memberProfiles.$memberUid.status': 'removed',
+      });
+    } catch (e) {
+      debugPrint('removeMemberFromFamily failed: $e');
+    }
   }
 
   /// جلب معرّف العائلة (`families/{familyId}`) للمستخدم:
@@ -223,9 +624,6 @@ class FamilyRemoteRepository {
   }
 
   /// قبول طلب المساعدة ذرياً عبر Firestore Transaction.
-  ///
-  /// يُرجع النموذج المحدّث إن نجحت العملية، أو `null` إن سبقه شخص آخر
-  /// أو لم يكن الطلب بحالة `pending`.
   Future<HelpRequestModel?> acceptHelpRequest({
     required String requestId,
     required String acceptorUid,
@@ -332,9 +730,6 @@ class FamilyRemoteRepository {
   // -------------------------------------------------------------------------
 
   /// يُرسل إشعاراً فورياً عبر OneSignal REST API.
-  ///
-  /// **يُتخطى بأمان** إذا كان [ApiKeys.oneSignalAppId] أو
-  /// [ApiKeys.oneSignalRestApiKey] فارغاً.
   Future<void> sendPushNotification({
     required List<String> targetExternalIds,
     required String title,
