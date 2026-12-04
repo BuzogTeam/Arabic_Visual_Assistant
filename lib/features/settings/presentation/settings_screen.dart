@@ -4,6 +4,9 @@ import '../../../core/constants/app_constants.dart';
 import '../../../core/services/app_settings.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../core/widgets/accessible_widgets.dart';
+import '../../../core/widgets/voice_command_scope.dart';
+import '../../../core/widgets/voice_guide_sheet.dart';
+import '../../../services/voice_command_router.dart';
 import '../../../theme/app_theme.dart';
 
 /// شاشة الإعدادات في "بصيرة": المظهر، التباين العالي، سرعة النطق، رسالة العون، وعن التطبيق.
@@ -77,7 +80,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    return ListenableBuilder(
+    return VoiceCommandScope(
+      screenId: VoiceScreenId.settings,
+      screenTitle: 'الإعدادات',
+      guideItems: const <VoiceGuideItem>[
+        VoiceGuideItem(
+          phrase: 'تباين عالي',
+          description: 'تفعيل وضع التباين العالي لضعاف البصر',
+          intent: VoiceCommandIntent.themeHighContrast,
+        ),
+        VoiceGuideItem(
+          phrase: 'وضع ليلي',
+          description: 'التبديل إلى الوضع الداكن الهادئ',
+          intent: VoiceCommandIntent.themeDark,
+        ),
+        VoiceGuideItem(
+          phrase: 'وضع نهاري',
+          description: 'التبديل إلى الوضع الفاتح',
+          intent: VoiceCommandIntent.themeLight,
+        ),
+      ],
+      helpText:
+          'أنت في شاشة الإعدادات. يمكنك قول: تباين عالي، وضع ليلي، وضع نهاري، '
+          'استكشاف المحيط، المساعد الذكي، العائلة، رجوع، أو توقف لإيقاف الصوت فوراً.',
+      child: ListenableBuilder(
       listenable: _settings,
       builder: (context, _) {
         final theme = Theme.of(context);
@@ -145,28 +171,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       ),
                       const SizedBox(height: 12),
                       Divider(color: scheme.outline),
-                      SwitchListTile(
-                        contentPadding: EdgeInsets.zero,
-                        secondary: Icon(
-                          Icons.visibility_rounded,
-                          color: scheme.primary,
-                          size: 26,
-                        ),
-                        title: Text(
-                          'وضع التباين العالي',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontSize: 17,
-                            fontWeight: FontWeight.w800,
+                      MergeSemantics(
+                        child: SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          secondary: ExcludeSemantics(
+                            child: Icon(
+                              Icons.visibility_rounded,
+                              color: scheme.primary,
+                              size: 26,
+                            ),
                           ),
-                        ),
-                        subtitle: Text(
-                          'خلفية سوداء داكنة مع نص أبيض وأزرار صفراء بحدود واضحة لضعاف البصر.',
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            fontSize: 14,
+                          title: Text(
+                            'وضع التباين العالي',
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontSize: 17,
+                              fontWeight: FontWeight.w800,
+                            ),
                           ),
+                          subtitle: Text(
+                            'خلفية سوداء داكنة مع نص أبيض وأزرار صفراء بحدود واضحة لضعاف البصر.',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontSize: 14,
+                            ),
+                          ),
+                          value: _settings.isHighContrast,
+                          onChanged: _toggleHighContrast,
                         ),
-                        value: _settings.isHighContrast,
-                        onChanged: _toggleHighContrast,
                       ),
                     ],
                   ),
@@ -328,7 +358,95 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                 const SizedBox(height: 24),
 
-                // 4. عن تطبيق بصيرة (يعرض الشعار الرسمي وحوار التعريف)
+                // 4. دليل الأوامر الصوتية (عرض مكتوب وقراءة صوتية لجميع الأوامر)
+                Semantics(
+                  button: true,
+                  label: 'دليل الأوامر الصوتية',
+                  hint:
+                      'يعرض ويقرأ جميع الأوامر الصوتية المتاحة للتنقل والتحكم في بصيرة',
+                  excludeSemantics: true,
+                  onTap: () => VoiceGuideSheet.show(context),
+                  child: Material(
+                    color: scheme.surface,
+                    borderRadius: BorderRadius.circular(AppConstants.radius),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(AppConstants.radius),
+                      onTap: () => VoiceGuideSheet.show(context),
+                      child: Container(
+                        padding: const EdgeInsets.all(16),
+                        decoration: BoxDecoration(
+                          borderRadius:
+                              BorderRadius.circular(AppConstants.radius),
+                          border: Border.all(
+                            color: extras.isHighContrast
+                                ? scheme.primary
+                                : scheme.secondary,
+                            width: extras.interactiveBorderWidth,
+                          ),
+                        ),
+                        child: Row(
+                          children: [
+                            Container(
+                              width: 52,
+                              height: 52,
+                              decoration: BoxDecoration(
+                                color: extras.surfaceElevated,
+                                borderRadius: BorderRadius.circular(14),
+                                border: Border.all(
+                                  color: extras.isHighContrast
+                                      ? scheme.primary
+                                      : scheme.outline,
+                                ),
+                              ),
+                              child: Icon(
+                                Icons.record_voice_over_rounded,
+                                color: theme.brightness == Brightness.light
+                                    ? scheme.secondary
+                                    : scheme.primary,
+                                size: 28,
+                              ),
+                            ),
+                            const SizedBox(width: 14),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'دليل الأوامر الصوتية',
+                                    style:
+                                        theme.textTheme.titleMedium?.copyWith(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'استعرض الأوامر المكتوبة أو استمع إليها بالصوت',
+                                    style:
+                                        theme.textTheme.bodyMedium?.copyWith(
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            Icon(
+                              Icons.arrow_forward_ios_rounded,
+                              color: theme.brightness == Brightness.light
+                                  ? scheme.secondary
+                                  : scheme.primary,
+                              size: 20,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
+                const SizedBox(height: 16),
+
+                // 5. عن تطبيق بصيرة (يعرض الشعار الرسمي وحوار التعريف)
                 Semantics(
                   button: true,
                   label: 'عن تطبيق ${AppConstants.appName}',
@@ -400,6 +518,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
         );
       },
+      ),
     );
   }
 }
@@ -605,7 +724,9 @@ class _EditHelpMessageDialogState extends State<_EditHelpMessageDialog> {
   void _submit() {
     final text = _ctrl.text.trim();
     if (text.isEmpty) {
-      setState(() => _errorText = 'يرجى كتابة نص لرسالة العون.');
+      const msg = 'يرجى كتابة نص لرسالة العون.';
+      setState(() => _errorText = msg);
+      TtsHapticService.instance.feedback(msg, kind: HapticKind.warning);
       return;
     }
     Navigator.of(context, rootNavigator: true).pop<String>(text);
@@ -652,12 +773,15 @@ class _EditHelpMessageDialogState extends State<_EditHelpMessageDialog> {
             ),
             if (_errorText != null) ...[
               const SizedBox(height: 8),
-              Text(
-                _errorText!,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: scheme.error,
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w700,
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _errorText!,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.error,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
             ],

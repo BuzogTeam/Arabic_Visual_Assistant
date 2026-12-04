@@ -16,14 +16,19 @@ import 'core/services/edge_vision_service.dart';
 import 'core/services/family_help_service.dart';
 import 'core/services/offline_voice_command_service.dart';
 import 'core/services/tts_haptic_service.dart';
+import 'features/cloud_ai/presentation/cloud_ask_screen.dart';
 import 'features/family/data/family_remote_repository.dart';
 import 'features/family/data/services/incoming_call_bridge.dart';
+import 'features/family/presentation/family_circle_screen.dart';
 import 'features/family/presentation/family_helper_dashboard_screen.dart';
 import 'features/family/presentation/helper_live_video_screen.dart';
 import 'features/family/presentation/incoming_help_request_sheet.dart';
 import 'features/home/presentation/home_screen.dart';
+import 'features/settings/presentation/settings_screen.dart';
 import 'features/splash/presentation/splash_screen.dart';
+import 'features/vision/presentation/live_vision_screen.dart';
 import 'firebase_options.dart';
+import 'services/voice_command_router.dart';
 import 'theme/app_theme.dart';
 
 class _PendingIncomingCall {
@@ -589,10 +594,77 @@ class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _settings.addListener(_syncSystemBars);
     _syncSystemBars();
+    _configureGlobalVoiceNavigation();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkDeepLink(
           WidgetsBinding.instance.platformDispatcher.defaultRouteName);
     });
+  }
+
+  void _configureGlobalVoiceNavigation() {
+    VoiceCommandRouter.instance.configureNavigation(
+      onNavigate: (request) async {
+        final nav = ShiraaApp.navigatorKey.currentState;
+        if (nav == null) return false;
+
+        final Widget? screen;
+        switch (request.destination) {
+          case VoiceScreenId.explore:
+            screen = LiveVisionScreen(autoStartScan: request.autoAction);
+            break;
+          case VoiceScreenId.aiAssistant:
+            final initialAction = switch (request.cloudInitialMode) {
+              'describeScene' => CloudInitialAction.describeScene,
+              'readText' => CloudInitialAction.readText,
+              _ => CloudInitialAction.none,
+            };
+            screen = CloudAskScreen(initialAction: initialAction);
+            break;
+          case VoiceScreenId.familyCircle:
+            screen = FamilyCircleScreen(autoSendHelp: request.autoAction);
+            break;
+          case VoiceScreenId.settings:
+            screen = const SettingsScreen();
+            break;
+          case VoiceScreenId.home:
+            if (nav.canPop()) {
+              nav.popUntil((route) => route.isFirst);
+              return true;
+            }
+            return false;
+          case VoiceScreenId.other:
+            screen = null;
+            break;
+        }
+
+        if (screen == null) return false;
+        final route = MaterialPageRoute<void>(builder: (_) => screen!);
+        if (nav.canPop()) {
+          unawaited(nav.pushReplacement(route));
+        } else {
+          unawaited(
+            nav.push(route).then((_) {
+              if (mounted &&
+                  ShiraaApp.navigatorKey.currentContext != null &&
+                  VoiceCommandRouter.instance.activeScreenId ==
+                      VoiceScreenId.home) {
+                TtsHapticService.instance.speak('الشاشة الرئيسية في بصيرة');
+              }
+            }),
+          );
+        }
+        return true;
+      },
+      onBack: ({required bool toHome}) async {
+        final nav = ShiraaApp.navigatorKey.currentState;
+        if (nav == null || !nav.canPop()) return false;
+        if (toHome) {
+          nav.popUntil((route) => route.isFirst);
+          return true;
+        }
+        return await nav.maybePop();
+      },
+    );
   }
 
   void _syncSystemBars() {

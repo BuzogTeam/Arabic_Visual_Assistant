@@ -258,50 +258,60 @@ class _FamilyHelperDashboardScreenState
                 FamilyCard(
                   child: Row(
                     children: [
-                      Container(
-                        width: 44,
-                        height: 44,
-                        decoration: BoxDecoration(
-                          color: extras.surfaceElevated,
-                          borderRadius: BorderRadius.circular(12),
-                        ),
-                        child: Icon(
-                          Icons.badge_outlined,
-                          color: scheme.primary,
-                          size: 24,
+                      ExcludeSemantics(
+                        child: Container(
+                          width: 44,
+                          height: 44,
+                          decoration: BoxDecoration(
+                            color: extras.surfaceElevated,
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(
+                            Icons.badge_outlined,
+                            color: scheme.primary,
+                            size: 24,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 12),
                       Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'اسمك الظاهر للكفيف',
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                fontSize: 14,
+                        child: MergeSemantics(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'اسمك الظاهر عند المساعدة',
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontSize: 14,
+                                ),
                               ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              _service.helperName,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                fontSize: 18,
-                                fontWeight: FontWeight.w800,
+                              const SizedBox(height: 2),
+                              Text(
+                                _service.helperName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.titleMedium?.copyWith(
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.w800,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
-                      TextButton(
-                        style: TextButton.styleFrom(
-                          foregroundColor: scheme.primary,
-                          minimumSize: const Size(48, FamilyDesign.minTapTarget),
+                      Semantics(
+                        button: true,
+                        label: 'تعديل اسمك الظاهر عند المساعدة',
+                        excludeSemantics: true,
+                        child: TextButton(
+                          style: TextButton.styleFrom(
+                            foregroundColor: scheme.primary,
+                            minimumSize:
+                                const Size(48, FamilyDesign.minTapTarget),
+                          ),
+                          onPressed: _editHelperNameDialog,
+                          child: const Text('تعديل'),
                         ),
-                        onPressed: _editHelperNameDialog,
-                        child: const Text('تعديل'),
                       ),
                     ],
                   ),
@@ -432,7 +442,7 @@ class _RequestCard extends StatelessWidget {
       case HelpRequestStatus.pending:
         return 'بانتظار الاستجابة';
       case HelpRequestStatus.accepted:
-        return 'بانتظار موافقة الكفيف';
+        return 'بانتظار الموافقة';
       case HelpRequestStatus.blindApproved:
       case HelpRequestStatus.connected:
         return 'جلسة جارية';
@@ -489,39 +499,43 @@ class _RequestCard extends StatelessWidget {
           Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                width: 44,
-                height: 44,
-                decoration: BoxDecoration(
-                  color: BasiraThemeExtras.of(context).surfaceElevated,
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Icon(
-                  effectiveStatus == HelpRequestStatus.pending
-                      ? Icons.notifications_active_outlined
-                      : Icons.support_agent_outlined,
-                  color: statusColor,
-                  size: 24,
+              ExcludeSemantics(
+                child: Container(
+                  width: 44,
+                  height: 44,
+                  decoration: BoxDecoration(
+                    color: BasiraThemeExtras.of(context).surfaceElevated,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Icon(
+                    effectiveStatus == HelpRequestStatus.pending
+                        ? Icons.notifications_active_outlined
+                        : Icons.support_agent_outlined,
+                    color: statusColor,
+                    size: 24,
+                  ),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      typeText,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w800,
+                child: MergeSemantics(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        typeText,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                        ),
                       ),
-                    ),
-                    const SizedBox(height: 6),
-                    FamilyStatusBadge(
-                      label: statusText,
-                      color: statusColor,
-                    ),
-                  ],
+                      const SizedBox(height: 6),
+                      FamilyStatusBadge(
+                        label: statusText,
+                        color: statusColor,
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -575,7 +589,9 @@ class _EditHelperNameDialogState extends State<_EditHelperNameDialog> {
   void _submit() {
     final name = _ctrl.text.trim();
     if (name.isEmpty) {
-      setState(() => _errorText = 'يرجى إدخال اسم صحيح.');
+      const msg = 'يرجى إدخال اسم صحيح.';
+      setState(() => _errorText = msg);
+      TtsHapticService.instance.feedback(msg, kind: HapticKind.warning);
       return;
     }
     Navigator.of(context, rootNavigator: true).pop<String>(name);
@@ -591,7 +607,7 @@ class _EditHelperNameDialogState extends State<_EditHelperNameDialog> {
         borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
         side: BorderSide(color: FamilyDesign.subtleBorder(context)),
       ),
-      title: const Text('اسمك الظاهر للكفيف'),
+      title: const Text('اسمك الظاهر عند المساعدة'),
       content: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -607,11 +623,14 @@ class _EditHelperNameDialogState extends State<_EditHelperNameDialog> {
             ),
             if (_errorText != null) ...[
               const SizedBox(height: 10),
-              Text(
-                _errorText!,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: scheme.error,
-                  fontSize: 15,
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _errorText!,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.error,
+                    fontSize: 15,
+                  ),
                 ),
               ),
             ],
@@ -664,9 +683,11 @@ class _JoinFamilyCodeDialogState extends State<_JoinFamilyCodeDialog> {
   void _submit() {
     final code = FamilyHelpService.normalizeInviteCode(_ctrl.text);
     if (code.length < 4) {
+      const msg = 'يرجى إدخال رمز دعوة صحيح (4 أحرف أو أرقام على الأقل).';
       setState(() {
-        _errorText = 'يرجى إدخال رمز دعوة صحيح (4 أحرف أو أرقام على الأقل).';
+        _errorText = msg;
       });
+      TtsHapticService.instance.feedback(msg, kind: HapticKind.warning);
       return;
     }
     Navigator.of(context, rootNavigator: true).pop<String>(code);
@@ -712,11 +733,14 @@ class _JoinFamilyCodeDialogState extends State<_JoinFamilyCodeDialog> {
             ),
             if (_errorText != null) ...[
               const SizedBox(height: 10),
-              Text(
-                _errorText!,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: scheme.error,
-                  fontSize: 15,
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _errorText!,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.error,
+                    fontSize: 15,
+                  ),
                 ),
               ),
             ],

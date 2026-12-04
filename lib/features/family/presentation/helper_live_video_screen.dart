@@ -168,7 +168,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
                       )
                     : FamilyLoadingCard(
                         message: callService.usingTcpCloudProxy
-                            ? 'جارٍ الاتصال عبر الوسيط السحابي الآمن (منفذ 443) لاستقبال بث ${widget.blindUserName}…'
+                            ? 'جارٍ تأمين الاتصال لاستقبال بث ${widget.blindUserName}…'
                             : 'جارٍ استقبال بث كاميرا ${widget.blindUserName}…',
                       ),
               ),
@@ -252,6 +252,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
                             : Icons.mic_rounded,
                         label: _isMuted ? 'تشغيل الصوت' : 'كتم الصوت',
                         hint: 'يكتم أو يشغّل الميكروفون',
+                        toggled: _isMuted,
                         background:
                             _isMuted ? scheme.primary : extras.surfaceElevated,
                         foreground:
@@ -267,6 +268,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
                             : Icons.flashlight_off_rounded,
                         label: _isTorchOn ? 'إطفاء الفلاش' : 'تشغيل الفلاش',
                         hint: 'يتحكم في فلاش كاميرا الكفيف',
+                        toggled: _isTorchOn,
                         background: _isTorchOn
                             ? scheme.primary
                             : extras.surfaceElevated,
@@ -306,6 +308,7 @@ class _ControlButton extends StatelessWidget {
     required this.background,
     required this.foreground,
     required this.onPressed,
+    this.toggled,
   });
 
   final IconData icon;
@@ -314,12 +317,14 @@ class _ControlButton extends StatelessWidget {
   final Color background;
   final Color foreground;
   final VoidCallback? onPressed;
+  final bool? toggled;
 
   @override
   Widget build(BuildContext context) {
     return Semantics(
       button: true,
       enabled: onPressed != null,
+      toggled: toggled,
       label: label,
       hint: hint,
       excludeSemantics: true,

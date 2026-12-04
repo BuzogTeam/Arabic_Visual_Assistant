@@ -41,6 +41,8 @@ class BasiraBrandColors {
   static const Color lightOnSurfaceVariant = Color(0xFF334155);
   static const Color lightOutline = Color(0xFFCBD5E1);
   static const Color lightError = Color(0xFFDC2626);
+  static const Color lightSuccess = Color(0xFF0F766E);
+  static const Color lightDangerText = Color(0xFFB91C1C);
 
   // وضع التباين العالي لضعاف البصر
   static const Color highContrastBackground = Color(0xFF121212);
@@ -185,8 +187,8 @@ class AppTheme {
 
   static const BasiraThemeExtras lightExtras = BasiraThemeExtras(
     isHighContrast: false,
-    // نستخدم الأزرق الليلي أو التركوازي الداكن للنصوص الصغيرة لضمان تباين ≥ 4.5:1 على الأبيض.
-    success: BasiraBrandColors.turquoise,
+    // نستخدم درجة تركوازي داكنة (#0F766E) تحقق تباين ≥ 5.4:1 مع الأبيض في أزرار النجاح.
+    success: BasiraBrandColors.lightSuccess,
     onSuccess: BasiraBrandColors.pureWhite,
     surfaceElevated: BasiraBrandColors.lightSurfaceElevated,
     subtleText: BasiraBrandColors.lightOnSurfaceVariant,

@@ -72,9 +72,11 @@ class _BlindCameraConsentScreenState extends State<BlindCameraConsentScreen> {
       },
       onError: (Object _) {
         if (!mounted) return;
+        const msg = 'تعذر متابعة حالة الطلب حالياً.';
         setState(() {
-          _errorMessage = 'تعذر متابعة حالة الطلب حالياً.';
+          _errorMessage = msg;
         });
+        _tts.feedback(msg, kind: HapticKind.warning);
       },
     );
   }
@@ -100,10 +102,12 @@ class _BlindCameraConsentScreenState extends State<BlindCameraConsentScreen> {
       );
     } catch (_) {
       if (!mounted) return;
+      const msg = 'تعذر بدء المكالمة. حاول مرة أخرى.';
       setState(() {
         _submitting = false;
-        _errorMessage = 'تعذر بدء المكالمة. حاول مرة أخرى.';
+        _errorMessage = msg;
       });
+      _tts.feedback(msg, kind: HapticKind.warning);
     }
   }
 
@@ -161,34 +165,39 @@ class _BlindCameraConsentScreenState extends State<BlindCameraConsentScreen> {
                         const Spacer(),
                         Semantics(
                           liveRegion: true,
-                          child: FamilyCard(
-                            borderColor: BasiraThemeExtras.of(context)
-                                .success
-                                .withValues(alpha: 0.6),
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 20,
-                              vertical: 24,
-                            ),
-                            child: Column(
-                              children: [
-                                Icon(
-                                  Icons.videocam_outlined,
-                                  color: BasiraThemeExtras.of(context).success,
-                                  size: 48,
-                                ),
-                                const SizedBox(height: 14),
-                                Text(
-                                  'استجاب $_helperName لطلبك',
-                                  textAlign: TextAlign.center,
-                                  style: theme.textTheme.titleLarge,
-                                ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  'هل توافق على فتح الكاميرا الخلفية وبدء المكالمة الصوتية؟',
-                                  textAlign: TextAlign.center,
-                                  style: theme.textTheme.bodyMedium,
-                                ),
-                              ],
+                          child: MergeSemantics(
+                            child: FamilyCard(
+                              borderColor: BasiraThemeExtras.of(context)
+                                  .success
+                                  .withValues(alpha: 0.6),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 20,
+                                vertical: 24,
+                              ),
+                              child: Column(
+                                children: [
+                                  ExcludeSemantics(
+                                    child: Icon(
+                                      Icons.videocam_outlined,
+                                      color:
+                                          BasiraThemeExtras.of(context).success,
+                                      size: 48,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  Text(
+                                    'استجاب $_helperName لطلبك',
+                                    textAlign: TextAlign.center,
+                                    style: theme.textTheme.titleLarge,
+                                  ),
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    'هل توافق على فتح الكاميرا الخلفية وبدء المكالمة الصوتية؟',
+                                    textAlign: TextAlign.center,
+                                    style: theme.textTheme.bodyMedium,
+                                  ),
+                                ],
+                              ),
                             ),
                           ),
                         ),
@@ -200,7 +209,7 @@ class _BlindCameraConsentScreenState extends State<BlindCameraConsentScreen> {
                         const SizedBox(height: FamilyDesign.sectionGap),
                         FamilyActionButton(
                           icon: Icons.videocam_rounded,
-                          label: 'موافقة وبدء مشاركة الكاميرا',
+                          label: 'موافق، افتح الكاميرا',
                           hint:
                               'يفتح الكاميرا الخلفية ويبدأ المكالمة الصوتية مع $_helperName',
                           tone: FamilyButtonTone.success,

@@ -669,6 +669,82 @@ class FamilyHelpService extends ChangeNotifier {
     return _sendLocalQuickHelp(to: to);
   }
 
+  /// إرسال الموقع الجغرافي الحالي إلى دائرة العائلة (عبر السحابة أو رسالة نصية أو مشاركة).
+  Future<QuickHelpResult> sendMyLocation({FamilyMember? to}) async {
+    final locationLink = await _tryGetLocationLink();
+    if (locationLink == null) {
+      return const QuickHelpResult(
+        QuickHelpOutcome.failed,
+        'تعذر تحديد موقعك الحالي. تأكد من تفعيل خدمة الموقع ومنح الإذن للتطبيق.',
+      );
+    }
+
+    final message = 'موقعي الحالي عبر تطبيق ${AppConstants.appName}: $locationLink';
+
+    // 1) إرسال فوري عبر إشعار سحابي لدائرة العائلة المتاحة إن وُجدت.
+    if (_uid != null && _familyId != null) {
+      try {
+        final String? targetUid = (to != null && to.isCloud) ? to.id : null;
+        final targets = await _repo.getAvailableFamilyMemberTargets(
+          _familyId!,
+          excludeUid: _uid,
+          targetMemberId: targetUid,
+        );
+        if (targets.uids.isNotEmpty || targets.subscriptionIds.isNotEmpty) {
+          final locationId = 'loc_${DateTime.now().millisecondsSinceEpoch}';
+          await _repo.sendPushNotification(
+            targetExternalIds: targets.uids,
+            targetSubscriptionIds: targets.subscriptionIds,
+            title: 'مشاركة الموقع الحالي 📍',
+            message: to != null ? '$message (موجه إلى ${to.name})' : message,
+            collapseId: locationId,
+            requestId: locationId,
+            notificationType: 'location_share',
+            callerName: _helperName,
+            familyId: _familyId,
+          );
+          return const QuickHelpResult(
+            QuickHelpOutcome.sent,
+            'تم إرسال موقعك الحالي إلى أفراد العائلة بنجاح.',
+          );
+        }
+      } catch (e) {
+        debugPrint('Cloud sendMyLocation failed: $e');
+      }
+    }
+
+    // 2) بديل محلي عبر رسالة نصية لأول فرد عائلة لديه رقم هاتف.
+    final phoneCandidates =
+        _localMembers.where((m) => m.phone.trim().isNotEmpty).toList();
+    if (phoneCandidates.isNotEmpty) {
+      final target = (to != null && to.phone.trim().isNotEmpty)
+          ? to
+          : phoneCandidates.first;
+      final opened = await messageMember(target, message);
+      if (opened) {
+        return QuickHelpResult(
+          QuickHelpOutcome.sent,
+          'تم تجهيز رسالة بموقعك الحالي إلى ${target.name}. اضغط إرسال.',
+        );
+      }
+    }
+
+    // 3) بديل أخير: نافذة المشاركة النظامية.
+    try {
+      await Share.share(message);
+      return const QuickHelpResult(
+        QuickHelpOutcome.sent,
+        'تم فتح نافذة مشاركة موقعك الحالي.',
+      );
+    } catch (e) {
+      debugPrint('Share location fallback failed: $e');
+      return const QuickHelpResult(
+        QuickHelpOutcome.failed,
+        'تعذر مشاركة الموقع حالياً.',
+      );
+    }
+  }
+
   /// قبول طلب المساعدة (يُنفَّذ من جهاز فرد العائلة) — ذري عبر Transaction.
   Future<HelpRequestModel?> acceptHelpRequest(String requestId) async {
     unawaited(IncomingCallBridge.instance.dismissIncomingCall(requestId));

@@ -150,9 +150,15 @@ class FamilyStatusBadge extends StatelessWidget {
     final scheme = theme.colorScheme;
     final extras = BasiraThemeExtras.of(context);
     final isLight = theme.brightness == Brightness.light;
-    // في الوضع الفاتح نستخدم #0F2942 للنص الصغير إذا كان اللون تركوازياً للحفاظ على تباين ≥ 4.5:1.
-    final textColor =
-        isLight && color == scheme.secondary ? scheme.onSurface : color;
+    // في الوضع الفاتح نضمن تبايناً ≥ 4.5:1 للنصوص الصغيرة في الشارات (التركوازي والخطر).
+    final Color textColor;
+    if (isLight && color == scheme.secondary) {
+      textColor = scheme.onSurface;
+    } else if (isLight && color == scheme.error) {
+      textColor = BasiraBrandColors.lightDangerText;
+    } else {
+      textColor = color;
+    }
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
@@ -253,13 +259,14 @@ class FamilyActionButton extends StatelessWidget {
             : FamilyDesign.subtleBorder(context);
         break;
       case FamilyButtonTone.danger:
+        final isLight = theme.brightness == Brightness.light;
         bg = extras.isHighContrast
             ? scheme.surface
-            : scheme.error.withValues(alpha: 0.14);
-        fg = scheme.error;
+            : scheme.error.withValues(alpha: isLight ? 0.10 : 0.14);
+        fg = isLight ? BasiraBrandColors.lightDangerText : scheme.error;
         border = extras.isHighContrast
             ? scheme.error
-            : scheme.error.withValues(alpha: 0.6);
+            : fg.withValues(alpha: 0.65);
         break;
       case FamilyButtonTone.success:
         bg = extras.success;
@@ -388,26 +395,31 @@ class FamilyLoadingCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return FamilyCard(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          SizedBox(
-            width: 36,
-            height: 36,
-            child: CircularProgressIndicator(
-              strokeWidth: 3.5,
-              color: theme.colorScheme.primary,
+    return Semantics(
+      liveRegion: true,
+      label: message,
+      excludeSemantics: true,
+      child: FamilyCard(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 36,
+              height: 36,
+              child: CircularProgressIndicator(
+                strokeWidth: 3.5,
+                color: theme.colorScheme.primary,
+              ),
             ),
-          ),
-          const SizedBox(height: 16),
-          Text(
-            message,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyLarge,
-          ),
-        ],
+            const SizedBox(height: 16),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyLarge,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -437,26 +449,35 @@ class FamilyEmptyCard extends StatelessWidget {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Container(
-            width: 56,
-            height: 56,
-            decoration: BoxDecoration(
-              color: extras.surfaceElevated,
-              borderRadius: BorderRadius.circular(16),
+          MergeSemantics(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                ExcludeSemantics(
+                  child: Container(
+                    width: 56,
+                    height: 56,
+                    decoration: BoxDecoration(
+                      color: extras.surfaceElevated,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: Icon(icon, size: 28, color: extras.subtleText),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  title,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium,
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  subtitle,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodyMedium,
+                ),
+              ],
             ),
-            child: Icon(icon, size: 28, color: extras.subtleText),
-          ),
-          const SizedBox(height: 14),
-          Text(
-            title,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.titleMedium,
-          ),
-          const SizedBox(height: 6),
-          Text(
-            subtitle,
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium,
           ),
           if (action != null) ...[
             const SizedBox(height: 16),

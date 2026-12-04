@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
 
-import '../../../core/services/offline_voice_command_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../core/widgets/accessible_widgets.dart';
 import '../../../core/widgets/voice_command_scope.dart';
+import '../../../services/voice_command_router.dart';
 import '../../../theme/app_theme.dart';
 import '../../cloud_ai/presentation/cloud_ask_screen.dart';
 import '../../family/presentation/family_circle_screen.dart';
@@ -40,42 +40,6 @@ class _HomeScreenState extends State<HomeScreen> {
     TtsHapticService.instance.speak('الشاشة الرئيسية في بصيرة');
   }
 
-  Map<VoiceCommand, VoiceAction> get _voiceHandlers =>
-      <VoiceCommand, VoiceAction>{
-        VoiceCommand.exploreSurroundings: () {
-          _open(const LiveVisionScreen(autoStartScan: true));
-        },
-        VoiceCommand.sendHelp: () {
-          _open(const FamilyCircleScreen(autoSendHelp: true));
-        },
-        VoiceCommand.callFamily: () {
-          _open(const FamilyCircleScreen(autoSendHelp: true));
-        },
-        VoiceCommand.openFamily: () {
-          _open(const FamilyCircleScreen(
-            announceOnOpen:
-                'تم فتح صفحة مساعدة العائلة، قل: مساعدة، أو: اتصال',
-          ));
-        },
-        VoiceCommand.readText: () {
-          _open(
-              const CloudAskScreen(initialAction: CloudInitialAction.readText));
-        },
-        VoiceCommand.describeScene: () {
-          _open(const CloudAskScreen(
-              initialAction: CloudInitialAction.describeScene));
-        },
-        VoiceCommand.stopAll: () async {
-          await TtsHapticService.instance.stop();
-        },
-        VoiceCommand.goBack: () {
-          TtsHapticService.instance.speak('أنت في الشاشة الرئيسية بالفعل.');
-        },
-        VoiceCommand.goHome: () {
-          TtsHapticService.instance.speak('أنت في الشاشة الرئيسية بالفعل.');
-        },
-      };
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -83,9 +47,12 @@ class _HomeScreenState extends State<HomeScreen> {
     final extras = BasiraThemeExtras.of(context);
 
     return VoiceCommandScope(
-      handlers: _voiceHandlers,
+      screenId: VoiceScreenId.home,
+      screenTitle: 'الشاشة الرئيسية',
       helpText:
-          'الأوامر المتاحة: كشف أو أمامي لاستكشاف المحيط، مساعدة أو اتصل للعائلة، وصف أو اقرأ للمساعد الذكي، توقف لإيقاف الصوت، أو تعليمات.',
+          'أنت في الشاشة الرئيسية. يمكنك أن تقول: استكشاف المحيط أو الطريق، '
+          'المساعد الذكي أو وصف، العائلة أو طوارئ، الإعدادات، '
+          'تباين عالي، وضع ليلي، وضع نهاري، أو توقف لإيقاف الصوت فوراً.',
       child: Scaffold(
         backgroundColor: theme.scaffoldBackgroundColor,
         body: SafeArea(

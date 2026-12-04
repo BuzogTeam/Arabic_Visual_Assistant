@@ -205,32 +205,37 @@ class BaseeraLogoHeader extends StatelessWidget {
         ),
         const SizedBox(width: 14),
         Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(
-                AppConstants.appName,
-                style: theme.textTheme.headlineMedium?.copyWith(
-                  fontSize: 26,
-                  fontWeight: FontWeight.w800,
-                  color: isLight ? scheme.primary : scheme.onSurface,
-                  height: 1.15,
-                ),
+          child: Semantics(
+            header: true,
+            child: MergeSemantics(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    AppConstants.appName,
+                    style: theme.textTheme.headlineMedium?.copyWith(
+                      fontSize: 26,
+                      fontWeight: FontWeight.w800,
+                      color: isLight ? scheme.primary : scheme.onSurface,
+                      height: 1.15,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    AppConstants.appTagline,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                      // على الوضع الفاتح نستخدم #334155 / #0F2942 وليس #0D9488 للنص الصغير.
+                      color: extras.subtleText,
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 2),
-              Text(
-                AppConstants.appTagline,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w600,
-                  // على الوضع الفاتح نستخدم #334155 / #0F2942 وليس #0D9488 للنص الصغير.
-                  color: extras.subtleText,
-                ),
-              ),
-            ],
+            ),
           ),
         ),
         if (onSettingsTap != null)

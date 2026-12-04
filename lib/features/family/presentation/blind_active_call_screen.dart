@@ -52,7 +52,7 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
         TtsHapticService.instance.speak(
-          'جارٍ الاتصال بالمساعدة المباشرة. يمكنك الضغط على زر اطلب مساعدة الذكاء الاصطناعي الآن في أي وقت.',
+          'جارٍ الاتصال بالمساعدة المباشرة. يمكنك الضغط على زر اسأل المساعد الذكي الآن في أي وقت.',
         );
       });
     }
@@ -119,7 +119,7 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
         return 'البث المباشر نشط — الكاميرا الخلفية تعمل الآن';
       case CallConnectionState.reconnecting:
         return _service.callService.usingTcpCloudProxy
-            ? 'جارٍ الاتصال عبر الوسيط السحابي الآمن (منفذ 443)…'
+            ? 'جارٍ تأمين الاتصال الصوتي والمرئي…'
             : 'جارٍ إعادة الاتصال…';
       case CallConnectionState.disconnected:
         return 'تم إنهاء المكالمة';
@@ -197,6 +197,7 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
                       Semantics(
                         liveRegion: true,
                         label: 'حالة الاتصال مع $helperName: $statusText',
+                        excludeSemantics: true,
                         child: FamilyCard(
                           borderColor: statusColor.withValues(alpha: 0.45),
                           padding: const EdgeInsets.symmetric(
@@ -241,7 +242,7 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
                       if (_connState != CallConnectionState.connected) ...[
                         FamilyActionButton(
                           icon: Icons.auto_awesome_rounded,
-                          label: 'اطلب مساعدة الذكاء الاصطناعي الآن',
+                          label: 'اسأل المساعد الذكي الآن',
                           subtitle: 'يلغي الاتصال المعلق ويفتح المساعد الذكي فوراً',
                           hint:
                               'يلغي الاتصال المعلق وينقلك فوراً إلى المساعد الذكي',

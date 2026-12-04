@@ -1,36 +1,63 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../../services/voice_command_router.dart';
+import '../../theme/app_theme.dart';
 import '../constants/app_constants.dart';
 import '../services/offline_voice_command_service.dart';
-import '../../theme/app_theme.dart';
+import 'voice_guide_sheet.dart';
 
 /// يلفّ شاشة كاملة (Scaffold) ويضيف لها:
-///  - زر ميكروفون عائم ضخم أسفل الشاشة.
+///  - زر ميكروفون عائم ضخم أسفل الشاشة بجانبه زر الدليل الصوتي السياقي.
 ///  - تفعيل الأوامر بالضغط المطوّل على أي مكان فارغ.
 ///  - مؤشر موجة صوتية أثناء الاستماع.
-///  - تسجيل أوامر الشاشة في [OfflineVoiceCommandService] وإلغاؤها عند الإغلاق.
+///  - تسجيل أوامر الشاشة ودليلها السياقي في [VoiceCommandRouter] وإلغاؤها عند الإغلاق.
 class VoiceCommandScope extends StatefulWidget {
   const VoiceCommandScope({
     super.key,
     required this.child,
-    required this.handlers,
-    required this.helpText,
+    this.screenId = VoiceScreenId.other,
+    this.screenTitle = AppConstants.appName,
+    this.handlers = const <VoiceCommandIntent, VoiceCommandCallback>{},
+    this.guideItems = const <VoiceGuideItem>[],
+    this.helpText = '',
+    this.onBeforeLeave,
+    this.onInterrupt,
     this.showMicBar = true,
+    this.showGuideButton = true,
   });
 
   /// الشاشة (عادة Scaffold).
   final Widget child;
 
-  /// الأوامر التي تدعمها هذه الشاشة ودوال تنفيذها.
-  final Map<VoiceCommand, VoiceAction> handlers;
+  /// معرف الشاشة النشطة لتفعيل التوجيه العالمي السليم والدليل السياقي.
+  final VoiceScreenId screenId;
 
-  /// نص يُنطق عند قول "تعليمات" أو "الأوامر" أو "ماذا أقول" داخل هذه الشاشة.
+  /// الاسم المقروء للشاشة الحالية داخل الدليل الصوتي السياقي.
+  final String screenTitle;
+
+  /// الأوامر السياقية التي تدعمها هذه الشاشة ودوال تنفيذها.
+  final Map<VoiceCommandIntent, VoiceCommandCallback> handlers;
+
+  /// قائمة الأوامر السياقية المعروضة في الدليل الصوتي لهذه الشاشة.
+  final List<VoiceGuideItem> guideItems;
+
+  /// نص مخصص يُنطق عند قول "دليل الأوامر" أو "تعليمات" أو "ماذا أقول" داخل هذه الشاشة.
   final String helpText;
 
-  /// إظهار زر الميكروفون العائم أسفل الشاشة (يمكن إخفاؤه في شاشات تحتوي زراً صوتياً خاصاً بها).
+  /// دالة تنظيف اختيارية تُستدعى قبل مغادرة الشاشة عبر أمر تنقل صوتي.
+  final VoiceCommandCallback? onBeforeLeave;
+
+  /// دالة اختيارية تُستدعى عند أمر الإيقاف الفوري (بجانب `tts.stop()`).
+  final VoiceCommandCallback? onInterrupt;
+
+  /// إظهار شريط الميكروفون والدليل الصوتي أسفل الشاشة.
   final bool showMicBar;
+
+  /// إظهار زر الدليل الصوتي السياقي بجانب زر الميكروفون.
+  final bool showGuideButton;
 
   @override
   State<VoiceCommandScope> createState() => _VoiceCommandScopeState();
@@ -43,18 +70,36 @@ class _VoiceCommandScopeState extends State<VoiceCommandScope> {
   @override
   void initState() {
     super.initState();
-    _service.registerScope(this, widget.handlers, widget.helpText);
+    _service.registerScreen(
+      owner: this,
+      screenId: widget.screenId,
+      screenTitle: widget.screenTitle,
+      handlers: widget.handlers,
+      guideItems: widget.guideItems,
+      spokenGuide: widget.helpText,
+      onBeforeLeave: widget.onBeforeLeave,
+      onInterrupt: widget.onInterrupt,
+    );
   }
 
   @override
   void didUpdateWidget(covariant VoiceCommandScope oldWidget) {
     super.didUpdateWidget(oldWidget);
-    _service.updateScope(this, widget.handlers, widget.helpText);
+    _service.updateScreen(
+      owner: this,
+      screenId: widget.screenId,
+      screenTitle: widget.screenTitle,
+      handlers: widget.handlers,
+      guideItems: widget.guideItems,
+      spokenGuide: widget.helpText,
+      onBeforeLeave: widget.onBeforeLeave,
+      onInterrupt: widget.onInterrupt,
+    );
   }
 
   @override
   void dispose() {
-    _service.unregisterScope(this);
+    _service.unregisterScreen(this);
     super.dispose();
   }
 
@@ -70,7 +115,7 @@ class _VoiceCommandScopeState extends State<VoiceCommandScope> {
         child: Column(
           children: [
             Expanded(
-              // الزر يتولى هامش الأمان السفلي عند عرضه، فنزيله من الشاشة المحتواة لتفادي تكراره.
+              // الشريط السفلي يتولى هامش الأمان السفلي عند عرضه، فنزيله من الشاشة المحتواة لتفادي تكراره.
               child: widget.showMicBar
                   ? MediaQuery.removePadding(
                       context: context,
@@ -85,14 +130,219 @@ class _VoiceCommandScopeState extends State<VoiceCommandScope> {
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(
                     AppConstants.screenPadding,
-                    8,
+                    6,
                     AppConstants.screenPadding,
                     12,
                   ),
-                  child: _MicButton(service: _service),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (widget.showGuideButton)
+                        _VoiceGuideHintBanner(
+                          service: _service,
+                          onTap: () => VoiceGuideSheet.show(context),
+                        ),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          Expanded(child: _MicButton(service: _service)),
+                          if (widget.showGuideButton) ...[
+                            const SizedBox(width: 10),
+                            _VoiceGuideButton(
+                              screenTitle: widget.screenTitle,
+                              onTap: () => VoiceGuideSheet.show(context),
+                              onLongPress: () => unawaited(
+                                VoiceCommandRouter.instance
+                                    .speakContextualGuide(),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+/// تلميح بصري مدمج وعالي التباين فوق شريط الميكروفون لاكتشاف الدليل الصوتي والمكتوب.
+///
+/// مُستبعَد من TalkBack (`ExcludeSemantics`) لتفادي التكرار مع زر الميكروفون وزر الدليل المجاور،
+/// ويختفي تلقائياً أثناء الاستماع أو على الشاشات شديدة الصغر لتفادي الازدحام أو الفيضان.
+class _VoiceGuideHintBanner extends StatelessWidget {
+  const _VoiceGuideHintBanner({
+    required this.service,
+    required this.onTap,
+  });
+
+  final OfflineVoiceCommandService service;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final screenHeight = MediaQuery.sizeOf(context).height;
+    if (screenHeight < 580) return const SizedBox.shrink();
+
+    return ListenableBuilder(
+      listenable: service,
+      builder: (context, _) {
+        if (service.state != VoiceUiState.idle) {
+          return const SizedBox.shrink();
+        }
+        final theme = Theme.of(context);
+        final scheme = theme.colorScheme;
+        final extras = BasiraThemeExtras.of(context);
+        final isLight = theme.brightness == Brightness.light;
+        final iconColor = extras.isHighContrast
+            ? scheme.primary
+            : (isLight ? scheme.secondary : scheme.primary);
+        final highlightColor = isLight ? scheme.onSurface : scheme.primary;
+        final baseTextColor = isLight ? scheme.onSurface : extras.subtleText;
+
+        return ExcludeSemantics(
+          child: Padding(
+            padding: const EdgeInsets.only(bottom: 6),
+            child: MediaQuery.withClampedTextScaling(
+              minScaleFactor: 1.0,
+              maxScaleFactor: 1.3,
+              child: Material(
+                color: scheme.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                  side: BorderSide(
+                    color:
+                        extras.isHighContrast ? scheme.primary : scheme.outline,
+                    width: extras.isHighContrast ? 2.0 : 1.0,
+                  ),
+                ),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: onTap,
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          Icons.record_voice_over_outlined,
+                          size: 15,
+                          color: iconColor,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text.rich(
+                            TextSpan(
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w700,
+                                color: baseTextColor,
+                                height: 1.2,
+                              ),
+                              children: [
+                                const TextSpan(text: 'قل '),
+                                TextSpan(
+                                  text: '«دليل الأوامر»',
+                                  style: TextStyle(
+                                    color: highlightColor,
+                                    fontWeight: FontWeight.w900,
+                                  ),
+                                ),
+                                const TextSpan(
+                                  text: ' لسماعها • الدليل في الإعدادات',
+                                ),
+                              ],
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _VoiceGuideButton extends StatelessWidget {
+  const _VoiceGuideButton({
+    required this.screenTitle,
+    required this.onTap,
+    required this.onLongPress,
+  });
+
+  final String screenTitle;
+  final VoidCallback onTap;
+  final VoidCallback onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
+    final radius = BorderRadius.circular(24);
+    final iconColor = extras.isHighContrast
+        ? scheme.primary
+        : (theme.brightness == Brightness.light
+            ? scheme.secondary
+            : scheme.primary);
+
+    return Semantics(
+      button: true,
+      label: 'دليل الأوامر الصوتية في $screenTitle',
+      hint: 'اضغط لعرض الأوامر المتاحة، أو اضغط مطولاً لسماع الدليل الصوتي فوراً',
+      excludeSemantics: true,
+      onTap: onTap,
+      onLongPress: onLongPress,
+      child: Material(
+        color: scheme.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: radius,
+          side: BorderSide(
+            color: extras.isHighContrast ? scheme.primary : scheme.outline,
+            width: extras.interactiveBorderWidth,
+          ),
+        ),
+        child: InkWell(
+          borderRadius: radius,
+          onTap: onTap,
+          onLongPress: onLongPress,
+          child: SizedBox(
+            width: 72,
+            height: 84,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(Icons.help_outline_rounded, size: 28, color: iconColor),
+                const SizedBox(height: 4),
+                Text(
+                  'الدليل',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelLarge?.copyWith(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w800,
+                    color: scheme.onSurface,
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -163,7 +413,7 @@ class _MicButton extends StatelessWidget {
                       ? 'جارٍ تنفيذ الأمر الصوتي'
                       : 'زر التحكم الصوتي الشامل، تحدّث بالأوامر الصوتية',
           hint:
-              'اضغط ثم قل أمراً مثل: كشف، مساعدة، وصف، اقرأ، توقف، رجوع، أو تعليمات',
+              'اضغط ثم قل أمراً مثل: استكشاف المحيط، المساعد الذكي، العائلة، الإعدادات، توقف، أو دليل الأوامر',
           excludeSemantics: true,
           onTap: () => service.activate(),
           child: Material(
@@ -205,11 +455,11 @@ class _MicButton extends StatelessWidget {
                   constraints: const BoxConstraints(minHeight: 84),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(
-                        horizontal: 20, vertical: 12),
+                        horizontal: 18, vertical: 12),
                     child: Row(
                       children: [
-                        Icon(icon, size: 38, color: fg),
-                        const SizedBox(width: 14),
+                        Icon(icon, size: 36, color: fg),
+                        const SizedBox(width: 12),
                         Expanded(
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
@@ -220,7 +470,7 @@ class _MicButton extends StatelessWidget {
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: theme.textTheme.titleMedium?.copyWith(
-                                  fontSize: AppConstants.fontBodyLarge + 1,
+                                  fontSize: AppConstants.fontBodyLarge,
                                   fontWeight: FontWeight.w800,
                                   color: fg,
                                 ),
@@ -231,7 +481,7 @@ class _MicButton extends StatelessWidget {
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: theme.textTheme.bodyMedium?.copyWith(
-                                    fontSize: 15,
+                                    fontSize: 14.5,
                                     fontWeight: FontWeight.w600,
                                     color: fg.withValues(alpha: 0.92),
                                   ),
@@ -239,7 +489,7 @@ class _MicButton extends StatelessWidget {
                             ],
                           ),
                         ),
-                        const SizedBox(width: 10),
+                        const SizedBox(width: 8),
                         _VoiceWaves(active: listening, color: fg),
                       ],
                     ),
@@ -297,10 +547,10 @@ class _VoiceWavesState extends State<_VoiceWaves>
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.active) return const SizedBox(width: 8);
+    if (!widget.active) return const SizedBox(width: 4);
     return ExcludeSemantics(
       child: SizedBox(
-        width: 56,
+        width: 50,
         height: 44,
         child: AnimatedBuilder(
           animation: _controller,

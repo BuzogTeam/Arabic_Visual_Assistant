@@ -7,9 +7,8 @@ import '../../../core/services/family_help_service.dart';
 import '../../../core/services/offline_voice_command_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../core/widgets/voice_command_scope.dart';
+import '../../../services/voice_command_router.dart';
 import '../../../theme/app_theme.dart';
-import '../../cloud_ai/presentation/cloud_ask_screen.dart';
-import '../../vision/presentation/live_vision_screen.dart';
 import 'family_helper_dashboard_screen.dart';
 import 'waiting_for_family_screen.dart';
 import 'widgets/family_ui_components.dart';
@@ -71,6 +70,33 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
 
   Future<void> _requestGeneralHelp() => _sendHelpRequest();
 
+  /// أمر "أرسل موقعي": جلب الموقع الجغرافي الحالي وإرساله للعائلة.
+  Future<void> _sendMyLocation() async {
+    if (_sending) return;
+    setState(() {
+      _sending = true;
+      _statusIsError = false;
+      _status = 'جارٍ تحديد وإرسال موقعك الحالي إلى العائلة…';
+    });
+    unawaited(_tts.speak('جارٍ تحديد موقعك الحالي لإرساله إلى العائلة.'));
+
+    final result = await _service.sendMyLocation();
+    if (!mounted) return;
+
+    setState(() {
+      _sending = false;
+      _status = result.message;
+      _statusIsError = result.outcome != QuickHelpOutcome.sent;
+    });
+
+    _tts.haptic(
+      result.outcome == QuickHelpOutcome.sent
+          ? HapticKind.success
+          : HapticKind.warning,
+    );
+    await _tts.speak(result.message);
+  }
+
   /// أمر صوتي "اتصال": الاتصال بأول فرد في دائرة العائلة.
   Future<void> _callFirstMember() async {
     final members = _service.members;
@@ -82,6 +108,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
       return;
     }
     final member = members.first;
+    _tts.haptic(HapticKind.tap);
     await _tts.speakAndWait('جارٍ الاتصال بـ ${member.name}',
         timeout: const Duration(seconds: 6));
     final ok = await _service.callMember(member);
@@ -268,20 +295,38 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
     );
   }
 
+  static const List<VoiceGuideItem> _contextualGuideItems = <VoiceGuideItem>[
+    VoiceGuideItem(
+      phrase: 'مساعدة عامة / استغاثة',
+      description: 'إرسال نداء استغاثة فوري لجميع أفراد العائلة',
+      intent: VoiceCommandIntent.familyGeneralSos,
+    ),
+    VoiceGuideItem(
+      phrase: 'أرسل موقعي',
+      aliases: <String>['شارك موقعي'],
+      description: 'إرسال رابط موقعك الجغرافي الحالي إلى العائلة',
+      intent: VoiceCommandIntent.familySendLocation,
+    ),
+    VoiceGuideItem(
+      phrase: 'اتصل بالعائلة',
+      aliases: <String>['اتصال', 'مكالمة'],
+      description: 'الاتصال السريع بأحد أفراد العائلة',
+      intent: VoiceCommandIntent.familyCall,
+    ),
+  ];
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
 
     return VoiceCommandScope(
-      handlers: <VoiceCommand, VoiceAction>{
-        VoiceCommand.sendHelp: () {
-          _requestGeneralHelp();
-        },
-        VoiceCommand.openFamily: () {
-          _requestGeneralHelp();
-        },
-        VoiceCommand.callFamily: () {
+      screenId: VoiceScreenId.familyCircle,
+      screenTitle: 'دائرة العون العائلي',
+      handlers: <VoiceCommandIntent, VoiceCommandCallback>{
+        VoiceCommandIntent.familyGeneralSos: () => _requestGeneralHelp(),
+        VoiceCommandIntent.familySendLocation: () => _sendMyLocation(),
+        VoiceCommandIntent.familyCall: () {
           if (_service.members.isNotEmpty &&
               _service.members.first.phone.trim().isNotEmpty) {
             _callFirstMember();
@@ -289,43 +334,11 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
             _requestGeneralHelp();
           }
         },
-        VoiceCommand.exploreSurroundings: () {
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute<void>(
-              builder: (_) => const LiveVisionScreen(autoStartScan: true),
-            ),
-          );
-        },
-        VoiceCommand.describeScene: () {
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute<void>(
-              builder: (_) => const CloudAskScreen(
-                initialAction: CloudInitialAction.describeScene,
-              ),
-            ),
-          );
-        },
-        VoiceCommand.readText: () {
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute<void>(
-              builder: (_) => const CloudAskScreen(
-                initialAction: CloudInitialAction.readText,
-              ),
-            ),
-          );
-        },
-        VoiceCommand.stopAll: () async {
-          await _tts.stop();
-        },
-        VoiceCommand.goBack: () {
-          Navigator.of(context).maybePop();
-        },
-        VoiceCommand.goHome: () {
-          Navigator.of(context).popUntil((route) => route.isFirst);
-        },
       },
+      guideItems: _contextualGuideItems,
       helpText:
-          'في صفحة العائلة يمكنك أن تقول: مساعدة أو مكالمة لإرسال نداء عاجل، اتصل، كشف، وصف، اقرأ، توقف، أو رجوع.',
+          'أنت في دائرة العون العائلي. يمكنك أن تقول: مساعدة عامة أو استغاثة، '
+          'أرسل موقعي، اتصل بالعائلة، أو أوامر التنقل مثل استكشاف المحيط، المساعد الذكي، الإعدادات، رجوع، وتوقف لإيقاف الصوت فوراً.',
       child: ListenableBuilder(
       listenable: _service,
       builder: (context, _) {
@@ -356,6 +369,18 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                   speakOnPress: '',
                   haptic: HapticKind.danger,
                   onPressed: _sending ? null : _requestGeneralHelp,
+                ),
+                const SizedBox(height: FamilyDesign.itemGap),
+                // إجراء إرسال الموقع الحالي للعائلة (يعمل باللمس أو بأمر "أرسل موقعي")
+                FamilyActionButton(
+                  icon: Icons.my_location_rounded,
+                  label: 'إرسال موقعي الحالي',
+                  subtitle: 'يشارك رابط موقعك الجغرافي مع عائلتك فوراً',
+                  hint: 'اضغط لإرسال موقعك الحالي إلى العائلة',
+                  tone: FamilyButtonTone.secondary,
+                  minHeight: FamilyDesign.secondaryButtonHeight,
+                  speakOnPress: '',
+                  onPressed: _sending ? null : _sendMyLocation,
                 ),
 
                 // شريط الحالة أو الخطأ
@@ -399,15 +424,21 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                 // قسم أفراد العائلة
                 FamilySectionHeader(
                   title: 'أفراد العائلة (${members.length})',
-                  trailing: TextButton.icon(
-                    style: TextButton.styleFrom(
-                      foregroundColor: scheme.primary,
-                      minimumSize: const Size(48, FamilyDesign.minTapTarget),
-                      padding: const EdgeInsets.symmetric(horizontal: 12),
+                  trailing: Semantics(
+                    button: true,
+                    label: 'إضافة فرد من العائلة',
+                    excludeSemantics: true,
+                    child: TextButton.icon(
+                      style: TextButton.styleFrom(
+                        foregroundColor: scheme.primary,
+                        minimumSize:
+                            const Size(48, FamilyDesign.minTapTarget),
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                      ),
+                      onPressed: _addMemberDialog,
+                      icon: const Icon(Icons.person_add_alt_1, size: 20),
+                      label: const Text('إضافة'),
                     ),
-                    onPressed: _addMemberDialog,
-                    icon: const Icon(Icons.person_add_alt_1, size: 20),
-                    label: const Text('إضافة'),
                   ),
                 ),
                 const SizedBox(height: FamilyDesign.itemGap),
@@ -628,53 +659,57 @@ class _MemberCard extends StatelessWidget {
         children: [
           Row(
             children: [
-              CircleAvatar(
-                radius: 22,
-                backgroundColor: BasiraThemeExtras.of(context).surfaceElevated,
-                foregroundColor: scheme.primary,
-                child: Text(
-                  initial,
-                  style: const TextStyle(
-                    fontSize: 18,
-                    fontWeight: FontWeight.w800,
+              ExcludeSemantics(
+                child: CircleAvatar(
+                  radius: 22,
+                  backgroundColor: BasiraThemeExtras.of(context).surfaceElevated,
+                  foregroundColor: scheme.primary,
+                  child: Text(
+                    initial,
+                    style: const TextStyle(
+                      fontSize: 18,
+                      fontWeight: FontWeight.w800,
+                    ),
                   ),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      member.name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontSize: 19,
-                        fontWeight: FontWeight.w800,
-                      ),
-                    ),
-                    const SizedBox(height: 4),
-                    if (member.isCloud)
-                      FamilyStatusBadge(
-                        label: member.isAvailable
-                            ? 'متصل بالدائرة · متاح'
-                            : 'متصل بالدائرة · غير متاح',
-                        color: member.isAvailable
-                            ? BasiraThemeExtras.of(context).success
-                            : BasiraThemeExtras.of(context).subtleText,
-                      )
-                    else if (member.phone.trim().isNotEmpty)
+                child: MergeSemantics(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
                       Text(
-                        member.phone,
-                        textDirection: TextDirection.ltr,
+                        member.name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontSize: 15,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          fontSize: 19,
+                          fontWeight: FontWeight.w800,
                         ),
                       ),
-                  ],
+                      const SizedBox(height: 4),
+                      if (member.isCloud)
+                        FamilyStatusBadge(
+                          label: member.isAvailable
+                              ? 'متصل بالدائرة · متاح'
+                              : 'متصل بالدائرة · غير متاح',
+                          color: member.isAvailable
+                              ? BasiraThemeExtras.of(context).success
+                              : BasiraThemeExtras.of(context).subtleText,
+                        )
+                      else if (member.phone.trim().isNotEmpty)
+                        Text(
+                          member.phone,
+                          textDirection: TextDirection.ltr,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontSize: 15,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ),
               Semantics(
@@ -808,11 +843,14 @@ class _AddMemberDialogState extends State<_AddMemberDialog> {
             ),
             if (_errorText != null) ...[
               const SizedBox(height: 10),
-              Text(
-                _errorText!,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: scheme.error,
-                  fontSize: 15,
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _errorText!,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.error,
+                    fontSize: 15,
+                  ),
                 ),
               ),
             ],
@@ -921,11 +959,14 @@ class _JoinCodeDialogState extends State<_JoinCodeDialog> {
             ),
             if (_errorText != null) ...[
               const SizedBox(height: 10),
-              Text(
-                _errorText!,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: scheme.error,
-                  fontSize: 15,
+              Semantics(
+                liveRegion: true,
+                child: Text(
+                  _errorText!,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: scheme.error,
+                    fontSize: 15,
+                  ),
                 ),
               ),
             ],

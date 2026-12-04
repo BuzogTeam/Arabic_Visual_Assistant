@@ -13,9 +13,8 @@ import '../../../core/services/offline_voice_command_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../core/widgets/accessible_widgets.dart';
 import '../../../core/widgets/voice_command_scope.dart';
+import '../../../services/voice_command_router.dart';
 import '../../../theme/app_theme.dart';
-import '../../cloud_ai/presentation/cloud_ask_screen.dart';
-import '../../family/presentation/family_circle_screen.dart';
 
 // =============================================================================
 // ViewModel (MVVM) — يعتمد مباشرةً على الكاميرا الحية مع throttling وتهدئة النطق
@@ -33,6 +32,7 @@ class LiveVisionViewModel extends ChangeNotifier {
 
   CameraController? camera;
   bool scanning = false;
+  bool muted = false;
   bool _isProcessing = false;
   bool _disposed = false;
   bool _streaming = false;
@@ -54,11 +54,18 @@ class LiveVisionViewModel extends ChangeNotifier {
     final granted = await CameraHelper.ensureCameraPermission();
     if (_disposed) return;
     if (!granted) {
-      statusText = 'إذن الكاميرا غير ممنوح. سيعمل الاستكشاف بوضع المحاكاة فقط.';
-      _tts.speak('إذن الكاميرا غير ممنوح. سأعمل بوضع المحاكاة.');
+      statusText = 'إذن الكاميرا غير ممنوح. سيعمل الاستكشاف بالوضع التجريبي فقط.';
       _notify();
       if (autoStart) {
+        // ننتظر اكتمال رسالة رفض الإذن قبل بدء الفحص حتى لا تُقطع قبل سماعها.
+        await _tts.speakAndWait(
+          'إذن الكاميرا غير ممنوح. سأعمل بالوضع التجريبي.',
+          timeout: const Duration(seconds: 5),
+        );
+        if (_disposed) return;
         await startScan();
+      } else {
+        unawaited(_tts.speak('إذن الكاميرا غير ممنوح. سأعمل بالوضع التجريبي.'));
       }
       return;
     }
@@ -70,7 +77,7 @@ class LiveVisionViewModel extends ChangeNotifier {
     }
     camera = openedCamera;
     if (camera == null) {
-      statusText = 'لا توجد كاميرا متاحة. سيعمل الاستكشاف بوضع المحاكاة.';
+      statusText = 'لا توجد كاميرا متاحة. سيعمل الاستكشاف بالوضع التجريبي.';
     }
     _notify();
     if (autoStart) {
@@ -99,7 +106,9 @@ class LiveVisionViewModel extends ChangeNotifier {
     statusText = 'جارٍ الفحص… ${_vision.modeDescription}';
     _notify();
     _tts.haptic(HapticKind.success);
-    _tts.speak('بدأ الفحص المباشر');
+    if (!muted) {
+      _tts.speak('بدأ الفحص المباشر');
+    }
 
     if (cameraReady) {
       if (_streaming) return;
@@ -162,25 +171,63 @@ class LiveVisionViewModel extends ChangeNotifier {
     detections = const [];
     statusText = 'تم إيقاف الفحص';
     _notify();
-    if (announce) {
+    if (announce && !muted) {
       _tts.haptic(HapticKind.tap);
       _tts.speak('تم إيقاف الفحص');
     } else {
+      if (announce) _tts.haptic(HapticKind.tap);
       await _tts.stop();
     }
   }
 
-  /// تبديل الفلاش يدوياً للجلسة الحالية (يتجاوز التحكم التلقائي طوال الجلسة).
-  Future<void> toggleManualFlash() async {
+  /// كتم أو تشغيل صوت تنبيهات الاستكشاف للجلسة الحالية.
+  Future<void> setMuted(bool value) async {
+    if (_disposed) return;
+    if (muted == value) {
+      _tts.haptic(HapticKind.tap);
+      if (!value) {
+        unawaited(_tts.speak('الصوت يعمل بالفعل', interrupt: true));
+      }
+      return;
+    }
+    muted = value;
+    _notify();
+    if (value) {
+      await _tts.stop();
+      _tts.haptic(HapticKind.tap);
+      unawaited(_tts.speak('تم كتم صوت التنبيهات', interrupt: true));
+    } else {
+      _tts.haptic(HapticKind.success);
+      unawaited(_tts.speak('تم تشغيل الصوت', interrupt: true));
+    }
+  }
+
+  Future<void> toggleMuted() => setMuted(!muted);
+
+  /// تشغيل أو إطفاء الفلاش يدوياً لحالة محددة (يتجاوز التحكم التلقائي طوال الجلسة).
+  Future<void> setManualFlash(bool enabled) async {
     if (_disposed) return;
     if (kIsWeb || !cameraReady) {
       _tts.feedback('الفلاش غير متاح على هذا الجهاز.', kind: HapticKind.warning);
       return;
     }
-    final bool nextOn = !torchEnabled;
+    if (torchEnabled == enabled) {
+      _autoTorch.markTorchState(enabled, manualOverride: true);
+      _tts.haptic(HapticKind.tap);
+      if (!muted) {
+        unawaited(
+          _tts.speak(
+            enabled ? 'الفلاش يعمل بالفعل' : 'الفلاش متوقف بالفعل',
+            interrupt: true,
+          ),
+        );
+      }
+      _notify();
+      return;
+    }
     final bool ok = await CameraHelper.setFlashModeSafe(
       camera,
-      nextOn ? FlashMode.torch : FlashMode.off,
+      enabled ? FlashMode.torch : FlashMode.off,
     );
     if (_disposed) return;
     if (!ok) {
@@ -188,16 +235,21 @@ class LiveVisionViewModel extends ChangeNotifier {
           kind: HapticKind.warning);
       return;
     }
-    _autoTorch.markTorchState(nextOn, manualOverride: true);
+    _autoTorch.markTorchState(enabled, manualOverride: true);
     _tts.haptic(HapticKind.tap);
-    unawaited(
-      _tts.speak(
-        nextOn ? 'تم تشغيل الفلاش يدوياً' : 'تم إيقاف الفلاش يدوياً',
-        interrupt: true,
-      ),
-    );
+    if (!muted) {
+      unawaited(
+        _tts.speak(
+          enabled ? 'تم تشغيل الفلاش يدوياً' : 'تم إيقاف الفلاش يدوياً',
+          interrupt: true,
+        ),
+      );
+    }
     _notify();
   }
+
+  /// تبديل الفلاش يدوياً للجلسة الحالية (يتجاوز التحكم التلقائي طوال الجلسة).
+  Future<void> toggleManualFlash() => setManualFlash(!torchEnabled);
 
   /// عند إيقاف التطبيق مؤقتاً في الخلفية: إطفاء الفلاش دائماً لحماية البطارية والخصوصية.
   Future<void> onAppPaused() async {
@@ -227,7 +279,7 @@ class LiveVisionViewModel extends ChangeNotifier {
 
     final bool nowOn = desired == FlashMode.torch;
     _autoTorch.markTorchState(nowOn);
-    if (nowOn && !OfflineVoiceCommandService.instance.isBusy) {
+    if (nowOn && !muted && !OfflineVoiceCommandService.instance.isBusy) {
       unawaited(_tts.speak('تم تشغيل الفلاش تلقائياً', interrupt: true));
     }
     _notify();
@@ -281,18 +333,20 @@ class LiveVisionViewModel extends ChangeNotifier {
           now - _lastSpokenAnnouncementMs < _speechRepeatCooldownMs;
       statusText = speech;
 
-      // لا نقاطع جلسة الاستماع الصوتي الجارية بنطق نتائج الكشف.
+      // لا نقاطع جلسة الاستماع الصوتي الجارية؛ ويستمر اهتزاز الخطر القريب حتى أثناء كتم الصوت.
       if (!isSameWithinCooldown &&
           !OfflineVoiceCommandService.instance.isBusy) {
         _lastSpokenAnnouncement = speech;
         _lastSpokenAnnouncementMs = now;
         if (result.hasDanger) {
           _tts.haptic(HapticKind.danger);
-        } else {
+        } else if (!muted) {
           _tts.haptic(HapticKind.warning);
         }
-        // interrupt: true يمنع تكديس إعلانات قديمة خلف الإطارات الحية.
-        unawaited(_tts.speak(speech, interrupt: true));
+        if (!muted) {
+          // interrupt: true يمنع تكديس إعلانات قديمة خلف الإطارات الحية.
+          unawaited(_tts.speak(speech, interrupt: true));
+        }
       }
     } else if (result.detections.isEmpty) {
       statusText = 'لا أرى عوائق الآن';
@@ -365,7 +419,7 @@ class _LiveVisionScreenState extends State<LiveVisionScreen>
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || widget.autoStartScan) return;
       TtsHapticService.instance.speak(
-        'استكشاف المحيط. وجّه الكاميرا أمامك ثم اضغط على زر ابدأ الفحص، أو قل: كشف.',
+        'استكشاف المحيط. وجّه الكاميرا أمامك ثم اضغط على زر ابدأ الفحص، أو قل: ابدأ.',
       );
     });
   }
@@ -385,57 +439,60 @@ class _LiveVisionScreenState extends State<LiveVisionScreen>
     super.dispose();
   }
 
-  Future<void> _navigateTo(Widget screen) async {
-    await _vm.stopScan(announce: false);
-    if (!mounted) return;
-    await Navigator.of(context).pushReplacement(
-      MaterialPageRoute<void>(builder: (_) => screen),
-    );
-  }
+  static const List<VoiceGuideItem> _contextualGuideItems = <VoiceGuideItem>[
+    VoiceGuideItem(
+      phrase: 'ابدأ',
+      aliases: <String>['ابدأ الفحص'],
+      description: 'بدء الفحص المباشر للعوائق',
+      intent: VoiceCommandIntent.exploreStart,
+    ),
+    VoiceGuideItem(
+      phrase: 'أوقف',
+      aliases: <String>['أوقف الفحص'],
+      description: 'إيقاف الفحص المباشر للعوائق',
+      intent: VoiceCommandIntent.exploreStop,
+    ),
+    VoiceGuideItem(
+      phrase: 'شغل الفلاش',
+      description: 'تشغيل فلاش الكاميرا يدوياً',
+      intent: VoiceCommandIntent.exploreFlashOn,
+    ),
+    VoiceGuideItem(
+      phrase: 'طف الفلاش',
+      description: 'إطفاء فلاش الكاميرا يدوياً',
+      intent: VoiceCommandIntent.exploreFlashOff,
+    ),
+    VoiceGuideItem(
+      phrase: 'كتم',
+      aliases: <String>['كتم الصوت'],
+      description: 'كتم صوت تنبيهات الكشف مؤقتاً',
+      intent: VoiceCommandIntent.exploreMute,
+    ),
+    VoiceGuideItem(
+      phrase: 'شغل الصوت',
+      aliases: <String>['إلغاء الكتم'],
+      description: 'إعادة تشغيل النطق الصوتي للعوائق',
+      intent: VoiceCommandIntent.exploreUnmute,
+    ),
+  ];
 
-  Map<VoiceCommand, VoiceAction> get _voiceHandlers =>
-      <VoiceCommand, VoiceAction>{
-        VoiceCommand.exploreSurroundings: () async {
+  Map<VoiceCommandIntent, VoiceCommandCallback> get _voiceHandlers =>
+      <VoiceCommandIntent, VoiceCommandCallback>{
+        VoiceCommandIntent.navigateExplore: () async {
           if (!_vm.scanning) {
             await _vm.startScan();
           } else {
             await TtsHapticService.instance.speak('الفحص المباشر يعمل الآن.');
           }
         },
-        VoiceCommand.stopAll: () async {
-          await _vm.stopScan(announce: false);
-          await TtsHapticService.instance.stop();
-        },
-        VoiceCommand.sendHelp: () => _navigateTo(
-              const FamilyCircleScreen(autoSendHelp: true),
-            ),
-        VoiceCommand.callFamily: () => _navigateTo(
-              const FamilyCircleScreen(autoSendHelp: true),
-            ),
-        VoiceCommand.openFamily: () => _navigateTo(
-              const FamilyCircleScreen(
-                announceOnOpen:
-                    'تم فتح صفحة مساعدة العائلة، قل: مساعدة، أو: اتصال',
-              ),
-            ),
-        VoiceCommand.describeScene: () => _navigateTo(
-              const CloudAskScreen(
-                initialAction: CloudInitialAction.describeScene,
-              ),
-            ),
-        VoiceCommand.readText: () => _navigateTo(
-              const CloudAskScreen(initialAction: CloudInitialAction.readText),
-            ),
-        VoiceCommand.goBack: () async {
-          await _vm.stopScan(announce: false);
-          if (!mounted) return;
-          Navigator.of(context).maybePop();
-        },
-        VoiceCommand.goHome: () async {
-          await _vm.stopScan(announce: false);
-          if (!mounted) return;
-          Navigator.of(context).popUntil((route) => route.isFirst);
-        },
+        VoiceCommandIntent.exploreStart: () => _vm.startScan(),
+        VoiceCommandIntent.exploreStop: () => _vm.stopScan(),
+        VoiceCommandIntent.exploreFlashOn: () => _vm.setManualFlash(true),
+        VoiceCommandIntent.exploreFlashOff: () => _vm.setManualFlash(false),
+        VoiceCommandIntent.exploreMute: () => _vm.setMuted(true),
+        VoiceCommandIntent.exploreUnmute: () => _vm.setMuted(false),
+        VoiceCommandIntent.aiRepeat: () =>
+            TtsHapticService.instance.repeatLast(),
       };
 
   @override
@@ -445,9 +502,14 @@ class _LiveVisionScreenState extends State<LiveVisionScreen>
     final extras = BasiraThemeExtras.of(context);
 
     return VoiceCommandScope(
+      screenId: VoiceScreenId.explore,
+      screenTitle: 'استكشاف المحيط',
       handlers: _voiceHandlers,
+      guideItems: _contextualGuideItems,
+      onBeforeLeave: () => _vm.stopScan(announce: false),
       helpText:
-          'في استكشاف المحيط يمكنك أن تقول: كشف لبدء الفحص، توقف لإيقاف الصوت والفحص، مساعدة للاتصال بالعائلة، وصف، اقرأ، أو رجوع.',
+          'أنت في استكشاف المحيط. يمكنك أن تقول: ابدأ، أوقف، شغل الفلاش، طف الفلاش، '
+          'كتم، شغل الصوت، أو أوامر التنقل مثل المساعد الذكي، العائلة، الإعدادات، رجوع، وتوقف لإيقاف الصوت فوراً.',
       child: ListenableBuilder(
         listenable: _vm,
         builder: (context, _) {
@@ -480,6 +542,26 @@ class _LiveVisionScreenState extends State<LiveVisionScreen>
                 ),
               ),
               actions: [
+                Semantics(
+                  button: true,
+                  label: _vm.muted ? 'تشغيل صوت التنبيهات' : 'كتم صوت التنبيهات',
+                  hint: 'يكتم أو يشغّل نطق العوائق في هذه الشاشة',
+                  excludeSemantics: true,
+                  child: IconButton(
+                    tooltip: _vm.muted ? 'تشغيل الصوت' : 'كتم الصوت',
+                    icon: Icon(
+                      _vm.muted
+                          ? Icons.volume_off_rounded
+                          : Icons.volume_up_rounded,
+                      color: _vm.muted ? scheme.error : scheme.onSurface,
+                    ),
+                    iconSize: 26,
+                    onPressed: () {
+                      if (!mounted) return;
+                      _vm.toggleMuted();
+                    },
+                  ),
+                ),
                 Semantics(
                   button: true,
                   label: flashLabel,
@@ -806,7 +888,7 @@ class _PreviewWithBoxes extends StatelessWidget {
                               const SizedBox(width: 4),
                             ],
                             Text(
-                              '${vm.lastWasMock ? "محاكاة" : "حقيقي"} · ${vm.lastInferenceMs} ms',
+                              vm.lastWasMock ? 'وضع تجريبي' : 'فحص مباشر',
                               style: theme.textTheme.bodyMedium?.copyWith(
                                 fontSize: 13.5,
                                 fontWeight: FontWeight.w800,

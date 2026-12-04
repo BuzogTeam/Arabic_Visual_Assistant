@@ -216,10 +216,10 @@ class EdgeVisionService {
   /// وصف الحالة لعرضه في الواجهة.
   String get modeDescription {
     if (!AppSettings.instance.mockMode && !realInferenceReady) {
-      return 'النموذج غير مربوط بعد، يعمل وضع المحاكاة';
+      return 'الوضع التجريبي يعمل الآن';
     }
     return usingMock
-        ? 'وضع المحاكاة (تجريبي)'
+        ? 'وضع تجريبي'
         : 'ذكاء اصطناعي محلي بدون إنترنت';
   }
 

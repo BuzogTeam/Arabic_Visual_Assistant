@@ -54,7 +54,7 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
           : 'إلى أفراد العائلة';
       _tts.speak(
         'تم إرسال طلب المساعدة $targetText. يرجى الانتظار، '
-        'أو اضغط على زر اطلب مساعدة الذكاء الاصطناعي الآن للانتقال فوراً إلى المساعد الذكي.',
+        'أو اضغط على زر اسأل المساعد الذكي الآن للانتقال فوراً إلى المساعد الذكي.',
       );
     });
   }
@@ -122,10 +122,12 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
         if (!mounted) return;
         _waitingCueTimer?.cancel();
         _localTimeoutTimer?.cancel();
+        const errorMsg =
+            'تعذر متابعة حالة الطلب حالياً. تحقق من الاتصال بالإنترنت وحاول مرة أخرى.';
         setState(() {
-          _streamError =
-              'تعذر متابعة حالة الطلب حالياً. تحقق من الاتصال بالإنترنت وحاول مرة أخرى.';
+          _streamError = errorMsg;
         });
+        _tts.feedback(errorMsg, kind: HapticKind.warning);
       },
     );
   }
@@ -262,7 +264,7 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
         const SizedBox(height: FamilyDesign.itemGap),
         FamilyActionButton(
           icon: Icons.auto_awesome_rounded,
-          label: 'اطلب مساعدة الذكاء الاصطناعي الآن',
+          label: 'اسأل المساعد الذكي الآن',
           hint: 'يلغي طلب العائلة المعلق وينقلك فوراً إلى المساعد الذكي',
           tone: FamilyButtonTone.primary,
           isLoading: _switchingToAi,
@@ -294,7 +296,8 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
         Semantics(
           liveRegion: true,
           label:
-              '$targetLabel يمكنك الضغط على زر اطلب مساعدة الذكاء الاصطناعي الآن في أي لحظة.',
+              '$targetLabel يمكنك الضغط على زر اسأل المساعد الذكي الآن في أي لحظة.',
+          excludeSemantics: true,
           child: FamilyCard(
             padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
             child: Column(
@@ -315,7 +318,7 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
                 ),
                 const SizedBox(height: 8),
                 Text(
-                  'سيتم تنبيهك صوتياً فور قبول الطلب، أو يمكنك طلب الذكاء الاصطناعي فوراً.',
+                  'سيتم تنبيهك صوتياً فور قبول الطلب، أو يمكنك سؤال المساعد الذكي فوراً.',
                   textAlign: TextAlign.center,
                   style: theme.textTheme.bodyMedium,
                 ),
@@ -327,7 +330,7 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
         const SizedBox(height: FamilyDesign.sectionGap),
         FamilyActionButton(
           icon: Icons.auto_awesome_rounded,
-          label: 'اطلب مساعدة الذكاء الاصطناعي الآن',
+          label: 'اسأل المساعد الذكي الآن',
           subtitle: 'يلغي الاتصال المعلق ويبدأ وصف المشهد فوراً',
           hint: 'يلغي طلب العائلة المعلق وينقلك فوراً إلى المساعد الذكي',
           tone: FamilyButtonTone.primary,
@@ -356,29 +359,33 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
         const Spacer(),
         Semantics(
           liveRegion: true,
-          child: FamilyCard(
-            borderColor: scheme.error.withValues(alpha: 0.5),
-            padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-            child: Column(
-              children: [
-                Icon(
-                  Icons.access_time_rounded,
-                  color: scheme.error,
-                  size: 48,
-                ),
-                const SizedBox(height: 12),
-                Text(
-                  'لم يستجب أحد من أفراد العائلة حالياً',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.titleLarge,
-                ),
-                const SizedBox(height: 6),
-                Text(
-                  'يمكنك إعادة إرسال الطلب أو استخدام المساعد الذكي فوراً.',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodyMedium,
-                ),
-              ],
+          child: MergeSemantics(
+            child: FamilyCard(
+              borderColor: scheme.error.withValues(alpha: 0.5),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+              child: Column(
+                children: [
+                  ExcludeSemantics(
+                    child: Icon(
+                      Icons.access_time_rounded,
+                      color: scheme.error,
+                      size: 48,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'لم يستجب أحد من أفراد العائلة حالياً',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.titleLarge,
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    'يمكنك إعادة إرسال الطلب أو استخدام المساعد الذكي فوراً.',
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium,
+                  ),
+                ],
+              ),
             ),
           ),
         ),
@@ -386,7 +393,7 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
         const SizedBox(height: FamilyDesign.sectionGap),
         FamilyActionButton(
           icon: Icons.auto_awesome_rounded,
-          label: 'اطلب مساعدة الذكاء الاصطناعي الآن',
+          label: 'اسأل المساعد الذكي الآن',
           hint: 'يفتح المساعد الذكي لوصف المشهد أو قراءة النصوص فوراً',
           tone: FamilyButtonTone.primary,
           isLoading: _switchingToAi,

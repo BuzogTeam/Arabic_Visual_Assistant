@@ -133,9 +133,11 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
       },
       onError: (Object _) {
         if (!mounted) return;
+        const msg = 'تعذر تحديث حالة الطلب. تحقق من الاتصال بالإنترنت.';
         setState(() {
-          _errorMessage = 'تعذر تحديث حالة الطلب. تحقق من الاتصال بالإنترنت.';
+          _errorMessage = msg;
         });
+        _tts.feedback(msg, kind: HapticKind.warning);
       },
     );
   }
@@ -200,7 +202,7 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
       _acceptedByMe = true;
     });
     _tts.feedback(
-      'تم قبول الطلب. في انتظار موافقة الكفيف على فتح الكاميرا.',
+      'تم قبول الطلب، بانتظار الموافقة على فتح الكاميرا.',
       kind: HapticKind.success,
     );
 
@@ -338,22 +340,26 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
             if (_closedMessage != null) ...[
               Semantics(
                 liveRegion: true,
-                child: FamilyCard(
-                  backgroundColor: extras.surfaceElevated,
-                  child: Column(
-                    children: [
-                      Icon(
-                        Icons.info_outline_rounded,
-                        color: extras.subtleText,
-                        size: 44,
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        _closedMessage!,
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.titleLarge,
-                      ),
-                    ],
+                child: MergeSemantics(
+                  child: FamilyCard(
+                    backgroundColor: extras.surfaceElevated,
+                    child: Column(
+                      children: [
+                        ExcludeSemantics(
+                          child: Icon(
+                            Icons.info_outline_rounded,
+                            color: extras.subtleText,
+                            size: 44,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          _closedMessage!,
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.titleLarge,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -368,22 +374,26 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
             ] else if (_takenByOtherName != null) ...[
               Semantics(
                 liveRegion: true,
-                child: FamilyCard(
-                  backgroundColor: extras.surfaceElevated,
-                  child: Column(
-                    children: [
-                      Icon(
-                        Icons.check_circle_outline_rounded,
-                        color: extras.success,
-                        size: 44,
-                      ),
-                      const SizedBox(height: 12),
-                      Text(
-                        'تقدم $_takenByOtherName لمساعدة ${widget.blindUserName}',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.titleLarge,
-                      ),
-                    ],
+                child: MergeSemantics(
+                  child: FamilyCard(
+                    backgroundColor: extras.surfaceElevated,
+                    child: Column(
+                      children: [
+                        ExcludeSemantics(
+                          child: Icon(
+                            Icons.check_circle_outline_rounded,
+                            color: extras.success,
+                            size: 44,
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text(
+                          'تقدم $_takenByOtherName لمساعدة ${widget.blindUserName}',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.titleLarge,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -398,32 +408,36 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
             ] else if (_acceptedByMe) ...[
               Semantics(
                 liveRegion: true,
-                child: FamilyCard(
-                  backgroundColor: extras.surfaceElevated,
-                  borderColor: extras.success.withValues(alpha: 0.6),
-                  child: Column(
-                    children: [
-                      SizedBox(
-                        width: 44,
-                        height: 44,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 4,
-                          color: extras.success,
+                child: MergeSemantics(
+                  child: FamilyCard(
+                    backgroundColor: extras.surfaceElevated,
+                    borderColor: extras.success.withValues(alpha: 0.6),
+                    child: Column(
+                      children: [
+                        ExcludeSemantics(
+                          child: SizedBox(
+                            width: 44,
+                            height: 44,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 4,
+                              color: extras.success,
+                            ),
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 16),
-                      Text(
-                        'في انتظار موافقة الكفيف على فتح الكاميرا…',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.titleLarge,
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'سيبدأ البث المرئي تلقائياً فور موافقته.',
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodyMedium,
-                      ),
-                    ],
+                        const SizedBox(height: 16),
+                        Text(
+                          'بانتظار موافقة صاحب الطلب على فتح الكاميرا…',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.titleLarge,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          'سيبدأ البث المرئي تلقائياً فور موافقته.',
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.bodyMedium,
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
@@ -431,33 +445,37 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
               FamilyActionButton(
                 icon: Icons.close_rounded,
                 label: 'إلغاء الاستجابة',
-                hint: 'يلغي قبولك للطلب ويبلغ الكفيف قبل الإغلاق',
+                hint: 'يلغي قبولك للطلب ويبلغ صاحب الطلب قبل الإغلاق',
                 tone: FamilyButtonTone.danger,
                 isLoading: _busy,
                 onPressed: _busy ? null : _cancelAcceptedAndClose,
               ),
             ] else ...[
-              FamilyCard(
-                backgroundColor: extras.surfaceElevated,
-                child: Column(
-                  children: [
-                    Icon(
-                      Icons.sos_rounded,
-                      color: scheme.primary,
-                      size: 44,
-                    ),
-                    const SizedBox(height: 12),
-                    Text(
-                      widget.blindUserName,
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.headlineMedium,
-                    ),
-                    const SizedBox(height: 8),
-                    FamilyStatusBadge(
-                      label: requestType,
-                      color: scheme.primary,
-                    ),
-                  ],
+              MergeSemantics(
+                child: FamilyCard(
+                  backgroundColor: extras.surfaceElevated,
+                  child: Column(
+                    children: [
+                      ExcludeSemantics(
+                        child: Icon(
+                          Icons.sos_rounded,
+                          color: scheme.primary,
+                          size: 44,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        widget.blindUserName,
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.headlineMedium,
+                      ),
+                      const SizedBox(height: 8),
+                      FamilyStatusBadge(
+                        label: requestType,
+                        color: scheme.primary,
+                      ),
+                    ],
+                  ),
                 ),
               ),
               const SizedBox(height: FamilyDesign.itemGap),

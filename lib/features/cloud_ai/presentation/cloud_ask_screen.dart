@@ -11,12 +11,12 @@ import '../../../core/services/offline_voice_command_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../core/widgets/accessible_widgets.dart';
 import '../../../core/widgets/voice_command_scope.dart';
+import '../../../core/widgets/voice_guide_sheet.dart';
 import '../../../services/cloud_assistant_service.dart';
 import '../../../services/local_audio_alert_service.dart';
 import '../../../services/stt_service.dart';
+import '../../../services/voice_command_router.dart';
 import '../../../theme/app_theme.dart';
-import '../../family/presentation/family_circle_screen.dart';
-import '../../vision/presentation/live_vision_screen.dart';
 
 // =============================================================================
 // ViewModel (MVVM) — مربوط بالخدمة السحابية الفعلية (Groq Vision + Gemini Fallback)
@@ -112,17 +112,26 @@ class CloudAskViewModel extends ChangeNotifier {
     unawaited(_tts.speak('تمت العودة إلى الكاميرا المباشرة', interrupt: true));
   }
 
-  /// تشغيل/إيقاف فلاش الكاميرا يدوياً للجلسة الحالية.
-  Future<void> toggleFlash() async {
+  /// تشغيل أو إطفاء فلاش الكاميرا يدوياً لحالة محددة.
+  Future<void> setFlashEnabled(bool enabled) async {
     if (_disposed || hasSelectedImage) return;
     if (kIsWeb || !cameraReady) {
       _tts.feedback('الفلاش غير متاح على هذا الجهاز.', kind: HapticKind.warning);
       return;
     }
-    final bool next = !torchEnabled;
+    if (torchEnabled == enabled) {
+      _tts.haptic(HapticKind.tap);
+      unawaited(
+        _tts.speak(
+          enabled ? 'الفلاش يعمل بالفعل' : 'الفلاش متوقف بالفعل',
+          interrupt: true,
+        ),
+      );
+      return;
+    }
     final bool ok = await CameraHelper.setFlashModeSafe(
       camera,
-      next ? FlashMode.torch : FlashMode.off,
+      enabled ? FlashMode.torch : FlashMode.off,
     );
     if (_disposed) return;
     if (!ok) {
@@ -130,15 +139,39 @@ class CloudAskViewModel extends ChangeNotifier {
           kind: HapticKind.warning);
       return;
     }
-    torchEnabled = next;
+    torchEnabled = enabled;
     _tts.haptic(HapticKind.tap);
     unawaited(
       _tts.speak(
-        next ? 'تم تشغيل الفلاش يدوياً' : 'تم إيقاف الفلاش يدوياً',
+        enabled ? 'تم تشغيل الفلاش يدوياً' : 'تم إيقاف الفلاش يدوياً',
         interrupt: true,
       ),
     );
     _notify();
+  }
+
+  /// تشغيل/إيقاف فلاش الكاميرا يدوياً للجلسة الحالية.
+  Future<void> toggleFlash() => setFlashEnabled(!torchEnabled);
+
+  /// تكرار آخر إجابة للمساعد الذكي أو آخر جملة نُطقت.
+  Future<void> repeatAnswer() async {
+    if (_disposed) return;
+    _tts.haptic(HapticKind.tap);
+    if (answer.trim().isNotEmpty) {
+      await _tts.speak(answer);
+    } else {
+      await _tts.repeatLast();
+    }
+  }
+
+  /// إيقاف الاستماع الصوتي النشط بأمان عند المقاطعة أو مغادرة الشاشة.
+  Future<void> stopListeningIfActive() async {
+    if (listening) {
+      _spokenWords = '';
+      await _stt.stopListening();
+      listening = false;
+      _notify();
+    }
   }
 
   Future<void> onAppPaused() async {
@@ -437,14 +470,43 @@ class _CloudAskScreenState extends State<CloudAskScreen>
     if (_vm.hasSelectedImage) {
       return 'صورة مختارة جاهزة للتحليل';
     }
-    if (_vm.lastProvider != null && _vm.lastProvider!.isNotEmpty) {
-      return 'ذكاء اصطناعي سحابي متصل · ${_vm.lastProvider}';
+    if ((_vm.lastProvider != null && _vm.lastProvider!.isNotEmpty) ||
+        CloudAssistantService.instance.isConfigured) {
+      return 'المساعد الذكي متصل وجاهز';
     }
-    if (CloudAssistantService.instance.isConfigured) {
-      return 'ذكاء اصطناعي سحابي متصل (Groq & Gemini)';
-    }
-    return 'ذكاء اصطناعي سحابي (بانتظار ضبط المفاتيح)';
+    return 'المساعد الذكي غير متاح حالياً';
   }
+
+  static const List<VoiceGuideItem> _contextualGuideItems = <VoiceGuideItem>[
+    VoiceGuideItem(
+      phrase: 'صف المشهد',
+      aliases: <String>['اوصف المشهد'],
+      description: 'التقاط صورة ووصف تفصيلي لما أمامك',
+      intent: VoiceCommandIntent.aiDescribeScene,
+    ),
+    VoiceGuideItem(
+      phrase: 'اقرأ النص',
+      aliases: <String>['قراءة النص'],
+      description: 'قراءة النصوص المكتوبة الظاهرة في الكاميرا',
+      intent: VoiceCommandIntent.aiReadText,
+    ),
+    VoiceGuideItem(
+      phrase: 'أعد / كرر',
+      aliases: <String>['أعد الإجابة', 'كرر الإجابة'],
+      description: 'إعادة قراءة آخر إجابة للمساعد الذكي',
+      intent: VoiceCommandIntent.aiRepeat,
+    ),
+    VoiceGuideItem(
+      phrase: 'شغل الفلاش',
+      description: 'تشغيل فلاش الكاميرا قبل التصوير',
+      intent: VoiceCommandIntent.exploreFlashOn,
+    ),
+    VoiceGuideItem(
+      phrase: 'طف الفلاش',
+      description: 'إطفاء فلاش الكاميرا',
+      intent: VoiceCommandIntent.exploreFlashOff,
+    ),
+  ];
 
   @override
   Widget build(BuildContext context) {
@@ -455,54 +517,22 @@ class _CloudAskScreenState extends State<CloudAskScreen>
         extras.isHighContrast ? scheme.primary : scheme.secondary;
 
     return VoiceCommandScope(
+      screenId: VoiceScreenId.aiAssistant,
+      screenTitle: 'المساعد الذكي',
       showMicBar: false,
-      handlers: <VoiceCommand, VoiceAction>{
-        VoiceCommand.describeScene: () => _vm.describeScene(),
-        VoiceCommand.readText: () => _vm.readText(),
-        VoiceCommand.exploreSurroundings: () {
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute<void>(
-              builder: (_) => const LiveVisionScreen(autoStartScan: true),
-            ),
-          );
-        },
-        VoiceCommand.sendHelp: () {
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute<void>(
-              builder: (_) => const FamilyCircleScreen(autoSendHelp: true),
-            ),
-          );
-        },
-        VoiceCommand.callFamily: () {
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute<void>(
-              builder: (_) => const FamilyCircleScreen(autoSendHelp: true),
-            ),
-          );
-        },
-        VoiceCommand.openFamily: () {
-          Navigator.of(context).pushReplacement(
-            MaterialPageRoute<void>(
-              builder: (_) => const FamilyCircleScreen(
-                announceOnOpen:
-                    'تم فتح صفحة مساعدة العائلة، قل: مساعدة، أو: اتصال',
-              ),
-            ),
-          );
-        },
-        VoiceCommand.stopAll: () async {
-          await _vm._stt.stopListening();
-          await TtsHapticService.instance.stop();
-        },
-        VoiceCommand.goBack: () {
-          Navigator.of(context).maybePop();
-        },
-        VoiceCommand.goHome: () {
-          Navigator.of(context).popUntil((route) => route.isFirst);
-        },
+      handlers: <VoiceCommandIntent, VoiceCommandCallback>{
+        VoiceCommandIntent.aiDescribeScene: () => _vm.describeScene(),
+        VoiceCommandIntent.aiReadText: () => _vm.readText(),
+        VoiceCommandIntent.aiRepeat: () => _vm.repeatAnswer(),
+        VoiceCommandIntent.exploreFlashOn: () => _vm.setFlashEnabled(true),
+        VoiceCommandIntent.exploreFlashOff: () => _vm.setFlashEnabled(false),
       },
+      guideItems: _contextualGuideItems,
+      onBeforeLeave: () => _vm.stopListeningIfActive(),
+      onInterrupt: () => _vm.stopListeningIfActive(),
       helpText:
-          'في المساعد الذكي يمكنك الضغط مطولاً وقول: وصف، اقرأ، كشف، مساعدة، توقف، أو رجوع.',
+          'أنت في المساعد الذكي. يمكنك الضغط مطولاً وقول: صف المشهد، اقرأ النص، '
+          'أعد أو كرر، شغل الفلاش، أو أوامر التنقل مثل استكشاف المحيط، العائلة، الإعدادات، رجوع، وتوقف لإيقاف الصوت فوراً.',
       child: ListenableBuilder(
       listenable: _vm,
       builder: (context, _) {
@@ -631,14 +661,81 @@ class _CloudAskScreenState extends State<CloudAskScreen>
                               top: 10,
                               right: 10,
                               left: 10,
-                              child: Align(
-                                alignment: AlignmentDirectional.topStart,
-                                child: AiBadge(
-                                  text: _badgeLabel(),
-                                  icon: _vm.hasSelectedImage
-                                      ? Icons.image_rounded
-                                      : Icons.cloud_done,
-                                ),
+                              child: Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Flexible(
+                                    child: AiBadge(
+                                      text: _badgeLabel(),
+                                      icon: _vm.hasSelectedImage
+                                          ? Icons.image_rounded
+                                          : Icons.cloud_done,
+                                    ),
+                                  ),
+                                  const SizedBox(width: 8),
+                                  Semantics(
+                                    button: true,
+                                    label: 'دليل الأوامر الصوتية في المساعد الذكي',
+                                    hint:
+                                        'اضغط لعرض أوامر هذه الشاشة، أو اضغط مطولاً للتحدث بأمر صوتي',
+                                    excludeSemantics: true,
+                                    onTap: () => VoiceGuideSheet.show(context),
+                                    child: Material(
+                                      color:
+                                          scheme.surface.withValues(alpha: 0.92),
+                                      shape: StadiumBorder(
+                                        side: BorderSide(
+                                          color: extras.isHighContrast
+                                              ? scheme.primary
+                                              : scheme.outline,
+                                          width: extras.interactiveBorderWidth,
+                                        ),
+                                      ),
+                                      child: InkWell(
+                                        customBorder: const StadiumBorder(),
+                                        onTap: () =>
+                                            VoiceGuideSheet.show(context),
+                                        onLongPress: () =>
+                                            OfflineVoiceCommandService.instance
+                                                .activate(),
+                                        child: ConstrainedBox(
+                                          constraints: const BoxConstraints(
+                                            minWidth: 48,
+                                            minHeight: 48,
+                                          ),
+                                          child: Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 10,
+                                            ),
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Icon(
+                                                  Icons.help_outline_rounded,
+                                                  size: 20,
+                                                  color: scheme.primary,
+                                                ),
+                                                const SizedBox(width: 6),
+                                                Text(
+                                                  'الأوامر',
+                                                  style: theme
+                                                      .textTheme.bodyMedium
+                                                      ?.copyWith(
+                                                    fontSize: 14,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: scheme.onSurface,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
                           ],
