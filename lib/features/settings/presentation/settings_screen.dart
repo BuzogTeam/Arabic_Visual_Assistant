@@ -328,66 +328,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                 const SizedBox(height: 24),
 
-                // 4. خيارات العرض التجريبي (مطوية بهدوء)
-                Container(
-                  decoration: BoxDecoration(
-                    color: scheme.surface,
-                    borderRadius: BorderRadius.circular(18),
-                    border: Border.all(
-                      color: scheme.outline,
-                      width: extras.interactiveBorderWidth,
-                    ),
-                  ),
-                  child: Theme(
-                    data: theme.copyWith(dividerColor: Colors.transparent),
-                    child: ExpansionTile(
-                      tilePadding: const EdgeInsets.symmetric(
-                          horizontal: 16, vertical: 4),
-                      iconColor: scheme.onSurface,
-                      collapsedIconColor: extras.subtleText,
-                      title: Text(
-                        'خيارات العرض التجريبي',
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontSize: 16.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      children: [
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-                          child: SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(
-                              'وضع المحاكاة التجريبي',
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                            subtitle: Text(
-                              'يعرض نتائج تجريبية عند عدم توفر الكاميرا أو النموذج.',
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                fontSize: 14,
-                              ),
-                            ),
-                            value: _settings.mockMode,
-                            onChanged: (v) {
-                              _settings.setMockMode(v);
-                              _tts.haptic(HapticKind.tap);
-                              _tts.speak(v
-                                  ? 'تم تفعيل وضع المحاكاة'
-                                  : 'تم إيقاف وضع المحاكاة');
-                            },
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-
-                const SizedBox(height: 24),
-
-                // 5. عن تطبيق بصيرة (يعرض الشعار الرسمي وحوار التعريف)
+                // 4. عن تطبيق بصيرة (يعرض الشعار الرسمي وحوار التعريف)
                 Semantics(
                   button: true,
                   label: 'عن تطبيق ${AppConstants.appName}',
