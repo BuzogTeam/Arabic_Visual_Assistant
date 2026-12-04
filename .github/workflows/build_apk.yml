@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - integration-2
+      - final-release
   workflow_dispatch:
 
 jobs:
@@ -41,6 +42,8 @@ jobs:
         run: flutter pub get
 
       - name: 6. Build Lightweight Split Release APK (arm64-v8a)
+        env:
+          GRADLE_OPTS: "-Dorg.gradle.vfs.watch=false -Dorg.gradle.daemon=false -Xmx3g"
         run: flutter build apk --release --split-per-abi --target-platform android-arm64
 
       - name: 7. Upload Lightweight APK Artifact
