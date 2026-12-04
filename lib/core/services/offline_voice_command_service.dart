@@ -8,31 +8,41 @@ import 'package:speech_to_text/speech_to_text.dart';
 import 'arabic_locale_resolver.dart';
 import 'tts_haptic_service.dart';
 
-/// الأوامر الصوتية المدعومة.
+/// الأوامر الصوتية المدعومة في تطبيق بصيرة.
 enum VoiceCommand {
-  /// "أريد مساعدة العائلة" / "افتح العائلة" / "أهلي" / "طوارئ"
+  /// أوامر العائلة: "العائلة" / "أهلي" / "افتح العائلة"
   openFamily,
 
-  /// "أرسل طلب مساعدة" / "أرسل الرسالة"
+  /// أوامر الطوارئ/المساعدة: "مساعدة" / "أرسل طلب مساعدة" / "طوارئ"
   sendHelp,
 
-  /// "اتصال" / "اتصل بالعائلة"
+  /// أوامر الاتصال: "اتصل" / "اتصال" / "مكالمة" / "اتصل بالعائلة"
   callFamily,
 
+  /// أوامر الكشف المحلي: "أمامي" / "كشف" / "كاميرا" / "أشياء" / "مسار"
   exploreSurroundings,
 
-  /// "اقرأ النص" / "قراءة"
+  /// أوامر القراءة: "اقرأ" / "نص" / "اقرأ النص"
   readText,
 
-  /// "وصف المشهد" / "ماذا أمامي" / "كاميرا"
+  /// أوامر الوصف: "وصف" / "اوصف" / "وصف المشهد"
   describeScene,
 
-  /// "العودة" / "رجوع" / "الرئيسية"
+  /// أوامر التحكم: "توقف" / "اسكت" / "إيقاف" (إيقاف TTS والكشف فوراً)
+  stopAll,
+
+  /// الرجوع خطوة للخلف: "رجوع" / "العودة"
   goBack,
 
-  /// "مساعدة الأوامر" / "ماذا أقول"
+  /// العودة المباشرة للشاشة الرئيسية: "الرئيسية"
+  goHome,
+
+  /// ملخص الأوامر المتاحة: "الأوامر" / "تعليمات" / "ماذا أقول"
   showHelp,
 }
+
+/// اسم بديل مختصر لخدمة التحكم الصوتي الشامل.
+typedef VoiceCommandService = OfflineVoiceCommandService;
 
 /// حالة واجهة الأوامر الصوتية (تُعرض في الزر العائم).
 enum VoiceUiState { idle, prompting, listening, processing }
@@ -67,6 +77,8 @@ class OfflineVoiceCommandService extends ChangeNotifier {
 
   static const Duration _androidAudioFocusDelay = Duration(milliseconds: 220);
   static const Duration _doneGraceWindow = Duration(milliseconds: 350);
+  static const String _primaryArabicLocale = 'ar-SA';
+  static const String _fallbackArabicLocale = 'ar';
 
   final SpeechToText _speech = SpeechToText();
   final TtsHapticService _tts = TtsHapticService.instance;
@@ -142,6 +154,32 @@ class OfflineVoiceCommandService extends ChangeNotifier {
     }
   }
 
+  /// يوقف أي استماع صوتي جارٍ ويحرّر الميكروفون تماماً (`stop` + `cancel`).
+  ///
+  /// يُستدعى تلقائياً قبل بدء أو قبول أي مكالمة Agora لمنع تعارض الميكروفون والصوت.
+  Future<void> stopAndReleaseMicrophone() async {
+    _userCancelled = true;
+    _cancelDoneGraceTimer();
+    _completeActiveListen();
+    try {
+      if (_speech.isListening) {
+        await _speech.stop();
+      }
+    } catch (e) {
+      debugPrint('OfflineVoiceCommandService.stopAndReleaseMicrophone stop failed: $e');
+    }
+    try {
+      await _speech.cancel();
+    } catch (e) {
+      debugPrint('OfflineVoiceCommandService.stopAndReleaseMicrophone cancel failed: $e');
+    }
+    _busy = false;
+    _setState(VoiceUiState.idle);
+    if (!kIsWeb) {
+      await Future<void>.delayed(const Duration(milliseconds: 120));
+    }
+  }
+
   void _cancelDoneGraceTimer() {
     _doneGraceTimer?.cancel();
     _doneGraceTimer = null;
@@ -202,13 +240,19 @@ class OfflineVoiceCommandService extends ChangeNotifier {
     }
   }
 
+  Future<String> _resolvePreferredArabicLocale() async {
+    final detected = await ArabicLocaleResolver.resolveFromSpeech(_speech);
+    if (detected != null && detected.trim().isNotEmpty) {
+      return detected.trim();
+    }
+    return _primaryArabicLocale;
+  }
+
   Future<bool> _ensureMicReady() async {
     if (_initialized && _speech.isAvailable) {
       _attachListeners();
       if (!_localeResolved) {
-        _resolvedLocaleId = await ArabicLocaleResolver.resolveFromSpeech(
-          _speech,
-        );
+        _resolvedLocaleId = await _resolvePreferredArabicLocale();
         _localeResolved = true;
       }
       return true;
@@ -221,9 +265,7 @@ class OfflineVoiceCommandService extends ChangeNotifier {
       );
       if (_initialized) {
         _attachListeners();
-        _resolvedLocaleId = await ArabicLocaleResolver.resolveFromSpeech(
-          _speech,
-        );
+        _resolvedLocaleId = await _resolvePreferredArabicLocale();
         _localeResolved = true;
         debugPrint(
           'OfflineVoiceCommandService initialized: locale=$_resolvedLocaleId',
@@ -313,9 +355,10 @@ class OfflineVoiceCommandService extends ChangeNotifier {
       await _releaseAudioFocusForMic();
       if (_userCancelled) return;
 
-      // 4) بدء الاستماع باستخدام أفضل لغة عربية متاحة مع استرداد تلقائي مضبوط عند الخطأ/الصمت.
+      // 4) بدء الاستماع باللغة العربية (ar-SA مع بديل تلقائي ar ثم الافتراضي عند تعذر اللغة).
       _setState(VoiceUiState.listening);
-      var heard = await _listenOnce(localeId: _resolvedLocaleId);
+      final primaryLocale = _resolvedLocaleId ?? _primaryArabicLocale;
+      var heard = await _listenOnce(localeId: primaryLocale);
 
       // استرداد مضبوط عند انشغال المحرك (error_busy) على أندرويد.
       if (!_userCancelled &&
@@ -327,14 +370,28 @@ class OfflineVoiceCommandService extends ChangeNotifier {
         if (!kIsWeb) {
           await Future<void>.delayed(const Duration(milliseconds: 300));
         }
-        heard = await _listenOnce(localeId: _resolvedLocaleId);
+        heard = await _listenOnce(localeId: primaryLocale);
       }
 
-      // استرداد عند عدم توفر اللغة المحددة: المحاولة بلغة النظام الافتراضية (localeId: null).
+      // بديل تلقائي إلى 'ar' إذا لم تتوفر 'ar-SA' أو تعذرت اللغة المحددة على الجهاز.
       if (!_userCancelled &&
           heard.trim().isEmpty &&
           _isLanguageOrClientError(_lastError) &&
-          _resolvedLocaleId != null) {
+          primaryLocale.toLowerCase() != _fallbackArabicLocale) {
+        debugPrint(
+          'Retrying STT with fallback Arabic locale "$_fallbackArabicLocale" '
+          'after error: $_lastError',
+        );
+        heard = await _listenOnce(localeId: _fallbackArabicLocale);
+        if (heard.trim().isNotEmpty) {
+          _resolvedLocaleId = _fallbackArabicLocale;
+        }
+      }
+
+      // بديل أخير بلغة النظام الافتراضية (localeId: null) إذا استمر خطأ اللغة.
+      if (!_userCancelled &&
+          heard.trim().isEmpty &&
+          _isLanguageOrClientError(_lastError)) {
         debugPrint(
           'Retrying STT with device default locale after error: $_lastError',
         );
@@ -354,7 +411,7 @@ class OfflineVoiceCommandService extends ChangeNotifier {
           await _releaseAudioFocusForMic();
           if (!_userCancelled) {
             _setState(VoiceUiState.listening);
-            heard = await _listenOnce(localeId: _resolvedLocaleId);
+            heard = await _listenOnce(localeId: _resolvedLocaleId ?? primaryLocale);
           }
         }
       }
@@ -393,6 +450,11 @@ class OfflineVoiceCommandService extends ChangeNotifier {
     var heard = '';
     _lastError = null;
     _heardText = '';
+
+    // إيقاف النطق (TTS) دائماً قبل كل استدعاء لـ speech.listen لمنع تعارض الصوت.
+    await _releaseAudioFocusForMic();
+    if (_userCancelled) return '';
+
     _attachListeners();
 
     final done = Completer<void>();
@@ -500,7 +562,7 @@ class OfflineVoiceCommandService extends ChangeNotifier {
     if (command == null) {
       _tts.haptic(HapticKind.warning);
       const msg =
-          'لم أفهم الأمر. جرّب أن تقول: افتح العائلة، أو: ماذا أقول.';
+          'لم أفهم الأمر. جرّب أن تقول: كشف، مساعدة، وصف، اقرأ، توقف، أو تعليمات.';
       _statusHint = 'سمعت: $text';
       notifyListeners();
       await _tts.speak(msg);
@@ -513,13 +575,28 @@ class OfflineVoiceCommandService extends ChangeNotifier {
   Future<void> _dispatch(VoiceCommand command) async {
     final top = _top;
 
+    if (command == VoiceCommand.stopAll) {
+      await _tts.stop();
+      final stopAction = top?.handlers[VoiceCommand.stopAll];
+      if (stopAction != null) {
+        await stopAction();
+      }
+      await _tts.stop();
+      _tts.haptic(HapticKind.tap);
+      return;
+    }
+
     if (command == VoiceCommand.showHelp) {
       _tts.haptic(HapticKind.success);
       await _tts.speak(top?.helpText ?? _defaultHelp);
       return;
     }
 
-    final action = top?.handlers[command];
+    // إذا قال "الرئيسية" ولم تعرّف الشاشة goHome، نرجع عبر goBack كبديل آمن.
+    final action = top?.handlers[command] ??
+        (command == VoiceCommand.goHome
+            ? top?.handlers[VoiceCommand.goBack]
+            : null);
     if (action == null) {
       _tts.haptic(HapticKind.warning);
       await _tts.speak(_unavailableMessage(command));
@@ -531,34 +608,59 @@ class OfflineVoiceCommandService extends ChangeNotifier {
   }
 
   String get _defaultHelp =>
-      'يمكنك أن تقول: استكشاف المحيط، افتح العائلة، اقرأ النص، وصف المشهد، رجوع، أو ماذا أقول.';
+      'الأوامر المتاحة: كشف أو أمامي لاستكشاف المحيط، مساعدة أو اتصل لطلب العائلة، وصف أو اقرأ للمساعد الذكي، توقف لإيقاف الصوت، ورجوع أو الرئيسية للتنقل.';
 
   String _unavailableMessage(VoiceCommand command) {
     switch (command) {
       case VoiceCommand.sendHelp:
       case VoiceCommand.callFamily:
-        return 'هذا الأمر متاح داخل صفحة العائلة. قل: افتح العائلة.';
+        return 'قل: العائلة لفتح صفحة المساعدة العائلية.';
       case VoiceCommand.goBack:
+      case VoiceCommand.goHome:
         return 'أنت في الشاشة الرئيسية بالفعل.';
       default:
-        return 'هذا الأمر غير متاح هنا. قل: ماذا أقول، لأسمعك الأوامر المتاحة.';
+        return 'هذا الأمر غير متاح هنا. قل: تعليمات، لأسمعك الأوامر المتاحة.';
     }
   }
 
   // ---------------------------------------------------------------------------
-  // فهم الأمر (تطبيع عربي + مطابقة كلمات)
+  // فهم الأمر (تطبيع عربي شامل + مطابقة كلمات)
   // ---------------------------------------------------------------------------
 
   static const Map<VoiceCommand, List<String>> _rawPhrases =
       <VoiceCommand, List<String>>{
+    VoiceCommand.stopAll: [
+      'توقف',
+      'اسكت',
+      'ايقاف',
+      'إيقاف',
+      'وقف',
+      'كفي',
+      'كفى',
+      'صمت',
+      'اوقف',
+      'أوقف',
+      'اوقف الفحص',
+      'إيقاف الفحص',
+      'اوقف الكشف',
+      'إيقاف الكشف',
+      'الغاء',
+      'إلغاء',
+    ],
     VoiceCommand.showHelp: [
       'مساعدة الأوامر',
       'ماذا أقول',
       'ماذا اقول',
       'ما هي الأوامر',
       'الأوامر',
+      'الاوامر',
+      'اوامر',
+      'تعليمات',
+      'التعليمات',
     ],
     VoiceCommand.sendHelp: [
+      'مساعدة',
+      'مساعده',
       'أرسل طلب مساعدة',
       'ارسل طلب مساعدة',
       'أرسل الرسالة',
@@ -567,10 +669,19 @@ class OfflineVoiceCommandService extends ChangeNotifier {
       'أرسل المساعدة',
       'ابعث طلب مساعدة',
       'أرسل طلب',
+      'طوارئ',
+      'طوارىء',
+      'طواري',
+      'نجدة',
+      'نجده',
+      'استغاثة',
+      'استغاثه',
     ],
     VoiceCommand.callFamily: [
       'اتصال',
       'اتصل',
+      'مكالمة',
+      'مكالمه',
       'اتصل بالعائلة',
       'كلم أهلي',
       'اتصل بأهلي',
@@ -581,53 +692,80 @@ class OfflineVoiceCommandService extends ChangeNotifier {
       'مساعدة العائلة',
       'افتح العائلة',
       'العائلة',
+      'العائله',
       'أهلي',
       'اهلي',
-      'طوارئ',
-      'طوارىء',
+    ],
+    VoiceCommand.exploreSurroundings: [
+      'أمامي',
+      'امامي',
+      'ماذا أمامي',
+      'ماذا امامي',
+      'كشف',
+      'كاميرا',
+      'افتح الكاميرا',
+      'أشياء',
+      'اشياء',
+      'اشيا',
+      'مسار',
+      'المسار',
+      'استكشاف المحيط',
+      'استكشف المحيط',
+      'اكتشف المحيط',
+      'استكشف',
+      'المحيط',
+      'الطريق',
+      'عوائق',
+      'افتح استكشاف المحيط',
     ],
     VoiceCommand.readText: [
       'اقرأ النص',
       'اقرا النص',
       'قراءة النص',
       'اقرأ',
+      'اقرا',
+      'اقراء',
       'قراءة',
       'قراءه',
+      'نص',
+      'النص',
+      'اقرا لي',
     ],
     VoiceCommand.describeScene: [
+      'وصف',
+      'اوصف',
+      'أوصف',
+      'صف',
       'وصف المشهد',
+      'اوصف المشهد',
       'صف المشهد',
-      'ماذا أمامي',
-      'ماذا امامي',
-      'كاميرا',
-      'افتح الكاميرا',
+      'اوصفلي',
+    ],
+    VoiceCommand.goHome: [
+      'الرئيسية',
+      'الرئيسيه',
+      'الصفحة الرئيسية',
+      'الشاشة الرئيسية',
     ],
     VoiceCommand.goBack: [
       'العودة',
       'رجوع',
       'ارجع',
-      'الرئيسية',
-      'الصفحة الرئيسية',
       'عودة',
-    ],
-    VoiceCommand.exploreSurroundings: [
-      'استكشاف المحيط',
-      'استكشف المحيط',
-      'اكتشف المحيط',
-      'المحيط',
-      'الطريق',
-      'افتح استكشاف المحيط',
+      'عوده',
     ],
   };
 
   static const List<VoiceCommand> _priority = <VoiceCommand>[
+    VoiceCommand.stopAll,
     VoiceCommand.showHelp,
     VoiceCommand.sendHelp,
     VoiceCommand.callFamily,
     VoiceCommand.openFamily,
-    VoiceCommand.readText,
     VoiceCommand.exploreSurroundings,
+    VoiceCommand.readText,
     VoiceCommand.describeScene,
+    VoiceCommand.goHome,
     VoiceCommand.goBack,
   ];
 
@@ -647,10 +785,17 @@ class OfflineVoiceCommandService extends ChangeNotifier {
     return out;
   }
 
-  @visibleForTesting
-  static String normalize(String input) {
+  /// تطبيع النص العربي قبل مطابقة الأوامر:
+  /// - توحيد أ / إ / آ / ٱ إلى ا
+  /// - توحيد ة إلى ه
+  /// - توحيد ى / ئ إلى ي و ؤ إلى و
+  /// - إزالة جميع علامات التشكيل والتطويل والمسافات الزائدة
+  static String normalizeArabic(String input) {
     var t = input.toLowerCase();
-    t = t.replaceAll(RegExp('[ً-ٰٟـ]'), '');
+    t = t.replaceAll(
+      RegExp(r'[\u0610-\u061A\u064B-\u065F\u0670\u06D6-\u06ED\u0640]'),
+      '',
+    );
     t = t
         .replaceAll(RegExp('[أإآٱ]'), 'ا')
         .replaceAll('ى', 'ي')
@@ -660,6 +805,9 @@ class OfflineVoiceCommandService extends ChangeNotifier {
     t = t.replaceAll(RegExp('[^ء-يa-z0-9\\s]'), ' ');
     return t.replaceAll(RegExp(r'\s+'), ' ').trim();
   }
+
+  @visibleForTesting
+  static String normalize(String input) => normalizeArabic(input);
 
   static Set<String> _tokens(String input) {
     final out = <String>{};

@@ -5,34 +5,40 @@ import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:image_picker/image_picker.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/services/camera_helper.dart';
 import '../../../core/services/edge_vision_service.dart';
+import '../../../core/services/offline_voice_command_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../core/widgets/accessible_widgets.dart';
+import '../../../core/widgets/voice_command_scope.dart';
 import '../../../theme/app_theme.dart';
+import '../../cloud_ai/presentation/cloud_ask_screen.dart';
+import '../../family/presentation/family_circle_screen.dart';
 
 // =============================================================================
-// ViewModel (MVVM)
+// ViewModel (MVVM) — يعتمد مباشرةً على الكاميرا الحية مع throttling وتهدئة النطق
 // =============================================================================
 class LiveVisionViewModel extends ChangeNotifier {
   final EdgeVisionService _vision = EdgeVisionService.instance;
   final TtsHapticService _tts = TtsHapticService.instance;
-  final ImagePicker _imagePicker = ImagePicker();
   final AutoTorchController _autoTorch = AutoTorchController();
 
+  /// فاصل معالجة الإطارات (throttling) لمنع سخونة الجهاز أو تهنيجه.
   static const int _frameCooldownMs = 350;
 
+  /// مهلة التهدئة قبل إعادة نطق نفس العبارة/العنصر (3.5 ثانية).
+  static const int _speechRepeatCooldownMs = AppConstants.repeatCooldownMs;
+
   CameraController? camera;
-  Uint8List? _selectedImageBytes;
   bool scanning = false;
   bool _isProcessing = false;
   bool _disposed = false;
   bool _streaming = false;
-  bool _wasScanningBeforeImage = false;
   int _lastCompletedMs = 0;
+  String? _lastSpokenAnnouncement;
+  int _lastSpokenAnnouncementMs = 0;
   Timer? _mockTimer;
 
   List<Detection> detections = const [];
@@ -41,18 +47,19 @@ class LiveVisionViewModel extends ChangeNotifier {
   bool lastWasMock = true;
 
   bool get cameraReady => camera != null && camera!.value.isInitialized;
-  Uint8List? get selectedImageBytes => _selectedImageBytes;
-  bool get hasSelectedImage => _selectedImageBytes != null;
   bool get torchEnabled => _autoTorch.torchOn;
   bool get manualFlashOverride => _autoTorch.manualOverride;
 
-  Future<void> init() async {
+  Future<void> init({bool autoStart = false}) async {
     final granted = await CameraHelper.ensureCameraPermission();
     if (_disposed) return;
     if (!granted) {
       statusText = 'إذن الكاميرا غير ممنوح. سيعمل الاستكشاف بوضع المحاكاة فقط.';
       _tts.speak('إذن الكاميرا غير ممنوح. سأعمل بوضع المحاكاة.');
       _notify();
+      if (autoStart) {
+        await startScan();
+      }
       return;
     }
     final openedCamera =
@@ -66,13 +73,12 @@ class LiveVisionViewModel extends ChangeNotifier {
       statusText = 'لا توجد كاميرا متاحة. سيعمل الاستكشاف بوضع المحاكاة.';
     }
     _notify();
+    if (autoStart) {
+      await startScan();
+    }
   }
 
   Future<void> toggleScan() async {
-    if (hasSelectedImage) {
-      await returnToCamera(resumeScan: true);
-      return;
-    }
     if (scanning) {
       await stopScan();
     } else {
@@ -82,27 +88,25 @@ class LiveVisionViewModel extends ChangeNotifier {
 
   Future<void> startScan() async {
     if (_disposed) return;
-    if (hasSelectedImage) {
-      _selectedImageBytes = null;
-      await CameraHelper.resumePreviewSafe(camera);
-    }
     _mockTimer?.cancel();
     _mockTimer = null;
     _vision.resetSession();
     _lastCompletedMs = 0;
+    _lastSpokenAnnouncement = null;
+    _lastSpokenAnnouncementMs = 0;
     scanning = true;
     detections = const [];
     statusText = 'جارٍ الفحص… ${_vision.modeDescription}';
     _notify();
     _tts.haptic(HapticKind.success);
-    _tts.speak('بدأ الفحص');
+    _tts.speak('بدأ الفحص المباشر');
 
     if (cameraReady) {
       if (_streaming) return;
       try {
         _streaming = true;
         await camera!.startImageStream(_onFrame);
-        if (_disposed || !scanning || hasSelectedImage) {
+        if (_disposed || !scanning) {
           try {
             await camera?.stopImageStream();
           } catch (_) {}
@@ -111,7 +115,7 @@ class LiveVisionViewModel extends ChangeNotifier {
       } catch (e) {
         debugPrint('startImageStream failed: $e');
         _streaming = false;
-        if (scanning && !_disposed && !hasSelectedImage) {
+        if (scanning && !_disposed) {
           _startMockTimer();
         }
       }
@@ -126,7 +130,7 @@ class LiveVisionViewModel extends ChangeNotifier {
     _mockTimer = Timer.periodic(
       const Duration(milliseconds: _frameCooldownMs),
       (_) {
-        if (!scanning || _disposed || _isProcessing || hasSelectedImage) return;
+        if (!scanning || _disposed || _isProcessing) return;
         final now = DateTime.now().millisecondsSinceEpoch;
         if (now - _lastCompletedMs < _frameCooldownMs) return;
         _isProcessing = true;
@@ -162,7 +166,7 @@ class LiveVisionViewModel extends ChangeNotifier {
       _tts.haptic(HapticKind.tap);
       _tts.speak('تم إيقاف الفحص');
     } else {
-      _tts.stop();
+      await _tts.stop();
     }
   }
 
@@ -195,65 +199,6 @@ class LiveVisionViewModel extends ChangeNotifier {
     _notify();
   }
 
-  /// اختيار/رفع صورة لعرضها مكان معاينة الكاميرا مع إيقاف معالجة الإطارات الحية مؤقتاً.
-  Future<void> pickImageFromGallery() async {
-    if (_disposed) return;
-    try {
-      final XFile? picked = await _imagePicker.pickImage(
-        source: ImageSource.gallery,
-      );
-      if (picked == null || _disposed) return;
-      final Uint8List bytes = await picked.readAsBytes();
-      if (_disposed || bytes.isEmpty) return;
-
-      _wasScanningBeforeImage = scanning;
-      scanning = false;
-      _mockTimer?.cancel();
-      _mockTimer = null;
-      if (_streaming) {
-        try {
-          await camera?.stopImageStream();
-        } catch (_) {}
-        _streaming = false;
-      }
-      await _turnTorchOff();
-      await CameraHelper.pausePreviewSafe(camera);
-      if (_disposed) return;
-
-      _selectedImageBytes = bytes;
-      detections = const [];
-      statusText = 'تم عرض الصورة المختارة. اضغط "العودة للكاميرا" للاستئناف.';
-      _notify();
-      _tts.feedback(
-        'تم عرض الصورة المختارة. اضغط العودة للكاميرا لاستئناف الكاميرا المباشرة.',
-        kind: HapticKind.success,
-      );
-    } catch (e) {
-      debugPrint('LiveVision pickImageFromGallery failed: $e');
-      _tts.feedback('تعذر اختيار الصورة من المعرض.', kind: HapticKind.warning);
-    }
-  }
-
-  /// مسح الصورة المختارة واستئناف معاينة الكاميرا المباشرة.
-  Future<void> returnToCamera({bool? resumeScan}) async {
-    if (_disposed) return;
-    final bool shouldResumeScan = resumeScan ?? _wasScanningBeforeImage;
-    _wasScanningBeforeImage = false;
-    _selectedImageBytes = null;
-    detections = const [];
-    statusText = 'تمت العودة إلى الكاميرا المباشرة';
-    await CameraHelper.resumePreviewSafe(camera);
-    if (_disposed) return;
-    _notify();
-
-    if (shouldResumeScan) {
-      await startScan();
-    } else {
-      _tts.haptic(HapticKind.tap);
-      unawaited(_tts.speak('تمت العودة إلى الكاميرا المباشرة', interrupt: true));
-    }
-  }
-
   /// عند إيقاف التطبيق مؤقتاً في الخلفية: إطفاء الفلاش دائماً لحماية البطارية والخصوصية.
   Future<void> onAppPaused() async {
     if (_disposed) return;
@@ -270,7 +215,6 @@ class LiveVisionViewModel extends ChangeNotifier {
     if (luminance == null ||
         _disposed ||
         !scanning ||
-        hasSelectedImage ||
         kIsWeb ||
         !cameraReady) {
       return;
@@ -283,7 +227,7 @@ class LiveVisionViewModel extends ChangeNotifier {
 
     final bool nowOn = desired == FlashMode.torch;
     _autoTorch.markTorchState(nowOn);
-    if (nowOn) {
+    if (nowOn && !OfflineVoiceCommandService.instance.isBusy) {
       unawaited(_tts.speak('تم تشغيل الفلاش تلقائياً', interrupt: true));
     }
     _notify();
@@ -291,7 +235,7 @@ class LiveVisionViewModel extends ChangeNotifier {
 
   Future<void> _onFrame(CameraImage image) async {
     // سياسة أحدث إطار فقط: إسقاط أي إطار وارد أثناء المعالجة أو خلال نافذة التهدئة (350ms).
-    if (!scanning || _disposed || _isProcessing || hasSelectedImage) return;
+    if (!scanning || _disposed || _isProcessing) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _lastCompletedMs < _frameCooldownMs) return;
 
@@ -310,10 +254,10 @@ class LiveVisionViewModel extends ChangeNotifier {
         lensDirection: desc?.lensDirection ?? CameraLensDirection.back,
       );
       final result = await _vision.analyzeCameraImage(image, rotation);
-      if (!scanning || _disposed || hasSelectedImage) return;
+      if (!scanning || _disposed) return;
 
       await _handleAutoTorch(luminance);
-      if (!scanning || _disposed || hasSelectedImage) return;
+      if (!scanning || _disposed) return;
 
       _apply(result);
     } catch (e) {
@@ -325,20 +269,31 @@ class LiveVisionViewModel extends ChangeNotifier {
   }
 
   void _apply(VisionFrameResult result) {
-    if (!scanning || _disposed || hasSelectedImage) return;
+    if (!scanning || _disposed) return;
     detections = result.detections;
     lastInferenceMs = result.inferenceMs;
     lastWasMock = result.isMock;
 
-    if (result.speech != null) {
-      statusText = result.speech!;
-      if (result.hasDanger) {
-        _tts.haptic(HapticKind.danger);
-      } else {
-        _tts.haptic(HapticKind.warning);
+    final speech = result.speech;
+    if (speech != null) {
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final isSameWithinCooldown = _lastSpokenAnnouncement == speech &&
+          now - _lastSpokenAnnouncementMs < _speechRepeatCooldownMs;
+      statusText = speech;
+
+      // لا نقاطع جلسة الاستماع الصوتي الجارية بنطق نتائج الكشف.
+      if (!isSameWithinCooldown &&
+          !OfflineVoiceCommandService.instance.isBusy) {
+        _lastSpokenAnnouncement = speech;
+        _lastSpokenAnnouncementMs = now;
+        if (result.hasDanger) {
+          _tts.haptic(HapticKind.danger);
+        } else {
+          _tts.haptic(HapticKind.warning);
+        }
+        // interrupt: true يمنع تكديس إعلانات قديمة خلف الإطارات الحية.
+        unawaited(_tts.speak(speech, interrupt: true));
       }
-      // interrupt: true يمنع تكديس إعلانات قديمة خلف الإطارات الحية.
-      unawaited(_tts.speak(result.speech!, interrupt: true));
     } else if (result.detections.isEmpty) {
       statusText = 'لا أرى عوائق الآن';
     }
@@ -386,7 +341,13 @@ class LiveVisionViewModel extends ChangeNotifier {
 // الشاشة
 // =============================================================================
 class LiveVisionScreen extends StatefulWidget {
-  const LiveVisionScreen({super.key});
+  const LiveVisionScreen({
+    super.key,
+    this.autoStartScan = false,
+  });
+
+  /// عند الفتح بالأمر الصوتي (مثل "كشف" أو "أمامي"): يبدأ الفحص المباشر تلقائياً.
+  final bool autoStartScan;
 
   @override
   State<LiveVisionScreen> createState() => _LiveVisionScreenState();
@@ -400,11 +361,11 @@ class _LiveVisionScreenState extends State<LiveVisionScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _vm.init();
+    unawaited(_vm.init(autoStart: widget.autoStartScan));
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
+      if (!mounted || widget.autoStartScan) return;
       TtsHapticService.instance.speak(
-        'استكشاف المحيط. وجّه الكاميرا أمامك ثم اضغط على زر ابدأ الفحص.',
+        'استكشاف المحيط. وجّه الكاميرا أمامك ثم اضغط على زر ابدأ الفحص، أو قل: كشف.',
       );
     });
   }
@@ -424,230 +385,221 @@ class _LiveVisionScreenState extends State<LiveVisionScreen>
     super.dispose();
   }
 
+  Future<void> _navigateTo(Widget screen) async {
+    await _vm.stopScan(announce: false);
+    if (!mounted) return;
+    await Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(builder: (_) => screen),
+    );
+  }
+
+  Map<VoiceCommand, VoiceAction> get _voiceHandlers =>
+      <VoiceCommand, VoiceAction>{
+        VoiceCommand.exploreSurroundings: () async {
+          if (!_vm.scanning) {
+            await _vm.startScan();
+          } else {
+            await TtsHapticService.instance.speak('الفحص المباشر يعمل الآن.');
+          }
+        },
+        VoiceCommand.stopAll: () async {
+          await _vm.stopScan(announce: false);
+          await TtsHapticService.instance.stop();
+        },
+        VoiceCommand.sendHelp: () => _navigateTo(
+              const FamilyCircleScreen(autoSendHelp: true),
+            ),
+        VoiceCommand.callFamily: () => _navigateTo(
+              const FamilyCircleScreen(autoSendHelp: true),
+            ),
+        VoiceCommand.openFamily: () => _navigateTo(
+              const FamilyCircleScreen(
+                announceOnOpen:
+                    'تم فتح صفحة مساعدة العائلة، قل: مساعدة، أو: اتصال',
+              ),
+            ),
+        VoiceCommand.describeScene: () => _navigateTo(
+              const CloudAskScreen(
+                initialAction: CloudInitialAction.describeScene,
+              ),
+            ),
+        VoiceCommand.readText: () => _navigateTo(
+              const CloudAskScreen(initialAction: CloudInitialAction.readText),
+            ),
+        VoiceCommand.goBack: () async {
+          await _vm.stopScan(announce: false);
+          if (!mounted) return;
+          Navigator.of(context).maybePop();
+        },
+        VoiceCommand.goHome: () async {
+          await _vm.stopScan(announce: false);
+          if (!mounted) return;
+          Navigator.of(context).popUntil((route) => route.isFirst);
+        },
+      };
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final extras = BasiraThemeExtras.of(context);
 
-    return ListenableBuilder(
-      listenable: _vm,
-      builder: (context, _) {
-        final flashIcon = _vm.torchEnabled
-            ? Icons.flash_on_rounded
-            : (_vm.manualFlashOverride
-                ? Icons.flash_off_rounded
-                : Icons.flash_auto_rounded);
-        final flashLabel = _vm.torchEnabled
-            ? 'إيقاف الفلاش'
-            : (_vm.manualFlashOverride
-                ? 'تشغيل الفلاش يدوياً'
-                : 'الفلاش التلقائي مفعّل، اضغط للتبديل يدوياً');
+    return VoiceCommandScope(
+      handlers: _voiceHandlers,
+      helpText:
+          'في استكشاف المحيط يمكنك أن تقول: كشف لبدء الفحص، توقف لإيقاف الصوت والفحص، مساعدة للاتصال بالعائلة، وصف، اقرأ، أو رجوع.',
+      child: ListenableBuilder(
+        listenable: _vm,
+        builder: (context, _) {
+          final flashIcon = _vm.torchEnabled
+              ? Icons.flash_on_rounded
+              : (_vm.manualFlashOverride
+                  ? Icons.flash_off_rounded
+                  : Icons.flash_auto_rounded);
+          final flashLabel = _vm.torchEnabled
+              ? 'إيقاف الفلاش'
+              : (_vm.manualFlashOverride
+                  ? 'تشغيل الفلاش يدوياً'
+                  : 'الفلاش التلقائي مفعّل، اضغط للتبديل يدوياً');
 
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('استكشاف المحيط'),
-            leading: Semantics(
-              button: true,
-              label: 'رجوع إلى الشاشة الرئيسية',
-              excludeSemantics: true,
-              child: IconButton(
-                icon: const Icon(Icons.arrow_back),
-                iconSize: 28,
-                onPressed: () {
-                  if (!mounted) return;
-                  TtsHapticService.instance.haptic(HapticKind.tap);
-                  Navigator.of(context).pop();
-                },
-              ),
-            ),
-            actions: [
-              Semantics(
+          return Scaffold(
+            appBar: AppBar(
+              title: const Text('استكشاف المحيط'),
+              leading: Semantics(
                 button: true,
-                label: flashLabel,
-                hint: 'يتحكم في فلاش الكاميرا لهذه الجلسة',
+                label: 'رجوع إلى الشاشة الرئيسية',
                 excludeSemantics: true,
                 child: IconButton(
-                  tooltip: flashLabel,
-                  icon: Icon(
-                    flashIcon,
-                    color: _vm.torchEnabled
-                        ? scheme.primary
-                        : scheme.onSurface,
-                  ),
-                  iconSize: 26,
-                  onPressed: _vm.hasSelectedImage
-                      ? null
-                      : () {
-                          if (!mounted) return;
-                          _vm.toggleManualFlash();
-                        },
-                ),
-              ),
-              Semantics(
-                button: true,
-                label: 'اختيار صورة من المعرض',
-                hint: 'يعرض صورة محفوظة مكان الكاميرا ويوقف البث الحي مؤقتاً',
-                excludeSemantics: true,
-                child: IconButton(
-                  tooltip: 'اختيار صورة من المعرض',
-                  icon: const Icon(Icons.photo_library_rounded),
-                  iconSize: 26,
+                  icon: const Icon(Icons.arrow_back),
+                  iconSize: 28,
                   onPressed: () {
                     if (!mounted) return;
-                    _vm.pickImageFromGallery();
+                    TtsHapticService.instance.haptic(HapticKind.tap);
+                    Navigator.of(context).pop();
                   },
                 ),
               ),
-            ],
-          ),
-          body: SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  // نافذة الكاميرا الموسّعة (~70-75% من ارتفاع الشاشة)
-                  Expanded(child: _PreviewWithBoxes(vm: _vm)),
-
-                  if (_vm.hasSelectedImage) ...[
-                    const SizedBox(height: 10),
-                    _ReturnToCameraButton(
-                      onPressed: () {
-                        if (!mounted) return;
-                        _vm.returnToCamera();
-                      },
+              actions: [
+                Semantics(
+                  button: true,
+                  label: flashLabel,
+                  hint: 'يتحكم في فلاش الكاميرا لهذه الجلسة',
+                  excludeSemantics: true,
+                  child: IconButton(
+                    tooltip: flashLabel,
+                    icon: Icon(
+                      flashIcon,
+                      color: _vm.torchEnabled
+                          ? scheme.primary
+                          : scheme.onSurface,
                     ),
-                  ],
-
-                  const SizedBox(height: 10),
-                  // آخر نتيجة منطوقة بتصميم مدمج يحافظ على اتساع نافذة الكاميرا.
-                  Container(
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: scheme.surface,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: extras.isHighContrast
-                            ? scheme.primary
-                            : scheme.secondary,
-                        width: extras.interactiveBorderWidth,
-                      ),
-                    ),
-                    child: Semantics(
-                      liveRegion: true,
-                      label: 'آخر نتيجة: ${_vm.statusText}',
-                      excludeSemantics: true,
-                      child: Text(
-                        _vm.statusText,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontSize: 17,
-                        ),
-                      ),
-                    ),
+                    iconSize: 26,
+                    onPressed: () {
+                      if (!mounted) return;
+                      _vm.toggleManualFlash();
+                    },
                   ),
+                ),
+              ],
+            ),
+            body: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(12, 8, 12, 12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    // نافذة الكاميرا الحية الموسّعة
+                    Expanded(child: _PreviewWithBoxes(vm: _vm)),
 
-                  const SizedBox(height: 10),
-                  // صف التحكم السفلي (≥ 68dp للزر الرئيسي، ≥ 48dp للزر الثانوي)
-                  Row(
-                    children: [
-                      Expanded(
-                        flex: 3,
-                        child: _DockActionButton(
-                          icon: _vm.scanning
-                              ? Icons.stop_circle_rounded
-                              : Icons.play_circle_rounded,
-                          label: _vm.scanning ? 'إيقاف الفحص' : 'ابدأ الفحص',
-                          hint: _vm.scanning
-                              ? 'يوقف نطق العوائق'
-                              : 'يبدأ التعرف على العوائق من حولك وينطقها',
-                          background:
-                              _vm.scanning ? scheme.error : scheme.primary,
-                          foreground:
-                              _vm.scanning ? scheme.onError : scheme.onPrimary,
-                          borderColor: extras.isHighContrast
-                              ? scheme.onSurface
-                              : null,
-                          onPressed: () {
-                            if (!mounted) return;
-                            _vm.toggleScan();
-                          },
-                        ),
+                    const SizedBox(height: 10),
+                    // آخر نتيجة منطوقة بتصميم مدمج يحافظ على اتساع نافذة الكاميرا.
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        flex: 2,
-                        child: _DockActionButton(
-                          icon: Icons.replay_rounded,
-                          label: 'كرر النطق',
-                          hint: 'يعيد آخر جملة قالها التطبيق',
-                          background: scheme.surface,
-                          foreground: scheme.onSurface,
-                          borderColor: extras.isHighContrast
+                      decoration: BoxDecoration(
+                        color: scheme.surface,
+                        borderRadius: BorderRadius.circular(16),
+                        border: Border.all(
+                          color: extras.isHighContrast
                               ? scheme.primary
                               : scheme.secondary,
-                          onPressed: () {
-                            if (!mounted) return;
-                            TtsHapticService.instance.haptic(HapticKind.tap);
-                            TtsHapticService.instance.repeatLast();
-                          },
+                          width: extras.interactiveBorderWidth,
                         ),
                       ),
-                    ],
-                  ),
-                ],
+                      child: Semantics(
+                        liveRegion: true,
+                        label: 'آخر نتيجة: ${_vm.statusText}',
+                        excludeSemantics: true,
+                        child: Text(
+                          _vm.statusText,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontSize: 17,
+                          ),
+                        ),
+                      ),
+                    ),
+
+                    const SizedBox(height: 10),
+                    // صف التحكم السفلي (≥ 68dp للزر الرئيسي، ≥ 48dp للزر الثانوي)
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: _DockActionButton(
+                            icon: _vm.scanning
+                                ? Icons.stop_circle_rounded
+                                : Icons.play_circle_rounded,
+                            label: _vm.scanning ? 'إيقاف الفحص' : 'ابدأ الفحص',
+                            hint: _vm.scanning
+                                ? 'يوقف نطق العوائق'
+                                : 'يبدأ التعرف على العوائق من حولك وينطقها',
+                            background:
+                                _vm.scanning ? scheme.error : scheme.primary,
+                            foreground: _vm.scanning
+                                ? scheme.onError
+                                : scheme.onPrimary,
+                            borderColor: extras.isHighContrast
+                                ? scheme.onSurface
+                                : null,
+                            onPressed: () {
+                              if (!mounted) return;
+                              _vm.toggleScan();
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          flex: 2,
+                          child: _DockActionButton(
+                            icon: Icons.replay_rounded,
+                            label: 'كرر النطق',
+                            hint: 'يعيد آخر جملة قالها التطبيق',
+                            background: scheme.surface,
+                            foreground: scheme.onSurface,
+                            borderColor: extras.isHighContrast
+                                ? scheme.primary
+                                : scheme.secondary,
+                            onPressed: () {
+                              if (!mounted) return;
+                              TtsHapticService.instance.haptic(HapticKind.tap);
+                              TtsHapticService.instance.repeatLast();
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ),
             ),
-          ),
-        );
-      },
-    );
-  }
-}
-
-class _ReturnToCameraButton extends StatelessWidget {
-  const _ReturnToCameraButton({required this.onPressed});
-
-  final VoidCallback onPressed;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final extras = BasiraThemeExtras.of(context);
-    return Semantics(
-      button: true,
-      label: 'العودة للكاميرا',
-      hint: 'يغلق الصورة المختارة ويعيد تشغيل معاينة الكاميرا المباشرة',
-      excludeSemantics: true,
-      onTap: onPressed,
-      child: SizedBox(
-        width: double.infinity,
-        child: ElevatedButton.icon(
-          style: ElevatedButton.styleFrom(
-            minimumSize: const Size(double.infinity, 52),
-            backgroundColor: scheme.secondary,
-            foregroundColor: scheme.onSecondary,
-            side: extras.isHighContrast
-                ? BorderSide(color: scheme.primary, width: 2)
-                : null,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-            ),
-          ),
-          onPressed: onPressed,
-          icon: const Icon(Icons.videocam_rounded, size: 24),
-          label: const Text(
-            'العودة للكاميرا',
-            style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -752,18 +704,7 @@ class _PreviewWithBoxes extends StatelessWidget {
     );
 
     final Widget inner;
-    if (vm.selectedImageBytes != null) {
-      // عرض الصورة المرفوعة كاملة بـ BoxFit.contain حتى لا تُقص الحواف أو النصوص.
-      inner = Container(
-        color: Colors.black,
-        alignment: Alignment.center,
-        child: Image.memory(
-          vm.selectedImageBytes!,
-          fit: BoxFit.contain,
-          gaplessPlayback: true,
-        ),
-      );
-    } else if (vm.cameraReady) {
+    if (vm.cameraReady) {
       // ملء نافذة المعاينة من الحافة إلى الحافة مع نسبة الطول الحقيقية ومحاذاة مربعات YOLO.
       inner = LayoutBuilder(
         builder: (context, constraints) {
@@ -811,9 +752,7 @@ class _PreviewWithBoxes extends StatelessWidget {
     }
 
     return Semantics(
-      label: vm.hasSelectedImage
-          ? 'معاينة الصورة المختارة'
-          : 'معاينة الكاميرا مع مربعات الأجسام المكتشفة',
+      label: 'معاينة الكاميرا الحية مع مربعات الأجسام المكتشفة',
       excludeSemantics: true,
       child: ClipRRect(
         borderRadius: BorderRadius.circular(AppConstants.radius),
@@ -833,17 +772,13 @@ class _PreviewWithBoxes extends StatelessWidget {
                   children: [
                     Flexible(
                       child: AiBadge(
-                        text: vm.hasSelectedImage
-                            ? 'صورة مختارة · البث متوقف'
-                            : vm.scanning
-                                ? EdgeVisionService.instance.modeDescription
-                                : 'ذكاء اصطناعي يعمل على هاتفك',
-                        icon: vm.hasSelectedImage
-                            ? Icons.image_rounded
-                            : Icons.auto_awesome,
+                        text: vm.scanning
+                            ? EdgeVisionService.instance.modeDescription
+                            : 'ذكاء اصطناعي يعمل على هاتفك',
+                        icon: Icons.auto_awesome,
                       ),
                     ),
-                    if (vm.scanning && !vm.hasSelectedImage) ...[
+                    if (vm.scanning) ...[
                       const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(

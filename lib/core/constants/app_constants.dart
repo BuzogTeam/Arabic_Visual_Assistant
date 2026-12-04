@@ -54,7 +54,7 @@ class AppConstants {
   // ---------------------------------------------------------------------------
   static const int maxObjectsToSpeak = 3; // أكبر 3 أجسام فقط
   static const int stableFramesRequired = 2; // ثبات في إطارين متتاليين
-  static const int repeatCooldownMs = 3000; // لا تكرار لنفس الفئة قبل 3 ثوانٍ
+  static const int repeatCooldownMs = 3500; // لا تكرار لنفس العنصر قبل 3.5 ثانية
   static const int frameIntervalMs = 333; // ≈ 3 إطارات/ثانية لتوفير البطارية
 
   /// حدود الاتجاه (نسبة مركز الجسم من عرض الصورة).

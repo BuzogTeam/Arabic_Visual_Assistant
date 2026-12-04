@@ -14,6 +14,7 @@ import 'core/constants/app_constants.dart';
 import 'core/services/app_settings.dart';
 import 'core/services/edge_vision_service.dart';
 import 'core/services/family_help_service.dart';
+import 'core/services/offline_voice_command_service.dart';
 import 'core/services/tts_haptic_service.dart';
 import 'features/family/data/family_remote_repository.dart';
 import 'features/family/data/services/incoming_call_bridge.dart';
@@ -118,6 +119,8 @@ Future<void> _openDirectCallForChannel({
 
   var screenOpened = false;
   try {
+    // إيقاف أي استماع صوتي وتحرير الميكروفون قبل بدء أو قبول مكالمة Agora.
+    await OfflineVoiceCommandService.instance.stopAndReleaseMicrophone();
     try {
       await FamilyHelpService.instance
           .ensureLoaded()

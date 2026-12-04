@@ -43,13 +43,18 @@ class _HomeScreenState extends State<HomeScreen> {
   Map<VoiceCommand, VoiceAction> get _voiceHandlers =>
       <VoiceCommand, VoiceAction>{
         VoiceCommand.exploreSurroundings: () {
-          TtsHapticService.instance.speak('جاري فتح استكشاف المحيط');
-          _open(const LiveVisionScreen());
+          _open(const LiveVisionScreen(autoStartScan: true));
+        },
+        VoiceCommand.sendHelp: () {
+          _open(const FamilyCircleScreen(autoSendHelp: true));
+        },
+        VoiceCommand.callFamily: () {
+          _open(const FamilyCircleScreen(autoSendHelp: true));
         },
         VoiceCommand.openFamily: () {
           _open(const FamilyCircleScreen(
             announceOnOpen:
-                'تم فتح صفحة مساعدة العائلة، قل: أرسل طلب مساعدة، أو: اتصال',
+                'تم فتح صفحة مساعدة العائلة، قل: مساعدة، أو: اتصال',
           ));
         },
         VoiceCommand.readText: () {
@@ -60,7 +65,13 @@ class _HomeScreenState extends State<HomeScreen> {
           _open(const CloudAskScreen(
               initialAction: CloudInitialAction.describeScene));
         },
+        VoiceCommand.stopAll: () async {
+          await TtsHapticService.instance.stop();
+        },
         VoiceCommand.goBack: () {
+          TtsHapticService.instance.speak('أنت في الشاشة الرئيسية بالفعل.');
+        },
+        VoiceCommand.goHome: () {
           TtsHapticService.instance.speak('أنت في الشاشة الرئيسية بالفعل.');
         },
       };
@@ -74,7 +85,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return VoiceCommandScope(
       handlers: _voiceHandlers,
       helpText:
-          'يمكنك أن تقول: استكشاف المحيط، أو: افتح العائلة، أو: اقرأ النص، أو: وصف المشهد، أو: ماذا أقول.',
+          'الأوامر المتاحة: كشف أو أمامي لاستكشاف المحيط، مساعدة أو اتصل للعائلة، وصف أو اقرأ للمساعد الذكي، توقف لإيقاف الصوت، أو تعليمات.',
       child: Scaffold(
         backgroundColor: theme.scaffoldBackgroundColor,
         body: SafeArea(

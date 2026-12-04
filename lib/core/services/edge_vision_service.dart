@@ -138,7 +138,7 @@ abstract class EdgeInferenceRunner {
 /// قواعد النطق:
 ///  1) أكبر 3 أجسام فقط (بحسب المساحة النسبية).
 ///  2) الجسم يجب أن يثبت في إطارين متتاليين.
-///  3) لا تكرار لنفس الفئة قبل 3 ثوانٍ.
+///  3) لا تكرار لنفس العنصر قبل 3.5 ثانية (تهدئة النطق لمنع الإزعاج).
 class SmartSpeechGate {
   Set<String> _previousLabels = <String>{};
   final Map<String, int> _lastSpokenMs = <String, int>{};
@@ -153,13 +153,22 @@ class SmartSpeechGate {
 
     final sorted = List<Detection>.from(detections)
       ..sort((a, b) => b.areaRatio.compareTo(a.areaRatio));
-    final top = sorted.take(AppConstants.maxObjectsToSpeak).toList();
+
+    // أخذ أقرب نسخة واحدة فقط لكل فئة مكتشفة في نفس الإطار حتى لا يتكرر اسم العنصر.
+    final seenInFrame = <String>{};
+    final top = <Detection>[];
+    for (final d in sorted) {
+      if (seenInFrame.add(d.label)) {
+        top.add(d);
+        if (top.length >= AppConstants.maxObjectsToSpeak) break;
+      }
+    }
 
     // ثبات الجسم: كان موجوداً (بنفس الفئة) في الإطار السابق.
     final stable = top.where((d) => _previousLabels.contains(d.label)).toList();
     _previousLabels = detections.map((d) => d.label).toSet();
 
-    // منع التكرار قبل 3 ثوانٍ.
+    // منع تكرار نطق نفس العنصر قبل انقضاء مدة التهدئة (3.5 ثانية).
     final fresh = stable.where((d) {
       final last = _lastSpokenMs[d.label];
       return last == null || now - last >= AppConstants.repeatCooldownMs;

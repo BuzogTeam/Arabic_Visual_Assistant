@@ -7,12 +7,16 @@ import 'package:image_picker/image_picker.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/services/camera_helper.dart';
+import '../../../core/services/offline_voice_command_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../core/widgets/accessible_widgets.dart';
+import '../../../core/widgets/voice_command_scope.dart';
 import '../../../services/cloud_assistant_service.dart';
 import '../../../services/local_audio_alert_service.dart';
 import '../../../services/stt_service.dart';
 import '../../../theme/app_theme.dart';
+import '../../family/presentation/family_circle_screen.dart';
+import '../../vision/presentation/live_vision_screen.dart';
 
 // =============================================================================
 // ViewModel (MVVM) — مربوط بالخدمة السحابية الفعلية (Groq Vision + Gemini Fallback)
@@ -176,6 +180,7 @@ class CloudAskViewModel extends ChangeNotifier {
       return;
     }
 
+    await OfflineVoiceCommandService.instance.stopAndReleaseMicrophone();
     await _tts.stop();
     final bool micReady = await _stt.init();
     if (_disposed) return;
@@ -449,7 +454,56 @@ class _CloudAskScreenState extends State<CloudAskScreen>
     final secondaryBorder =
         extras.isHighContrast ? scheme.primary : scheme.secondary;
 
-    return ListenableBuilder(
+    return VoiceCommandScope(
+      showMicBar: false,
+      handlers: <VoiceCommand, VoiceAction>{
+        VoiceCommand.describeScene: () => _vm.describeScene(),
+        VoiceCommand.readText: () => _vm.readText(),
+        VoiceCommand.exploreSurroundings: () {
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute<void>(
+              builder: (_) => const LiveVisionScreen(autoStartScan: true),
+            ),
+          );
+        },
+        VoiceCommand.sendHelp: () {
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute<void>(
+              builder: (_) => const FamilyCircleScreen(autoSendHelp: true),
+            ),
+          );
+        },
+        VoiceCommand.callFamily: () {
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute<void>(
+              builder: (_) => const FamilyCircleScreen(autoSendHelp: true),
+            ),
+          );
+        },
+        VoiceCommand.openFamily: () {
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute<void>(
+              builder: (_) => const FamilyCircleScreen(
+                announceOnOpen:
+                    'تم فتح صفحة مساعدة العائلة، قل: مساعدة، أو: اتصال',
+              ),
+            ),
+          );
+        },
+        VoiceCommand.stopAll: () async {
+          await _vm._stt.stopListening();
+          await TtsHapticService.instance.stop();
+        },
+        VoiceCommand.goBack: () {
+          Navigator.of(context).maybePop();
+        },
+        VoiceCommand.goHome: () {
+          Navigator.of(context).popUntil((route) => route.isFirst);
+        },
+      },
+      helpText:
+          'في المساعد الذكي يمكنك الضغط مطولاً وقول: وصف، اقرأ، كشف، مساعدة، توقف، أو رجوع.',
+      child: ListenableBuilder(
       listenable: _vm,
       builder: (context, _) {
         final Widget viewportContent;
@@ -785,6 +839,7 @@ class _CloudAskScreenState extends State<CloudAskScreen>
           ),
         );
       },
+      ),
     );
   }
 }

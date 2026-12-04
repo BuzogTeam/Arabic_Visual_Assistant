@@ -17,6 +17,7 @@ class VoiceCommandScope extends StatefulWidget {
     required this.child,
     required this.handlers,
     required this.helpText,
+    this.showMicBar = true,
   });
 
   /// الشاشة (عادة Scaffold).
@@ -25,8 +26,11 @@ class VoiceCommandScope extends StatefulWidget {
   /// الأوامر التي تدعمها هذه الشاشة ودوال تنفيذها.
   final Map<VoiceCommand, VoiceAction> handlers;
 
-  /// نص يُنطق عند قول "ماذا أقول" داخل هذه الشاشة.
+  /// نص يُنطق عند قول "تعليمات" أو "الأوامر" أو "ماذا أقول" داخل هذه الشاشة.
   final String helpText;
+
+  /// إظهار زر الميكروفون العائم أسفل الشاشة (يمكن إخفاؤه في شاشات تحتوي زراً صوتياً خاصاً بها).
+  final bool showMicBar;
 
   @override
   State<VoiceCommandScope> createState() => _VoiceCommandScopeState();
@@ -66,25 +70,28 @@ class _VoiceCommandScopeState extends State<VoiceCommandScope> {
         child: Column(
           children: [
             Expanded(
-              // الزر يتولى هامش الأمان السفلي، فنزيله من الشاشة المحتواة لتفادي تكراره.
-              child: MediaQuery.removePadding(
-                context: context,
-                removeBottom: true,
-                child: widget.child,
-              ),
+              // الزر يتولى هامش الأمان السفلي عند عرضه، فنزيله من الشاشة المحتواة لتفادي تكراره.
+              child: widget.showMicBar
+                  ? MediaQuery.removePadding(
+                      context: context,
+                      removeBottom: true,
+                      child: widget.child,
+                    )
+                  : widget.child,
             ),
-            SafeArea(
-              top: false,
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(
-                  AppConstants.screenPadding,
-                  8,
-                  AppConstants.screenPadding,
-                  12,
+            if (widget.showMicBar)
+              SafeArea(
+                top: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    AppConstants.screenPadding,
+                    8,
+                    AppConstants.screenPadding,
+                    12,
+                  ),
+                  child: _MicButton(service: _service),
                 ),
-                child: _MicButton(service: _service),
               ),
-            ),
           ],
         ),
       ),
@@ -147,10 +154,16 @@ class _MicButton extends StatelessWidget {
 
         return Semantics(
           button: true,
+          liveRegion: active,
           label: listening
-              ? 'الميكروفون يستمع الآن. اضغط لإنهاء الاستماع'
-              : 'زر الأوامر الصوتية',
-          hint: 'اضغط ثم قل أمراً مثل: افتح العائلة، أو: ماذا أقول',
+              ? 'الميكروفون يستمع الآن للأوامر الصوتية. اضغط لإيقاف الاستماع'
+              : state == VoiceUiState.prompting
+                  ? 'جارٍ تنبيهك لبدء التحدث بالأمر الصوتي'
+                  : state == VoiceUiState.processing
+                      ? 'جارٍ تنفيذ الأمر الصوتي'
+                      : 'زر التحكم الصوتي الشامل، تحدّث بالأوامر الصوتية',
+          hint:
+              'اضغط ثم قل أمراً مثل: كشف، مساعدة، وصف، اقرأ، توقف، رجوع، أو تعليمات',
           excludeSemantics: true,
           onTap: () => service.activate(),
           child: Material(

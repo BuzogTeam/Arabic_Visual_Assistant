@@ -8,16 +8,25 @@ import '../../../core/services/offline_voice_command_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../core/widgets/voice_command_scope.dart';
 import '../../../theme/app_theme.dart';
+import '../../cloud_ai/presentation/cloud_ask_screen.dart';
+import '../../vision/presentation/live_vision_screen.dart';
 import 'family_helper_dashboard_screen.dart';
 import 'waiting_for_family_screen.dart';
 import 'widgets/family_ui_components.dart';
 
 /// شاشة العون العائلي الرئيسية للكفيف.
 class FamilyCircleScreen extends StatefulWidget {
-  const FamilyCircleScreen({super.key, this.announceOnOpen});
+  const FamilyCircleScreen({
+    super.key,
+    this.announceOnOpen,
+    this.autoSendHelp = false,
+  });
 
   /// عند فتح الشاشة بالأمر الصوتي: جملة تُنطق ثم يبدأ الاستماع مباشرة.
   final String? announceOnOpen;
+
+  /// عند الفتح بأمر طوارئ/اتصال صوتي ("مساعدة" / "اتصل" / "مكالمة"): يُرسل طلب المساعدة مباشرةً.
+  final bool autoSendHelp;
 
   @override
   State<FamilyCircleScreen> createState() => _FamilyCircleScreenState();
@@ -38,6 +47,10 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
     unawaited(_service.ensureCloudInviteCode());
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
+      if (widget.autoSendHelp) {
+        await _requestGeneralHelp();
+        return;
+      }
       final announce = widget.announceOnOpen;
       if (announce != null) {
         // فُتحت بالأمر الصوتي: ننطق الإرشاد كاملاً ثم نفتح الميكروفون بلا إعادة "تفضل".
@@ -265,15 +278,54 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
         VoiceCommand.sendHelp: () {
           _requestGeneralHelp();
         },
+        VoiceCommand.openFamily: () {
+          _requestGeneralHelp();
+        },
         VoiceCommand.callFamily: () {
-          _callFirstMember();
+          if (_service.members.isNotEmpty &&
+              _service.members.first.phone.trim().isNotEmpty) {
+            _callFirstMember();
+          } else {
+            _requestGeneralHelp();
+          }
+        },
+        VoiceCommand.exploreSurroundings: () {
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute<void>(
+              builder: (_) => const LiveVisionScreen(autoStartScan: true),
+            ),
+          );
+        },
+        VoiceCommand.describeScene: () {
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute<void>(
+              builder: (_) => const CloudAskScreen(
+                initialAction: CloudInitialAction.describeScene,
+              ),
+            ),
+          );
+        },
+        VoiceCommand.readText: () {
+          Navigator.of(context).pushReplacement(
+            MaterialPageRoute<void>(
+              builder: (_) => const CloudAskScreen(
+                initialAction: CloudInitialAction.readText,
+              ),
+            ),
+          );
+        },
+        VoiceCommand.stopAll: () async {
+          await _tts.stop();
         },
         VoiceCommand.goBack: () {
           Navigator.of(context).maybePop();
         },
+        VoiceCommand.goHome: () {
+          Navigator.of(context).popUntil((route) => route.isFirst);
+        },
       },
       helpText:
-          'في صفحة العائلة يمكنك أن تقول: أرسل طلب مساعدة، أو: اتصال، أو: رجوع.',
+          'في صفحة العائلة يمكنك أن تقول: مساعدة أو مكالمة لإرسال نداء عاجل، اتصل، كشف، وصف، اقرأ، توقف، أو رجوع.',
       child: ListenableBuilder(
       listenable: _service,
       builder: (context, _) {

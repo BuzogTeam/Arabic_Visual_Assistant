@@ -15,6 +15,7 @@ import '../../features/family/data/family_remote_repository.dart';
 import '../../features/family/data/services/incoming_call_bridge.dart';
 import '../../features/family/data/services/live_help_call_service.dart';
 import 'app_settings.dart';
+import 'offline_voice_command_service.dart';
 import 'tts_haptic_service.dart';
 
 // ---------------------------------------------------------------------------
@@ -671,6 +672,7 @@ class FamilyHelpService extends ChangeNotifier {
   /// قبول طلب المساعدة (يُنفَّذ من جهاز فرد العائلة) — ذري عبر Transaction.
   Future<HelpRequestModel?> acceptHelpRequest(String requestId) async {
     unawaited(IncomingCallBridge.instance.dismissIncomingCall(requestId));
+    await OfflineVoiceCommandService.instance.stopAndReleaseMicrophone();
     if (_uid == null) return null;
     try {
       final result = await _repo.acceptHelpRequest(
@@ -715,6 +717,7 @@ class FamilyHelpService extends ChangeNotifier {
     if (_isJoiningCall) return;
     _isJoiningCall = true;
     try {
+      await OfflineVoiceCommandService.instance.stopAndReleaseMicrophone();
       await _repo.approveCameraSharing(requestId);
       final req = request ?? _activeRequest;
       if (req != null &&

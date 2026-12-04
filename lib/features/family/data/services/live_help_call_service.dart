@@ -10,6 +10,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../../../config/api_keys.dart';
 import '../../../../core/app_contracts.dart';
+import '../../../../core/services/offline_voice_command_service.dart';
 import '../../../../core/services/tts_haptic_service.dart';
 import '../family_remote_repository.dart';
 
@@ -296,6 +297,9 @@ class LiveHelpCallService {
     }
     _effectiveAppId = resolvedAppId;
 
+    // إيقاف الاستماع الصوتي وتحرير الميكروفون تماماً قبل بدء مكالمة Agora.
+    await OfflineVoiceCommandService.instance.stopAndReleaseMicrophone();
+
     final hasPermissions = await _ensurePermissions(requireCamera: true);
     if (!hasPermissions) return;
 
@@ -338,6 +342,9 @@ class LiveHelpCallService {
     _effectiveAppId = resolvedAppId;
     // تحديث الحالة فوراً قبل أول await حتى لا تغلق شاشة الفيديو بسبب حالة disconnected السابقة.
     _emitState(CallConnectionState.connecting);
+
+    // إيقاف الاستماع الصوتي وتحرير الميكروفون تماماً قبل قبول/بدء مكالمة Agora.
+    await OfflineVoiceCommandService.instance.stopAndReleaseMicrophone();
 
     final hasPermissions = await _ensurePermissions(requireCamera: false);
     if (!hasPermissions) return;
@@ -611,6 +618,7 @@ class LiveHelpCallService {
     _activeChannelId = channelId;
     _emitState(CallConnectionState.connecting);
     try {
+      await OfflineVoiceCommandService.instance.stopAndReleaseMicrophone();
       final token = await fetchAgoraToken(channelId, uid: 0);
       if (_isDisposed || _isLeaving || sessionEpoch != _sessionEpoch) {
         _blindMediaStarted = false;
@@ -699,6 +707,7 @@ class LiveHelpCallService {
     _activeChannelId = channelId;
     _emitState(CallConnectionState.connecting);
     try {
+      await OfflineVoiceCommandService.instance.stopAndReleaseMicrophone();
       final token = await fetchAgoraToken(channelId, uid: 0);
       if (_isDisposed || _isLeaving || sessionEpoch != _sessionEpoch) return;
       if (token == null || token.trim().isEmpty) {
