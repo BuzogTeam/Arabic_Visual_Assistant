@@ -12,4 +12,6 @@ class ApiKeys {
   static const String oneSignalAndroidChannelId =
       '52af8b48-a2e1-49b9-aa37-b4a2d3b8e888';
   static const String agoraAppId = '143831af4ccc4a288d930ea67073246f';
+  static const String agoraTokenServerUrl =
+      'https://baseer-agora-token.onrender.com/api/token';
 }

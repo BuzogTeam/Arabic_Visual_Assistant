@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:agora_rtc_engine/agora_rtc_engine.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
+import 'package:http/http.dart' as http;
 import 'package:permission_handler/permission_handler.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -41,14 +43,19 @@ class LiveHelpCallService {
   LiveHelpCallService({
     TtsHapticService? tts,
     FamilyRemoteRepository? repository,
+    http.Client? httpClient,
   })  : _tts = tts ?? TtsHapticService.instance,
-        _repo = repository ?? FamilyRemoteRepository.instance;
+        _repo = repository ?? FamilyRemoteRepository.instance,
+        _httpClient = httpClient;
 
   static const Duration _directStallFallbackDelay = Duration(seconds: 6);
   static const Duration _relayTimeoutDuration = Duration(seconds: 20);
+  static const Duration _tokenFetchTimeout = Duration(seconds: 15);
+  static const int _tokenFetchMaxAttempts = 2;
 
   final TtsHapticService _tts;
   final FamilyRemoteRepository _repo;
+  final http.Client? _httpClient;
 
   final StreamController<CallConnectionState> _connectionStateController =
       StreamController<CallConnectionState>.broadcast();
@@ -62,11 +69,13 @@ class LiveHelpCallService {
   CallConnectionState _currentState = CallConnectionState.idle;
   CallFailureKind _lastFailureKind = CallFailureKind.none;
   String? _lastErrorMessage;
+  String? _lastTokenFetchError;
   String? _activeRequestId;
   String? _activeChannelId;
   String _effectiveAppId = '';
   String _activeToken = '';
   String _helperDisplayName = 'فرد العائلة';
+  int _sessionEpoch = 0;
   bool _isBlindUser = false;
   bool _isMuted = false;
   bool _isTorchOn = false;
@@ -85,11 +94,154 @@ class LiveHelpCallService {
   CallConnectionState get currentState => _currentState;
   CallFailureKind get lastFailureKind => _lastFailureKind;
   String? get lastErrorMessage => _lastErrorMessage;
+  String? get lastTokenFetchError => _lastTokenFetchError;
   RtcEngine? get engine => _engine;
   int? get remoteUid => _remoteUid;
   bool get isMuted => _isMuted;
   bool get isTorchOn => _isTorchOn;
   bool get usingTcpCloudProxy => _usingTcpCloudProxy;
+
+  /// يجلب توكن Agora ديناميكياً من خادم التوكن على Render.
+  ///
+  /// يرسل طلب `GET` بمهلة 15 ثانية ويعيد المحاولة مرة واحدة عند انتهاء المهلة
+  /// أو حدوث خطأ مؤقت في الشبكة أو الخادم، ويتحقق من عدم فراغ قيمة `token`.
+  Future<String?> fetchAgoraToken(String channelName, {int uid = 0}) async {
+    _lastTokenFetchError = null;
+    final cleanChannel = channelName.trim();
+    if (cleanChannel.isEmpty) {
+      _lastTokenFetchError = 'تعذر طلب رمز التوثيق لعدم توفر اسم القناة.';
+      debugPrint('LiveHelpCallService.fetchAgoraToken: channelName is empty');
+      return null;
+    }
+
+    final baseUrl = ApiKeys.agoraTokenServerUrl.trim();
+    if (baseUrl.isEmpty) {
+      _lastTokenFetchError =
+          'رابط خادم توثيق المكالمة (Agora Token) غير مضبوط في الإعدادات.';
+      debugPrint(
+        'LiveHelpCallService.fetchAgoraToken: ApiKeys.agoraTokenServerUrl is empty',
+      );
+      return null;
+    }
+
+    final uri = Uri.parse(
+      '$baseUrl?channelName=${Uri.encodeComponent(cleanChannel)}&uid=$uid',
+    );
+
+    for (var attempt = 1; attempt <= _tokenFetchMaxAttempts; attempt++) {
+      if (_isDisposed || _isLeaving) {
+        _lastTokenFetchError = 'تم إلغاء طلب رمز التوثيق قبل اكتماله.';
+        return null;
+      }
+
+      try {
+        debugPrint(
+          'LiveHelpCallService.fetchAgoraToken: GET $uri '
+          '(attempt $attempt/$_tokenFetchMaxAttempts)',
+        );
+        final response = await (_httpClient != null
+                ? _httpClient.get(
+                    uri,
+                    headers: const <String, String>{
+                      'Accept': 'application/json',
+                    },
+                  )
+                : http.get(
+                    uri,
+                    headers: const <String, String>{
+                      'Accept': 'application/json',
+                    },
+                  ))
+            .timeout(_tokenFetchTimeout);
+
+        if (response.statusCode == 200) {
+          final dynamic decoded = jsonDecode(response.body);
+          final dynamic rawToken = decoded is Map ? decoded['token'] : null;
+          final token = rawToken is String ? rawToken.trim() : '';
+
+          if (token.isNotEmpty) {
+            _lastTokenFetchError = null;
+            debugPrint(
+              'LiveHelpCallService.fetchAgoraToken: token received '
+              '(channel=$cleanChannel, uid=$uid, length=${token.length})',
+            );
+            return token;
+          }
+
+          _lastTokenFetchError =
+              'استجابة خادم توثيق المكالمة غير صالحة (قيمة token فارغة).';
+          debugPrint(
+            'LiveHelpCallService.fetchAgoraToken: empty token in JSON response',
+          );
+          return null;
+        }
+
+        final isTemporaryError = response.statusCode == 408 ||
+            response.statusCode == 429 ||
+            response.statusCode >= 500;
+        debugPrint(
+          'LiveHelpCallService.fetchAgoraToken: HTTP ${response.statusCode} '
+          '(attempt $attempt/$_tokenFetchMaxAttempts, temporary=$isTemporaryError)',
+        );
+
+        if (isTemporaryError && attempt < _tokenFetchMaxAttempts) {
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          continue;
+        }
+
+        _lastTokenFetchError =
+            'فشل الحصول على رمز التوثيق من الخادم (رمز الحالة ${response.statusCode}). '
+            'يرجى المحاولة مرة أخرى.';
+        return null;
+      } on TimeoutException {
+        debugPrint(
+          'LiveHelpCallService.fetchAgoraToken: timed out after '
+          '${_tokenFetchTimeout.inSeconds}s '
+          '(attempt $attempt/$_tokenFetchMaxAttempts)',
+        );
+        if (attempt < _tokenFetchMaxAttempts) {
+          continue;
+        }
+        _lastTokenFetchError =
+            'انتهت مهلة الاتصال بخادم توثيق المكالمة (Agora Token) بعد إعادة المحاولة. '
+            'تحقق من الاتصال بالإنترنت وحاول مجدداً.';
+        return null;
+      } on FormatException catch (e) {
+        debugPrint('LiveHelpCallService.fetchAgoraToken: invalid JSON ($e)');
+        _lastTokenFetchError =
+            'تعذر قراءة استجابة خادم توثيق المكالمة (صيغة JSON غير صالحة).';
+        return null;
+      } on http.ClientException catch (e) {
+        debugPrint(
+          'LiveHelpCallService.fetchAgoraToken: HTTP client error ($e) '
+          '(attempt $attempt/$_tokenFetchMaxAttempts)',
+        );
+        if (attempt < _tokenFetchMaxAttempts) {
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          continue;
+        }
+        _lastTokenFetchError =
+            'تعذر الاتصال بخادم توثيق المكالمة. تحقق من الاتصال بالإنترنت وحاول مجدداً.';
+        return null;
+      } catch (e) {
+        debugPrint(
+          'LiveHelpCallService.fetchAgoraToken: unexpected error ($e) '
+          '(attempt $attempt/$_tokenFetchMaxAttempts)',
+        );
+        if (attempt < _tokenFetchMaxAttempts) {
+          await Future<void>.delayed(const Duration(milliseconds: 600));
+          continue;
+        }
+        _lastTokenFetchError =
+            'حدث خطأ غير متوقع أثناء جلب رمز توثيق المكالمة. يرجى المحاولة مرة أخرى.';
+        return null;
+      }
+    }
+
+    _lastTokenFetchError =
+        'تعذر الحصول على رمز توثيق المكالمة بعد إعادة المحاولة.';
+    return null;
+  }
 
   void _emitState(CallConnectionState state) {
     _currentState = state;
@@ -125,9 +277,9 @@ class LiveHelpCallService {
     required String appId,
     String? requestId,
     String? helperName,
-    String token = '',
   }) async {
     if (_isDisposed) return;
+    _sessionEpoch++;
     _isBlindUser = true;
     _isLeaving = false;
     _blindMediaStarted = false;
@@ -136,9 +288,10 @@ class LiveHelpCallService {
     _switchingToTcpProxy = false;
     _lastFailureKind = CallFailureKind.none;
     _lastErrorMessage = null;
+    _lastTokenFetchError = null;
     _activeChannelId = channelId;
     _activeRequestId = requestId;
-    _activeToken = token;
+    _activeToken = '';
     if (helperName != null && helperName.trim().isNotEmpty) {
       _helperDisplayName = helperName.trim();
     }
@@ -170,9 +323,9 @@ class LiveHelpCallService {
     required String channelId,
     required String appId,
     String? requestId,
-    String token = '',
   }) async {
     if (_isDisposed) return;
+    _sessionEpoch++;
     _isBlindUser = false;
     _isLeaving = false;
     _announcedConnected = false;
@@ -180,9 +333,10 @@ class LiveHelpCallService {
     _switchingToTcpProxy = false;
     _lastFailureKind = CallFailureKind.none;
     _lastErrorMessage = null;
+    _lastTokenFetchError = null;
     _activeChannelId = channelId;
     _activeRequestId = requestId;
-    _activeToken = token;
+    _activeToken = '';
 
     final resolvedAppId = _resolveAppId(appId);
     if (resolvedAppId == null) {
@@ -250,6 +404,7 @@ class LiveHelpCallService {
   Future<void> leaveCall() async {
     if (_isLeaving) return;
     _isLeaving = true;
+    _sessionEpoch++;
 
     try {
       _cancelWatchdogs();
@@ -264,6 +419,8 @@ class LiveHelpCallService {
       final reqId = _activeRequestId;
       _activeRequestId = null;
       _activeChannelId = null;
+      _activeToken = '';
+      _lastTokenFetchError = null;
       _remoteUid = null;
       _blindMediaStarted = false;
       _announcedConnected = false;
@@ -291,6 +448,7 @@ class LiveHelpCallService {
     if (_isDisposed) return;
     _isDisposed = true;
     _isLeaving = true;
+    _sessionEpoch++;
     _cancelWatchdogs();
 
     _requestSub?.cancel();
@@ -474,6 +632,7 @@ class LiveHelpCallService {
     final channelId = _activeChannelId;
     if (engine == null || channelId == null || channelId.isEmpty) return;
 
+    final sessionEpoch = _sessionEpoch;
     _switchingToTcpProxy = true;
     _cancelWatchdogs();
     _emitState(CallConnectionState.reconnecting);
@@ -486,7 +645,23 @@ class LiveHelpCallService {
         await engine.leaveChannel();
       } catch (_) {}
 
+      if (_isDisposed || _isLeaving || sessionEpoch != _sessionEpoch) return;
+
       await _configureCloudProxy(engine, forceTcp443: true);
+
+      if (_activeToken.trim().isEmpty) {
+        final token = await fetchAgoraToken(channelId, uid: 0);
+        if (_isDisposed || _isLeaving || sessionEpoch != _sessionEpoch) return;
+        if (token == null || token.trim().isEmpty) {
+          _recordFailure(
+            CallFailureKind.authOrToken,
+            _lastTokenFetchError ??
+                'تعذر الحصول على رمز التوثيق (Agora Token) لإعادة الاتصال عبر الوسيط السحابي.',
+          );
+          return;
+        }
+        _activeToken = token.trim();
+      }
 
       await engine.joinChannel(
         token: _activeToken,
@@ -519,11 +694,38 @@ class LiveHelpCallService {
       return;
     }
 
+    final sessionEpoch = _sessionEpoch;
     _activeChannelId = channelId;
     _emitState(CallConnectionState.connecting);
     try {
+      final token = await fetchAgoraToken(channelId, uid: 0);
+      if (_isDisposed || _isLeaving || sessionEpoch != _sessionEpoch) {
+        _blindMediaStarted = false;
+        return;
+      }
+      if (token == null || token.trim().isEmpty) {
+        _blindMediaStarted = false;
+        _recordFailure(
+          CallFailureKind.authOrToken,
+          _lastTokenFetchError ??
+              'تعذر الحصول على رمز التوثيق (Agora Token) لبدء البث المباشر.',
+        );
+        return;
+      }
+      _activeToken = token.trim();
+
       final engine = await _createAndInitEngine(appId);
-      if (engine == null) return;
+      if (engine == null) {
+        _blindMediaStarted = false;
+        return;
+      }
+      if (_isDisposed || _isLeaving || sessionEpoch != _sessionEpoch) {
+        _blindMediaStarted = false;
+        if (identical(_engine, engine)) {
+          await _releaseEngine();
+        }
+        return;
+      }
 
       await engine.setChannelProfile(
         ChannelProfileType.channelProfileCommunication,
@@ -538,6 +740,14 @@ class LiveHelpCallService {
       await engine.enableVideo();
       await engine.startPreview();
 
+      if (_isDisposed || _isLeaving || sessionEpoch != _sessionEpoch) {
+        _blindMediaStarted = false;
+        if (identical(_engine, engine)) {
+          await _releaseEngine();
+        }
+        return;
+      }
+
       await engine.joinChannel(
         token: _activeToken,
         channelId: channelId,
@@ -549,6 +759,7 @@ class LiveHelpCallService {
       _armConnectionWatchdogs(channelId);
     } catch (e) {
       debugPrint('LiveHelpCallService._startBlindAgoraSession failed: $e');
+      if (sessionEpoch != _sessionEpoch || _isDisposed || _isLeaving) return;
       _blindMediaStarted = false;
       await _releaseEngine();
       await _disableWakelock();
@@ -571,11 +782,30 @@ class LiveHelpCallService {
       return;
     }
 
+    final sessionEpoch = _sessionEpoch;
     _activeChannelId = channelId;
     _emitState(CallConnectionState.connecting);
     try {
+      final token = await fetchAgoraToken(channelId, uid: 0);
+      if (_isDisposed || _isLeaving || sessionEpoch != _sessionEpoch) return;
+      if (token == null || token.trim().isEmpty) {
+        _recordFailure(
+          CallFailureKind.authOrToken,
+          _lastTokenFetchError ??
+              'تعذر الحصول على رمز التوثيق (Agora Token) للانضمام إلى جلسة المساعدة.',
+        );
+        return;
+      }
+      _activeToken = token.trim();
+
       final engine = await _createAndInitEngine(appId);
       if (engine == null) return;
+      if (_isDisposed || _isLeaving || sessionEpoch != _sessionEpoch) {
+        if (identical(_engine, engine)) {
+          await _releaseEngine();
+        }
+        return;
+      }
 
       await engine.setChannelProfile(
         ChannelProfileType.channelProfileCommunication,
@@ -584,6 +814,13 @@ class LiveHelpCallService {
       await engine.enableAudio();
       await engine.enableVideo();
       await engine.enableLocalVideo(false);
+
+      if (_isDisposed || _isLeaving || sessionEpoch != _sessionEpoch) {
+        if (identical(_engine, engine)) {
+          await _releaseEngine();
+        }
+        return;
+      }
 
       await engine.joinChannel(
         token: _activeToken,
@@ -596,12 +833,43 @@ class LiveHelpCallService {
       _armConnectionWatchdogs(channelId);
     } catch (e) {
       debugPrint('LiveHelpCallService._startHelperAgoraSession failed: $e');
+      if (sessionEpoch != _sessionEpoch || _isDisposed || _isLeaving) return;
       await _releaseEngine();
       await _disableWakelock();
       _recordFailure(
         CallFailureKind.networkRelayTimeout,
         'تعذر الاتصال بجلسة المساعدة المرئية. تحقق من الاتصال بالإنترنت.',
       );
+    }
+  }
+
+  Future<void> _renewActiveToken(String? channelId) async {
+    final targetChannel =
+        (channelId != null && channelId.trim().isNotEmpty)
+            ? channelId.trim()
+            : (_activeChannelId ?? '').trim();
+    if (targetChannel.isEmpty || _isDisposed || _isLeaving) return;
+
+    final sessionEpoch = _sessionEpoch;
+    final newToken = await fetchAgoraToken(targetChannel, uid: 0);
+    if (_isDisposed || _isLeaving || sessionEpoch != _sessionEpoch) return;
+
+    if (newToken == null || newToken.trim().isEmpty) {
+      debugPrint(
+        'LiveHelpCallService._renewActiveToken: failed to renew token '
+        '(${_lastTokenFetchError ?? "empty token"})',
+      );
+      return;
+    }
+
+    _activeToken = newToken.trim();
+    try {
+      await _engine?.renewToken(_activeToken);
+      debugPrint(
+        'LiveHelpCallService._renewActiveToken: token renewed for channel=$targetChannel',
+      );
+    } catch (e) {
+      debugPrint('LiveHelpCallService._renewActiveToken: renewToken failed: $e');
     }
   }
 
@@ -698,8 +966,10 @@ class LiveHelpCallService {
           onTokenPrivilegeWillExpire: (RtcConnection connection, String token) {
             debugPrint(
               'Agora onTokenPrivilegeWillExpire: channel=${connection.channelId} '
-              '(App Certificate enabled without server token renewal)',
+              '(renewing token via Render token server)',
             );
+            if (_isDisposed || _isLeaving) return;
+            unawaited(_renewActiveToken(connection.channelId));
           },
           onRequestToken: (RtcConnection connection) {
             debugPrint(
@@ -710,7 +980,7 @@ class LiveHelpCallService {
             _recordFailure(
               CallFailureKind.authOrToken,
               'انتهت صلاحية رمز التوثيق للاتصال (Agora Token). '
-              'يرجى التحقق من إعدادات الشهادة في لوحة أغورا.',
+              'يرجى المحاولة مرة أخرى.',
             );
           },
           onConnectionStateChanged: (
