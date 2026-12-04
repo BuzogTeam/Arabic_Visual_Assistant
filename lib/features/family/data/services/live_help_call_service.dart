@@ -36,9 +36,8 @@ enum CallFailureKind {
 
 /// خدمة البث المباشر (كاميرا الكفيف الخلفية + صوت ثنائي الاتجاه عبر Agora).
 ///
-/// تدعم **Agora Cloud Proxy (TLS/TCP 443)** تلقائياً مع التبديل الاحتياطي السريع
-/// للعمل على شبكات الجوال والإنترنت المقيدة (CGNAT / حجب منافذ UDP) بدون VPN
-/// فور تفعيل Cloud Proxy في لوحة Agora Console.
+/// تفرض وضع **Agora Cloud Proxy (Force TCP / TLS 443)** لكلا الطرفين قبل
+/// الانضمام للقناة لتجاوز حجب منافذ UDP وقيود الشبكات (CGNAT) بدون VPN.
 class LiveHelpCallService {
   LiveHelpCallService({
     TtsHapticService? tts,
@@ -48,7 +47,6 @@ class LiveHelpCallService {
         _repo = repository ?? FamilyRemoteRepository.instance,
         _httpClient = httpClient;
 
-  static const Duration _directStallFallbackDelay = Duration(seconds: 6);
   static const Duration _relayTimeoutDuration = Duration(seconds: 20);
   static const Duration _tokenFetchTimeout = Duration(seconds: 15);
   static const int _tokenFetchMaxAttempts = 2;
@@ -63,7 +61,6 @@ class LiveHelpCallService {
   RtcEngine? _engine;
   StreamSubscription<HelpRequestModel?>? _requestSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _torchSub;
-  Timer? _proxyFallbackTimer;
   Timer? _relayTimeoutTimer;
 
   CallConnectionState _currentState = CallConnectionState.idle;
@@ -84,7 +81,6 @@ class LiveHelpCallService {
   bool _blindMediaStarted = false;
   bool _announcedConnected = false;
   bool _usingTcpCloudProxy = false;
-  bool _switchingToTcpProxy = false;
   int? _remoteUid;
 
   /// بث تغيّرات حالة الاتصال.
@@ -251,8 +247,6 @@ class LiveHelpCallService {
   }
 
   void _cancelWatchdogs() {
-    _proxyFallbackTimer?.cancel();
-    _proxyFallbackTimer = null;
     _relayTimeoutTimer?.cancel();
     _relayTimeoutTimer = null;
   }
@@ -285,7 +279,6 @@ class LiveHelpCallService {
     _blindMediaStarted = false;
     _announcedConnected = false;
     _usingTcpCloudProxy = false;
-    _switchingToTcpProxy = false;
     _lastFailureKind = CallFailureKind.none;
     _lastErrorMessage = null;
     _lastTokenFetchError = null;
@@ -330,7 +323,6 @@ class LiveHelpCallService {
     _isLeaving = false;
     _announcedConnected = false;
     _usingTcpCloudProxy = false;
-    _switchingToTcpProxy = false;
     _lastFailureKind = CallFailureKind.none;
     _lastErrorMessage = null;
     _lastTokenFetchError = null;
@@ -425,7 +417,6 @@ class LiveHelpCallService {
       _blindMediaStarted = false;
       _announcedConnected = false;
       _usingTcpCloudProxy = false;
-      _switchingToTcpProxy = false;
       _isTorchOn = false;
       _isMuted = false;
 
@@ -559,126 +550,46 @@ class LiveHelpCallService {
           autoSubscribeVideo: true,
         );
 
-  Future<void> _configureCloudProxy(
-    RtcEngine engine, {
-    required bool forceTcp443,
-  }) async {
+  /// تفعيل وضع Force TCP / TLS 443 في Agora Cloud Proxy لتجاوز حجب الشبكات بدون VPN.
+  Future<void> _enforceTcpCloudProxy(RtcEngine engine) async {
     try {
-      // وفق توثيق Agora: نعيد الضبط إلى noneProxy قبل التبديل إلى tcpProxy.
-      await engine.setCloudProxy(CloudProxyType.noneProxy);
-      if (forceTcp443) {
-        await engine.setCloudProxy(CloudProxyType.tcpProxy);
-        _usingTcpCloudProxy = true;
-        debugPrint(
-          'Agora Cloud Proxy: switched to CloudProxyType.tcpProxy (TLS/TCP port 443)',
-        );
-      } else {
-        _usingTcpCloudProxy = false;
-        debugPrint(
-          'Agora Cloud Proxy: configured automatic mode (CloudProxyType.noneProxy with TLS 443 fallback)',
-        );
-      }
+      await engine.setCloudProxy(CloudProxyType.tcpProxy);
+      _usingTcpCloudProxy = true;
+      debugPrint(
+        '[Agora][CloudProxy] Enforced CloudProxyType.tcpProxy (Force TCP / TLS 443) '
+        'role=${_isBlindUser ? "blind_caller" : "family_helper"} '
+        'channel=$_activeChannelId',
+      );
     } catch (e) {
-      debugPrint('Agora setCloudProxy(forceTcp443=$forceTcp443) failed: $e');
+      _usingTcpCloudProxy = false;
+      debugPrint(
+        '[Agora][CloudProxy] ERROR setCloudProxy(CloudProxyType.tcpProxy) failed: $e '
+        'role=${_isBlindUser ? "blind_caller" : "family_helper"} '
+        'channel=$_activeChannelId',
+      );
     }
   }
 
   void _armConnectionWatchdogs(String channelId) {
     _cancelWatchdogs();
-    if (!_usingTcpCloudProxy) {
-      _proxyFallbackTimer = Timer(_directStallFallbackDelay, () {
-        if (_isDisposed ||
-            _isLeaving ||
-            _currentState == CallConnectionState.connected ||
-            _usingTcpCloudProxy) {
-          return;
-        }
-        debugPrint(
-          'Agora direct/UDP connection stalled after '
-          '${_directStallFallbackDelay.inSeconds}s on channel=$channelId — '
-          'falling back to CloudProxyType.tcpProxy (TLS/TCP 443).',
-        );
-        unawaited(_fallbackToTcpCloudProxy(reason: 'direct_stall_timeout'));
-      });
-    } else {
-      _relayTimeoutTimer = Timer(_relayTimeoutDuration, () {
-        if (_isDisposed ||
-            _isLeaving ||
-            _currentState == CallConnectionState.connected) {
-          return;
-        }
-        debugPrint(
-          'Agora TLS/TCP 443 Cloud Proxy relay timed out after '
-          '${_relayTimeoutDuration.inSeconds}s on channel=$channelId.',
-        );
-        _recordFailure(
-          CallFailureKind.networkRelayTimeout,
-          'انتهت مهلة الاتصال عبر الوسيط السحابي الآمن (منفذ 443). '
-          'تحقق من الاتصال بالإنترنت وتفعيل Cloud Proxy في لوحة أغورا.',
-        );
-      });
-    }
-  }
-
-  /// التبديل التلقائي إلى Agora Force TCP Cloud Proxy (TLS/TCP 443) عند تعثر UDP/CGNAT.
-  Future<void> _fallbackToTcpCloudProxy({required String reason}) async {
-    if (_isDisposed ||
-        _isLeaving ||
-        _usingTcpCloudProxy ||
-        _switchingToTcpProxy) {
-      return;
-    }
-    final engine = _engine;
-    final channelId = _activeChannelId;
-    if (engine == null || channelId == null || channelId.isEmpty) return;
-
-    final sessionEpoch = _sessionEpoch;
-    _switchingToTcpProxy = true;
-    _cancelWatchdogs();
-    _emitState(CallConnectionState.reconnecting);
-    debugPrint(
-      'Agora fallbackToTcpCloudProxy triggered (reason=$reason, channel=$channelId)',
-    );
-
-    try {
-      try {
-        await engine.leaveChannel();
-      } catch (_) {}
-
-      if (_isDisposed || _isLeaving || sessionEpoch != _sessionEpoch) return;
-
-      await _configureCloudProxy(engine, forceTcp443: true);
-
-      if (_activeToken.trim().isEmpty) {
-        final token = await fetchAgoraToken(channelId, uid: 0);
-        if (_isDisposed || _isLeaving || sessionEpoch != _sessionEpoch) return;
-        if (token == null || token.trim().isEmpty) {
-          _recordFailure(
-            CallFailureKind.authOrToken,
-            _lastTokenFetchError ??
-                'تعذر الحصول على رمز التوثيق (Agora Token) لإعادة الاتصال عبر الوسيط السحابي.',
-          );
-          return;
-        }
-        _activeToken = token.trim();
+    _relayTimeoutTimer = Timer(_relayTimeoutDuration, () {
+      if (_isDisposed ||
+          _isLeaving ||
+          _currentState == CallConnectionState.connected) {
+        return;
       }
-
-      await engine.joinChannel(
-        token: _activeToken,
-        channelId: channelId,
-        uid: 0,
-        options: _activeMediaOptions,
+      debugPrint(
+        '[Agora][Watchdog] TLS/TCP 443 Cloud Proxy connection timed out after '
+        '${_relayTimeoutDuration.inSeconds}s '
+        'role=${_isBlindUser ? "blind_caller" : "family_helper"} '
+        'channel=$channelId.',
       );
-      _armConnectionWatchdogs(channelId);
-    } catch (e) {
-      debugPrint('Agora fallbackToTcpCloudProxy failed: $e');
       _recordFailure(
         CallFailureKind.networkRelayTimeout,
-        'تعذر الاتصال عبر الوسيط السحابي (منفذ 443). تحقق من الشبكة وإعدادات أغورا.',
+        'انتهت مهلة الاتصال عبر الوسيط السحابي الآمن (منفذ 443). '
+        'تحقق من الاتصال بالإنترنت وتفعيل Cloud Proxy في لوحة أغورا.',
       );
-    } finally {
-      _switchingToTcpProxy = false;
-    }
+    });
   }
 
   Future<void> _startBlindAgoraSession({
@@ -730,7 +641,6 @@ class LiveHelpCallService {
       await engine.setChannelProfile(
         ChannelProfileType.channelProfileCommunication,
       );
-      await _configureCloudProxy(engine, forceTcp443: false);
       await engine.enableAudio();
       await engine.setCameraCapturerConfiguration(
         const CameraCapturerConfiguration(
@@ -748,6 +658,7 @@ class LiveHelpCallService {
         return;
       }
 
+      await _enforceTcpCloudProxy(engine);
       await engine.joinChannel(
         token: _activeToken,
         channelId: channelId,
@@ -810,7 +721,6 @@ class LiveHelpCallService {
       await engine.setChannelProfile(
         ChannelProfileType.channelProfileCommunication,
       );
-      await _configureCloudProxy(engine, forceTcp443: false);
       await engine.enableAudio();
       await engine.enableVideo();
       await engine.enableLocalVideo(false);
@@ -822,6 +732,7 @@ class LiveHelpCallService {
         return;
       }
 
+      await _enforceTcpCloudProxy(engine);
       await engine.joinChannel(
         token: _activeToken,
         channelId: channelId,
@@ -924,9 +835,12 @@ class LiveHelpCallService {
             String localProxyIp,
             int elapsed,
           ) {
+            final isForceTcp = proxyType == ProxyType.tcpProxyType;
             debugPrint(
-              'Agora onProxyConnected: channel=$channel uid=$uid '
-              'proxyType=$proxyType elapsed=${elapsed}ms',
+              '[Agora][onProxyConnected] CONNECTED via proxyType=${proxyType.name} '
+              '(forceTcpTls443=$isForceTcp) localProxyIp=$localProxyIp '
+              'channel=$channel uid=$uid elapsed=${elapsed}ms '
+              'role=${_isBlindUser ? "blind_caller" : "family_helper"}',
             );
           },
           onUserJoined: (RtcConnection connection, int remoteUid, int elapsed) {
@@ -988,19 +902,28 @@ class LiveHelpCallService {
             ConnectionStateType state,
             ConnectionChangedReasonType reason,
           ) {
+            final role = _isBlindUser ? 'blind_caller' : 'family_helper';
             debugPrint(
-              'Agora onConnectionStateChanged: channel=${connection.channelId} '
-              'state=$state reason=$reason tcpProxy=$_usingTcpCloudProxy '
+              '[Agora][onConnectionStateChanged] role=$role '
+              'channel=${connection.channelId} state=${state.name} '
+              'reason=${reason.name} tcpProxy=$_usingTcpCloudProxy '
               'tokenEmpty=${_activeToken.isEmpty}',
             );
-            if (_isDisposed || _isLeaving) return;
-            if (_switchingToTcpProxy &&
-                state == ConnectionStateType.connectionStateDisconnected) {
-              // تجاهل حدث قطع الاتصال المؤقت أثناء التبديل إلى الوسيط السحابي 443.
-              return;
+            if (reason ==
+                ConnectionChangedReasonType
+                    .connectionChangedSettingProxyServer) {
+              debugPrint(
+                '[Agora][CloudProxy] SDK confirmed proxy server setup '
+                '(role=$role, channel=${connection.channelId})',
+              );
             }
+            if (_isDisposed || _isLeaving) return;
 
             if (_isAuthConnectionReason(reason)) {
+              debugPrint(
+                '[Agora][onConnectionStateChanged][ERROR] Auth/Token failure '
+                'role=$role channel=${connection.channelId} reason=${reason.name}',
+              );
               _recordFailure(
                 CallFailureKind.authOrToken,
                 'خطأ في توثيق خدمة الاتصال (مفتاح أو رمز أغورا غير صالح أو يتطلب Token). '
@@ -1018,18 +941,12 @@ class LiveHelpCallService {
                 _emitState(CallConnectionState.connected);
                 break;
               case ConnectionStateType.connectionStateReconnecting:
+                debugPrint(
+                  '[Agora][onConnectionStateChanged][WARN] Reconnecting '
+                  'role=$role channel=${connection.channelId} reason=${reason.name}',
+                );
                 _emitState(CallConnectionState.reconnecting);
-                if (!_usingTcpCloudProxy &&
-                    (reason ==
-                            ConnectionChangedReasonType
-                                .connectionChangedInterrupted ||
-                        reason ==
-                            ConnectionChangedReasonType.connectionChangedLost ||
-                        reason ==
-                            ConnectionChangedReasonType
-                                .connectionChangedKeepAliveTimeout)) {
-                  unawaited(_fallbackToTcpCloudProxy(reason: reason.name));
-                } else if (_isBlindUser) {
+                if (_isBlindUser) {
                   _tts.feedback(
                     'انقطع الاتصال مع المساعد، جارٍ إعادة المحاولة',
                     kind: HapticKind.warning,
@@ -1040,21 +957,22 @@ class LiveHelpCallService {
                 _emitState(CallConnectionState.disconnected);
                 break;
               case ConnectionStateType.connectionStateFailed:
-                if (!_usingTcpCloudProxy) {
-                  unawaited(_fallbackToTcpCloudProxy(reason: reason.name));
-                  return;
-                }
+                debugPrint(
+                  '[Agora][onConnectionStateChanged][ERROR] Connection failed '
+                  'role=$role channel=${connection.channelId} reason=${reason.name}',
+                );
                 _recordFailure(
                   CallFailureKind.networkRelayTimeout,
-                  'تعذر الاتصال بالشبكة حتى عبر الوسيط السحابي (منفذ 443). '
+                  'تعذر الاتصال بالشبكة عبر الوسيط السحابي (منفذ 443). '
                   'تحقق من الاتصال بالإنترنت وتفعيل Cloud Proxy في لوحة أغورا.',
                 );
                 break;
             }
           },
           onError: (ErrorCodeType err, String msg) {
+            final role = _isBlindUser ? 'blind_caller' : 'family_helper';
             debugPrint(
-              'Agora onError: code=$err msg="$msg" '
+              '[Agora][onError] role=$role code=${err.name} ($err) msg="$msg" '
               'channel=$_activeChannelId tcpProxy=$_usingTcpCloudProxy '
               'tokenEmpty=${_activeToken.isEmpty}',
             );
@@ -1086,10 +1004,6 @@ class LiveHelpCallService {
                 err == ErrorCodeType.errNetDown ||
                 err == ErrorCodeType.errInitNetEngine ||
                 err == ErrorCodeType.errNoServerResources) {
-              if (!_usingTcpCloudProxy) {
-                unawaited(_fallbackToTcpCloudProxy(reason: err.name));
-                return;
-              }
               _recordFailure(
                 CallFailureKind.networkRelayTimeout,
                 'تعذر الوصول لخوادم الاتصال عبر منفذ 443. '
