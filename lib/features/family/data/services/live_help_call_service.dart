@@ -336,6 +336,8 @@ class LiveHelpCallService {
       return;
     }
     _effectiveAppId = resolvedAppId;
+    // تحديث الحالة فوراً قبل أول await حتى لا تغلق شاشة الفيديو بسبب حالة disconnected السابقة.
+    _emitState(CallConnectionState.connecting);
 
     final hasPermissions = await _ensurePermissions(requireCamera: false);
     if (!hasPermissions) return;

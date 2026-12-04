@@ -52,16 +52,27 @@ class _SplashScreenState extends State<SplashScreen>
     if (_navigated || !mounted) return;
     _navigated = true;
     _timer?.cancel();
-    Navigator.of(context).pushReplacement(
-      PageRouteBuilder<void>(
-        transitionDuration: const Duration(milliseconds: 300),
-        pageBuilder: (_, __, ___) => const HomeScreen(),
-        transitionsBuilder: (_, animation, __, child) => FadeTransition(
-          opacity: animation,
-          child: child,
-        ),
+    final homeRoute = PageRouteBuilder<void>(
+      transitionDuration: const Duration(milliseconds: 300),
+      pageBuilder: (_, __, ___) => const HomeScreen(),
+      transitionsBuilder: (_, animation, __, child) => FadeTransition(
+        opacity: animation,
+        child: child,
       ),
     );
+    final myRoute = ModalRoute.of(context);
+    if (myRoute != null && !myRoute.isCurrent) {
+      // في حالة الإغلاق التام (Cold Start) قد تكون شاشة المكالمة قد فُتحت فوق Splash:
+      // نستبدل Splash في الخلفية فقط دون إزالة شاشة المكالمة النشطة.
+      if (myRoute.isActive) {
+        Navigator.of(context).replace(
+          oldRoute: myRoute,
+          newRoute: homeRoute,
+        );
+      }
+      return;
+    }
+    Navigator.of(context).pushReplacement(homeRoute);
   }
 
   @override

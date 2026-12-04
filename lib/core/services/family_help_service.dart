@@ -645,9 +645,10 @@ class FamilyHelpService extends ChangeNotifier {
           message: to != null ? '$customMsg (موجه إلى ${to.name})' : customMsg,
           collapseId: request.requestId,
           requestId: request.requestId,
-          notificationType: 'help_request',
+          notificationType: 'incoming_call',
           callerName: _helperName,
           agoraChannelId: request.agoraChannelId,
+          channelName: request.agoraChannelId,
           familyId: _familyId,
         );
 

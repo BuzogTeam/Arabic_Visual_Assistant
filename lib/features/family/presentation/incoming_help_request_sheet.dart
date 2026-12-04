@@ -212,31 +212,43 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
 
   Future<void> _openLiveVideo(HelpRequestModel model) async {
     if (_navigatedToVideo) return;
+    final channel = model.agoraChannelId.trim();
+    if (!IncomingCallBridge.instance.tryBeginCallNavigation(channel)) {
+      return;
+    }
     _navigatedToVideo = true;
 
-    await _service.callService.joinAsFamilyHelper(
-      channelId: model.agoraChannelId,
-      appId: ApiKeys.agoraAppId,
-      requestId: model.requestId,
+    unawaited(
+      _service.callService.joinAsFamilyHelper(
+        channelId: channel,
+        appId: ApiKeys.agoraAppId,
+        requestId: model.requestId,
+      ),
     );
 
     if (!mounted) {
+      IncomingCallBridge.instance.cancelPendingNavigation();
       // إذا أُغلق الـ Sheet أثناء الانضمام نحرّر محرك Agora فوراً لمنع تسرب الموارد.
       await _service.endLiveCall();
       return;
     }
+    IncomingCallBridge.instance.markCallScreenOpened(channel);
     final navigator = Navigator.of(context, rootNavigator: true);
     if (navigator.canPop()) {
       navigator.pop();
     }
-    await navigator.push(
-      MaterialPageRoute<void>(
-        builder: (_) => HelperLiveVideoScreen(
-          request: model,
-          blindUserName: widget.blindUserName,
+    try {
+      await navigator.push(
+        MaterialPageRoute<void>(
+          builder: (_) => HelperLiveVideoScreen(
+            request: model,
+            blindUserName: widget.blindUserName,
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      IncomingCallBridge.instance.releaseCallNavigation(channel);
+    }
   }
 
   bool _popped = false;

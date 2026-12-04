@@ -25,78 +25,230 @@ import 'features/splash/presentation/splash_screen.dart';
 import 'firebase_options.dart';
 import 'theme/app_theme.dart';
 
+class _PendingIncomingCall {
+  const _PendingIncomingCall({
+    required this.requestId,
+    required this.channelName,
+    required this.callerName,
+    required this.action,
+  });
+
+  final String requestId;
+  final String channelName;
+  final String callerName;
+  final String action;
+}
+
 String? _pendingHelpRequestId;
+_PendingIncomingCall? _pendingIncomingCall;
 final Set<String> _activeNotificationRequestIds = <String>{};
 
-Future<void> _handleNativeIncomingCallEvent(IncomingCallEvent event) async {
-  if (event.requestId.isEmpty) return;
-  unawaited(IncomingCallBridge.instance.dismissIncomingCall(event.requestId));
+HelpRequestModel _buildDirectHelpRequest({
+  required String channelName,
+  String requestId = '',
+}) {
+  final now = DateTime.now();
+  return HelpRequestModel(
+    requestId: requestId,
+    blindUserId: '',
+    familyId: FamilyHelpService.instance.familyId ?? '',
+    status: HelpRequestStatus.blindApproved,
+    agoraChannelId: channelName,
+    isFaceBlurEnabled: true,
+    createdAt: now,
+    expiresAt: now.add(const Duration(minutes: 5)),
+  );
+}
 
-  if (event.action == 'decline' || event.action == 'timeout') {
+Future<void> _pushHelperLiveCallScreen({
+  required NavigatorState nav,
+  required HelpRequestModel request,
+  required String callerName,
+}) async {
+  final channel = request.agoraChannelId.trim();
+  IncomingCallBridge.instance.markCallScreenOpened(channel);
+  // تبدأ الخدمة جلب التوكن من خادم Render وتفعيل Cloud Proxy TCP 443 والانضمام فوراً.
+  unawaited(FamilyHelpService.instance.joinAsHelperLiveCall(request));
+  try {
+    await nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => HelperLiveVideoScreen(
+          request: request,
+          blindUserName: callerName,
+        ),
+      ),
+    );
+  } finally {
+    IncomingCallBridge.instance.releaseCallNavigation(channel);
+  }
+}
+
+/// توجيه آمن ومباشر إلى شاشة مكالمة Agora عند التقاط `channelName` أو `requestId`
+/// (سواء والتطبيق مفتوح أو من الإغلاق التام Cold Start)، مع حارس لمنع التكرار.
+Future<void> _openDirectCallForChannel({
+  required String channelName,
+  String requestId = '',
+  String callerName = 'أحد أفراد العائلة',
+}) async {
+  final cleanChannel = channelName.trim();
+  final cleanRequestId = requestId.trim();
+  final cleanCaller =
+      callerName.trim().isNotEmpty ? callerName.trim() : 'أحد أفراد العائلة';
+
+  if (cleanChannel.isEmpty && cleanRequestId.isEmpty) return;
+
+  final nav = ShiraaApp.navigatorKey.currentState;
+  if (nav == null) {
+    _pendingIncomingCall = _PendingIncomingCall(
+      requestId: cleanRequestId,
+      channelName: cleanChannel,
+      callerName: cleanCaller,
+      action: 'accept',
+    );
     debugPrint(
-      'Incoming call ${event.action} for requestId=${event.requestId}',
+      '[ColdStart] Buffered incoming call until navigator is ready '
+      '(requestId=$cleanRequestId, channelName=$cleanChannel)',
     );
     return;
   }
 
-  final nav = ShiraaApp.navigatorKey.currentState;
-  if (nav == null) {
-    _pendingHelpRequestId = event.requestId;
+  if (!IncomingCallBridge.instance.tryBeginCallNavigation(cleanChannel)) {
     return;
   }
 
+  var screenOpened = false;
   try {
-    await FamilyHelpService.instance
-        .ensureLoaded()
-        .timeout(const Duration(seconds: 8));
-  } catch (_) {}
-
-  if (event.action == 'accept') {
-    if (_activeNotificationRequestIds.contains(event.requestId)) return;
-    _activeNotificationRequestIds.add(event.requestId);
     try {
+      await FamilyHelpService.instance
+          .ensureLoaded()
+          .timeout(const Duration(seconds: 8));
+    } catch (_) {}
+
+    if (cleanRequestId.isNotEmpty) {
       final accepted = await FamilyHelpService.instance
-          .acceptHelpRequest(event.requestId);
+          .acceptHelpRequest(cleanRequestId);
       if (accepted != null) {
-        await FamilyHelpService.instance.joinAsHelperLiveCall(accepted);
-        await nav.push(
-          MaterialPageRoute<void>(
-            builder: (_) => HelperLiveVideoScreen(
-              request: accepted,
-              blindUserName: event.callerName,
-            ),
-          ),
-        );
-        return;
+        final effectiveChannel = accepted.agoraChannelId.trim().isNotEmpty
+            ? accepted.agoraChannelId.trim()
+            : cleanChannel;
+        if (effectiveChannel.isNotEmpty) {
+          if (cleanChannel.isEmpty &&
+              IncomingCallBridge.instance.activeCallChannel ==
+                  effectiveChannel) {
+            return;
+          }
+          final effectiveRequest = accepted.agoraChannelId.trim().isNotEmpty
+              ? accepted
+              : HelpRequestModel(
+                  requestId: accepted.requestId,
+                  blindUserId: accepted.blindUserId,
+                  familyId: accepted.familyId,
+                  targetMemberId: accepted.targetMemberId,
+                  status: accepted.status,
+                  acceptedByUserId: accepted.acceptedByUserId,
+                  acceptedByName: accepted.acceptedByName,
+                  agoraChannelId: effectiveChannel,
+                  isFaceBlurEnabled: accepted.isFaceBlurEnabled,
+                  createdAt: accepted.createdAt,
+                  expiresAt: accepted.expiresAt,
+                );
+          screenOpened = true;
+          await _pushHelperLiveCallScreen(
+            nav: nav,
+            request: effectiveRequest,
+            callerName: cleanCaller,
+          );
+          return;
+        }
       }
 
       // الطلب قد يكون قُبل من نفس المساعد مسبقاً أو أُغلق/انتهى.
-      final current = await FamilyRemoteRepository.instance
-          .streamHelpRequest(event.requestId)
-          .first
-          .timeout(const Duration(seconds: 8));
-      if (current != null &&
-          current.acceptedByUserId == FamilyHelpService.instance.uid &&
-          (current.status == HelpRequestStatus.accepted ||
-              current.status == HelpRequestStatus.blindApproved ||
-              current.status == HelpRequestStatus.connected)) {
-        await FamilyHelpService.instance.joinAsHelperLiveCall(current);
-        await nav.push(
-          MaterialPageRoute<void>(
-            builder: (_) => HelperLiveVideoScreen(
-              request: current,
-              blindUserName: event.callerName,
-            ),
-          ),
-        );
-        return;
+      HelpRequestModel? current;
+      try {
+        current = await FamilyRemoteRepository.instance
+            .streamHelpRequest(cleanRequestId)
+            .first
+            .timeout(const Duration(seconds: 8));
+      } catch (e) {
+        debugPrint('Failed to fetch help request $cleanRequestId: $e');
       }
 
-      if (current != null && ShiraaApp.navigatorKey.currentContext != null) {
-        await IncomingHelpRequestSheet.show(
-          ShiraaApp.navigatorKey.currentContext!,
-          request: current,
-          blindUserName: event.callerName,
+      if (current != null) {
+        final isClosed = current.status == HelpRequestStatus.cancelled ||
+            current.status == HelpRequestStatus.timeout ||
+            current.status == HelpRequestStatus.ended;
+        if (isClosed) {
+          await TtsHapticService.instance.feedback(
+            'لم يعد طلب المساعدة نشطاً.',
+            kind: HapticKind.warning,
+          );
+          return;
+        }
+
+        final takenByOther = current.acceptedByUserId != null &&
+            current.acceptedByUserId != FamilyHelpService.instance.uid;
+        if (takenByOther) {
+          await TtsHapticService.instance.feedback(
+            'تقدم ${current.acceptedByName ?? "فرد آخر"} للاستجابة لهذا الطلب.',
+            kind: HapticKind.warning,
+          );
+          return;
+        }
+
+        final effectiveChannel = current.agoraChannelId.trim().isNotEmpty
+            ? current.agoraChannelId.trim()
+            : cleanChannel;
+        if (effectiveChannel.isNotEmpty) {
+          if (cleanChannel.isEmpty &&
+              IncomingCallBridge.instance.activeCallChannel ==
+                  effectiveChannel) {
+            return;
+          }
+          final effectiveRequest = current.agoraChannelId.trim().isNotEmpty
+              ? current
+              : HelpRequestModel(
+                  requestId: current.requestId,
+                  blindUserId: current.blindUserId,
+                  familyId: current.familyId,
+                  targetMemberId: current.targetMemberId,
+                  status: current.status,
+                  acceptedByUserId: current.acceptedByUserId,
+                  acceptedByName: current.acceptedByName,
+                  agoraChannelId: effectiveChannel,
+                  isFaceBlurEnabled: current.isFaceBlurEnabled,
+                  createdAt: current.createdAt,
+                  expiresAt: current.expiresAt,
+                );
+          screenOpened = true;
+          await _pushHelperLiveCallScreen(
+            nav: nav,
+            request: effectiveRequest,
+            callerName: cleanCaller,
+          );
+          return;
+        }
+
+        if (ShiraaApp.navigatorKey.currentContext != null) {
+          IncomingCallBridge.instance.cancelPendingNavigation();
+          await IncomingHelpRequestSheet.show(
+            ShiraaApp.navigatorKey.currentContext!,
+            request: current,
+            blindUserName: cleanCaller,
+          );
+          return;
+        }
+      }
+
+      // إذا تعذر قراءة Firestore لكن channelName متوفر في الحمولة، نفتح المكالمة مباشرةً.
+      if (cleanChannel.isNotEmpty) {
+        screenOpened = true;
+        await _pushHelperLiveCallScreen(
+          nav: nav,
+          request: _buildDirectHelpRequest(
+            channelName: cleanChannel,
+            requestId: cleanRequestId,
+          ),
+          callerName: cleanCaller,
         );
         return;
       }
@@ -105,12 +257,74 @@ Future<void> _handleNativeIncomingCallEvent(IncomingCallEvent event) async {
         'لم يعد طلب المساعدة نشطاً أو تقدم فرد آخر للاستجابة.',
         kind: HapticKind.warning,
       );
-    } catch (e) {
-      debugPrint('Failed to accept incoming call from lock screen: $e');
-      await _openHelpRequestFromNotification(event.requestId);
-    } finally {
-      _activeNotificationRequestIds.remove(event.requestId);
+      return;
     }
+
+    // حالة التقاط channelName مباشرةً بدون requestId (مثل إشعار incoming_call مباشر).
+    if (cleanChannel.isNotEmpty) {
+      screenOpened = true;
+      await _pushHelperLiveCallScreen(
+        nav: nav,
+        request: _buildDirectHelpRequest(channelName: cleanChannel),
+        callerName: cleanCaller,
+      );
+    }
+  } catch (e) {
+    debugPrint('Failed to open direct call for channel=$cleanChannel: $e');
+    if (cleanRequestId.isNotEmpty && !screenOpened) {
+      IncomingCallBridge.instance.cancelPendingNavigation();
+      await _openHelpRequestFromNotification(cleanRequestId);
+    }
+  } finally {
+    if (!screenOpened) {
+      IncomingCallBridge.instance.cancelPendingNavigation();
+    }
+  }
+}
+
+Future<void> _handleNativeIncomingCallEvent(IncomingCallEvent event) async {
+  if (event.requestId.isEmpty && event.channelId.isEmpty) return;
+  unawaited(IncomingCallBridge.instance.dismissIncomingCall(event.requestId));
+
+  final action = event.action.trim();
+  if (action == 'decline' ||
+      action == 'actionCallDecline' ||
+      action == 'timeout' ||
+      action == 'actionCallTimeout') {
+    debugPrint(
+      'Incoming call $action for requestId=${event.requestId} channel=${event.channelId}',
+    );
+    return;
+  }
+
+  if (action == 'end' || action == 'actionCallEnded') {
+    debugPrint(
+      'Incoming call ended for requestId=${event.requestId} channel=${event.channelId}',
+    );
+    IncomingCallBridge.instance.releaseCallNavigation(event.channelId);
+    await FamilyHelpService.instance.endLiveCall();
+    return;
+  }
+
+  final nav = ShiraaApp.navigatorKey.currentState;
+  if (nav == null) {
+    _pendingIncomingCall = _PendingIncomingCall(
+      requestId: event.requestId,
+      channelName: event.channelId,
+      callerName: event.callerName,
+      action: action,
+    );
+    return;
+  }
+
+  if (action == 'accept' ||
+      action == 'actionCallAccept' ||
+      event.channelId.isNotEmpty) {
+    await _openDirectCallForChannel(
+      channelName: event.channelId,
+      requestId: event.requestId,
+      callerName: event.callerName,
+    );
     return;
   }
 
@@ -178,6 +392,15 @@ Future<void> _openHelpRequestFromNotification(String? requestId) async {
   );
 }
 
+String _extractChannelName(Map<String, dynamic>? data) {
+  if (data == null) return '';
+  final direct = data['channelName']?.toString().trim() ?? '';
+  if (direct.isNotEmpty) return direct;
+  final legacy = data['agoraChannelId']?.toString().trim() ?? '';
+  if (legacy.isNotEmpty) return legacy;
+  return data['channelId']?.toString().trim() ?? '';
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -227,8 +450,11 @@ Future<void> main() async {
       });
       OneSignal.Notifications.addForegroundWillDisplayListener((event) {
         final data = event.notification.additionalData;
-        final type = data?['type']?.toString();
-        final requestId = data?['requestId']?.toString();
+        final type = data?['type']?.toString().trim();
+        final requestId = data?['requestId']?.toString().trim() ?? '';
+        final channelName = _extractChannelName(data);
+        final callerName =
+            data?['callerName']?.toString().trim() ?? 'أحد أفراد العائلة';
         if (type == 'call_cancelled' ||
             type == 'help_cancelled' ||
             type == 'help_accepted') {
@@ -237,20 +463,51 @@ Future<void> main() async {
           return;
         }
         if (type == 'help_request' || type == 'incoming_call') {
-          debugPrint('OneSignal foreground: requestId=$requestId');
+          debugPrint(
+            '[OneSignal][Foreground] type=$type requestId=$requestId '
+            'channelName=$channelName',
+          );
           event.preventDefault();
-          _openHelpRequestFromNotification(requestId);
+          if (channelName.isNotEmpty &&
+              IncomingCallBridge.instance.activeCallChannel == channelName) {
+            return;
+          }
+          if (requestId.isNotEmpty) {
+            unawaited(_openHelpRequestFromNotification(requestId));
+          } else if (channelName.isNotEmpty) {
+            unawaited(
+              _openDirectCallForChannel(
+                channelName: channelName,
+                callerName: callerName,
+              ),
+            );
+          }
         } else {
           event.notification.display();
         }
       });
       OneSignal.Notifications.addClickListener((event) {
         final data = event.notification.additionalData;
-        final type = data?['type']?.toString();
-        if (type == 'help_request' || type == 'incoming_call') {
-          final requestId = data?['requestId']?.toString();
-          debugPrint('OneSignal click: requestId=$requestId');
-          _openHelpRequestFromNotification(requestId);
+        final type = data?['type']?.toString().trim();
+        final requestId = data?['requestId']?.toString().trim() ?? '';
+        final channelName = _extractChannelName(data);
+        final callerName =
+            data?['callerName']?.toString().trim() ?? 'أحد أفراد العائلة';
+        if (type == 'help_request' ||
+            type == 'incoming_call' ||
+            channelName.isNotEmpty) {
+          debugPrint(
+            '[OneSignal][Click] type=$type requestId=$requestId '
+            'channelName=$channelName',
+          );
+          unawaited(IncomingCallBridge.instance.dismissIncomingCall(requestId));
+          unawaited(
+            _openDirectCallForChannel(
+              channelName: channelName,
+              requestId: requestId,
+              callerName: callerName,
+            ),
+          );
         }
       });
     }
@@ -268,18 +525,36 @@ Future<void> main() async {
   await TtsHapticService.instance.init();
   await FamilyHelpService.instance.load(uid: uid);
   await EdgeVisionService.instance.init();
+
+  // الاشتراك في أحداث شاشة المكالمة الواردة الأصلية قبل تهيئة الجسر لضمان عدم ضياع أي حدث.
+  IncomingCallBridge.instance.events.listen((event) {
+    unawaited(_handleNativeIncomingCallEvent(event));
+  });
   IncomingCallBridge.instance.init();
 
   runApp(const ShiraaApp());
 
-  // الاستماع لأحداث شاشة المكالمة الواردة الأصلية (قبول/اعتذار) وفحص أي نداء معلق عند التشغيل البارد.
-  IncomingCallBridge.instance.events.listen((event) {
-    unawaited(_handleNativeIncomingCallEvent(event));
-  });
+  // بعد استقرار الإطار الأول: فحص المكالمات النشطة/المعلقة عند الإغلاق التام (Cold Start).
   WidgetsBinding.instance.addPostFrameCallback((_) async {
     final pendingCall = await IncomingCallBridge.instance.consumePendingAction();
     if (pendingCall != null) {
+      _pendingIncomingCall = null;
+      _pendingHelpRequestId = null;
       await _handleNativeIncomingCallEvent(pendingCall);
+      return;
+    }
+    if (_pendingIncomingCall != null) {
+      final pending = _pendingIncomingCall!;
+      _pendingIncomingCall = null;
+      _pendingHelpRequestId = null;
+      await _handleNativeIncomingCallEvent(
+        IncomingCallEvent(
+          action: pending.action,
+          requestId: pending.requestId,
+          callerName: pending.callerName,
+          channelId: pending.channelName,
+        ),
+      );
       return;
     }
     if (_pendingHelpRequestId != null) {

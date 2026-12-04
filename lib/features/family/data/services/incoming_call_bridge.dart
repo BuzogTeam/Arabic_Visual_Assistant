@@ -20,13 +20,21 @@ class IncomingCallEvent {
 
   factory IncomingCallEvent.fromMap(Map<Object?, Object?> raw) {
     final caller = raw['callerName']?.toString().trim();
+    final rawChannel = raw['channelName']?.toString().trim();
+    final fallbackChannel = raw['channelId']?.toString().trim();
+    final agoraChannel = raw['agoraChannelId']?.toString().trim();
+    final resolvedChannel = (rawChannel != null && rawChannel.isNotEmpty)
+        ? rawChannel
+        : (fallbackChannel != null && fallbackChannel.isNotEmpty)
+            ? fallbackChannel
+            : (agoraChannel ?? '');
     return IncomingCallEvent(
       action: raw['action']?.toString().trim() ?? 'open',
       requestId: raw['requestId']?.toString().trim() ?? '',
       callerName: (caller != null && caller.isNotEmpty)
           ? caller
           : 'أحد أفراد العائلة',
-      channelId: raw['channelId']?.toString().trim() ?? '',
+      channelId: resolvedChannel,
     );
   }
 }
@@ -44,8 +52,68 @@ class IncomingCallBridge {
       StreamController<IncomingCallEvent>.broadcast();
 
   bool _initialized = false;
+  IncomingCallEvent? _bufferedEvent;
+  String? _activeCallChannel;
+  bool _isNavigatingToCall = false;
 
   Stream<IncomingCallEvent> get events => _eventsController.stream;
+
+  /// القناة النشطة حالياً في شاشة مكالمة Agora لمنع فتحها مرتين.
+  String? get activeCallChannel => _activeCallChannel;
+
+  /// هل يجري حالياً الانتقال إلى شاشة مكالمة Agora؟
+  bool get isNavigatingToCall => _isNavigatingToCall;
+
+  /// حارس برمجي يمنع فتح شاشة مكالمة Agora مرتين لنفس الغرفة.
+  bool tryBeginCallNavigation(String channelName) {
+    final clean = channelName.trim();
+    if (_isNavigatingToCall) {
+      debugPrint(
+        'IncomingCallBridge: blocked duplicate call navigation '
+        '(already navigating, channel=$clean)',
+      );
+      return false;
+    }
+    if (clean.isNotEmpty && _activeCallChannel == clean) {
+      debugPrint(
+        'IncomingCallBridge: blocked duplicate call navigation '
+        '(channel already active: $clean)',
+      );
+      return false;
+    }
+    _isNavigatingToCall = true;
+    return true;
+  }
+
+  /// يثبّت اسم الغرفة النشطة بعد فتح شاشة المكالمة وينهِي حالة الانتقال.
+  void markCallScreenOpened(String channelName) {
+    final clean = channelName.trim();
+    if (clean.isNotEmpty) {
+      _activeCallChannel = clean;
+    }
+    _isNavigatingToCall = false;
+  }
+
+  /// يلغي حالة الانتقال المؤقتة دون المساس بأي غرفة نشطة حالياً.
+  void cancelPendingNavigation() {
+    _isNavigatingToCall = false;
+  }
+
+  /// يحرّر الحارس عند مغادرة شاشة المكالمة أو إلغاء الانتقال.
+  void releaseCallNavigation([String? channelName]) {
+    final clean = channelName?.trim();
+    _isNavigatingToCall = false;
+    if (clean == null || clean.isEmpty || _activeCallChannel == clean) {
+      _activeCallChannel = null;
+    }
+  }
+
+  /// يستهلك أي حدث وصل مبكراً قبل الاشتراك في البث (مثل لحظة الإقلاع البارد).
+  IncomingCallEvent? takeBufferedEvent() {
+    final event = _bufferedEvent;
+    _bufferedEvent = null;
+    return event;
+  }
 
   void init() {
     if (_initialized || kIsWeb) return;
@@ -55,8 +123,12 @@ class IncomingCallBridge {
         final event = IncomingCallEvent.fromMap(
           call.arguments as Map<Object?, Object?>,
         );
-        if (event.requestId.isNotEmpty && !_eventsController.isClosed) {
-          _eventsController.add(event);
+        if (event.requestId.isNotEmpty || event.channelId.isNotEmpty) {
+          if (_eventsController.hasListener && !_eventsController.isClosed) {
+            _eventsController.add(event);
+          } else {
+            _bufferedEvent = event;
+          }
         }
       }
     });
@@ -64,12 +136,16 @@ class IncomingCallBridge {
 
   /// يجلب أي إجراء معلق (مثل الضغط على قبول المكالمة من شاشة القفل أثناء إغلاق التطبيق).
   Future<IncomingCallEvent?> consumePendingAction() async {
+    final buffered = takeBufferedEvent();
+    if (buffered != null) return buffered;
     if (kIsWeb) return null;
     try {
       final raw = await _channel.invokeMethod<dynamic>('getPendingCallAction');
       if (raw is Map) {
         final event = IncomingCallEvent.fromMap(raw);
-        return event.requestId.isNotEmpty ? event : null;
+        return (event.requestId.isNotEmpty || event.channelId.isNotEmpty)
+            ? event
+            : null;
       }
     } catch (e) {
       debugPrint('IncomingCallBridge.consumePendingAction failed: $e');

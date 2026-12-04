@@ -7,6 +7,7 @@ import '../../../core/app_contracts.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../theme/app_theme.dart';
+import '../data/services/incoming_call_bridge.dart';
 import '../data/services/live_help_call_service.dart';
 import 'widgets/family_ui_components.dart';
 
@@ -119,6 +120,9 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
     _connSub?.cancel();
     _remoteVideoController?.dispose();
     _remoteVideoController = null;
+    IncomingCallBridge.instance.releaseCallNavigation(
+      widget.request.agoraChannelId,
+    );
     // تحرير موارد الكاميرا والصوت عند مغادرة شاشة المكالمة إذا لم تكن قد أُنهيت بعد.
     if (!_ending) {
       unawaited(_service.endLiveCall());

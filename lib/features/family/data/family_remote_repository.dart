@@ -816,6 +816,9 @@ class FamilyRemoteRepository {
     defaultValue: '',
   );
 
+  static const String _defaultOneSignalAndroidChannelId =
+      '52af8b48-a2e1-49b9-aa37-b4a2d3b8e888';
+
   /// يُرسل إشعاراً عالي الأولوية (Wake-Up) لإيقاظ جهاز المساعد حتى عند إغلاق التطبيق.
   Future<void> sendPushNotification({
     required List<String> targetExternalIds,
@@ -824,20 +827,30 @@ class FamilyRemoteRepository {
     required String message,
     required String collapseId,
     required String requestId,
-    String notificationType = 'help_request',
+    String notificationType = 'incoming_call',
     String? callerName,
     String? agoraChannelId,
+    String? channelName,
     String? familyId,
   }) async {
     if (targetExternalIds.isEmpty && targetSubscriptionIds.isEmpty) return;
+
+    final resolvedChannelName = (channelName ?? agoraChannelId)?.trim();
+    final androidChannelId =
+        ApiKeys.oneSignalAndroidChannelId.trim().isNotEmpty
+            ? ApiKeys.oneSignalAndroidChannelId.trim()
+            : _defaultOneSignalAndroidChannelId;
 
     final dataPayload = <String, String>{
       'requestId': requestId,
       'type': notificationType,
       if (callerName != null && callerName.trim().isNotEmpty)
         'callerName': callerName.trim(),
-      if (agoraChannelId != null && agoraChannelId.trim().isNotEmpty)
-        'agoraChannelId': agoraChannelId.trim(),
+      if (resolvedChannelName != null &&
+          resolvedChannelName.isNotEmpty) ...<String, String>{
+        'channelName': resolvedChannelName,
+        'agoraChannelId': resolvedChannelName,
+      },
       if (familyId != null && familyId.trim().isNotEmpty)
         'familyId': familyId.trim(),
     };
@@ -857,6 +870,7 @@ class FamilyRemoteRepository {
                 'title': title,
                 'message': message,
                 'collapseId': collapseId,
+                'android_channel_id': androidChannelId,
                 'data': dataPayload,
                 'priority': 10,
                 'ttl': 45,
@@ -903,9 +917,8 @@ class FamilyRemoteRepository {
         'priority': 10,
         'ttl': 45,
         'android_visibility': 1,
+        'android_channel_id': androidChannelId,
         'data': dataPayload,
-        if (ApiKeys.oneSignalAndroidChannelId.isNotEmpty)
-          'android_channel_id': ApiKeys.oneSignalAndroidChannelId,
         'ios_sound': 'family_alert.wav',
       };
 
