@@ -11,8 +11,11 @@ import '../../home/presentation/home_screen.dart';
 class SplashScreen extends StatefulWidget {
   const SplashScreen({
     super.key,
-    this.duration = const Duration(milliseconds: 1400),
+    this.duration = defaultSplashDuration,
   });
+
+  /// مدة عرض شاشة البداية السريعة (≤ 600-800ms مع انتقال سلس نحو الشاشة الرئيسية).
+  static const Duration defaultSplashDuration = Duration(milliseconds: 550);
 
   final Duration duration;
 
@@ -24,7 +27,7 @@ class _SplashScreenState extends State<SplashScreen>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller = AnimationController(
     vsync: this,
-    duration: const Duration(milliseconds: 650),
+    duration: const Duration(milliseconds: 300),
   )..forward();
 
   late final Animation<double> _fade = CurvedAnimation(
@@ -33,10 +36,10 @@ class _SplashScreenState extends State<SplashScreen>
   );
 
   late final Animation<double> _scale = Tween<double>(
-    begin: 0.92,
+    begin: 0.94,
     end: 1.0,
   ).animate(
-    CurvedAnimation(parent: _controller, curve: Curves.easeOutBack),
+    CurvedAnimation(parent: _controller, curve: Curves.easeOutCubic),
   );
 
   Timer? _timer;
@@ -53,7 +56,7 @@ class _SplashScreenState extends State<SplashScreen>
     _navigated = true;
     _timer?.cancel();
     final homeRoute = PageRouteBuilder<void>(
-      transitionDuration: const Duration(milliseconds: 300),
+      transitionDuration: const Duration(milliseconds: 200),
       pageBuilder: (_, __, ___) => const HomeScreen(),
       transitionsBuilder: (_, animation, __, child) => FadeTransition(
         opacity: animation,

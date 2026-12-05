@@ -22,11 +22,24 @@ import '../../../theme/app_theme.dart';
 // ViewModel (MVVM) — مربوط بالخدمة السحابية الفعلية (Groq Vision + Gemini Fallback)
 // =============================================================================
 class CloudAskViewModel extends ChangeNotifier {
+  CloudAskViewModel({
+    Future<bool> Function()? permissionRequester,
+    Future<CameraController?> Function()? cameraOpener,
+    Future<bool> Function(CameraController? controller, FlashMode mode)?
+        flashModeSetter,
+  })  : _permissionRequester = permissionRequester,
+        _cameraOpener = cameraOpener,
+        _flashModeSetter = flashModeSetter;
+
   final CloudAssistantService _cloud = CloudAssistantService.instance;
   final TtsHapticService _tts = TtsHapticService.instance;
   final SttService _stt = SttService();
   final LocalAudioAlertService _audioAlert = LocalAudioAlertService();
   final ImagePicker _imagePicker = ImagePicker();
+  final Future<bool> Function()? _permissionRequester;
+  final Future<CameraController?> Function()? _cameraOpener;
+  final Future<bool> Function(CameraController? controller, FlashMode mode)?
+      _flashModeSetter;
 
   CameraController? camera;
   Uint8List? _selectedImageBytes;
@@ -46,8 +59,23 @@ class CloudAskViewModel extends ChangeNotifier {
   Uint8List? get selectedImageBytes => _selectedImageBytes;
   bool get hasSelectedImage => _selectedImageBytes != null;
 
+  @visibleForTesting
+  void setSelectedImageForTesting(Uint8List? bytes) {
+    _selectedImageBytes = bytes;
+    _notify();
+  }
+
+  Future<bool> _applyFlashMode(CameraController? controller, FlashMode mode) {
+    if (_flashModeSetter != null) {
+      return _flashModeSetter(controller, mode);
+    }
+    return CameraHelper.setFlashModeSafe(controller, mode);
+  }
+
   Future<void> init() async {
-    final granted = await CameraHelper.ensureCameraPermission();
+    final granted = _permissionRequester != null
+        ? await _permissionRequester()
+        : await CameraHelper.ensureCameraPermission();
     if (_disposed) return;
     if (!granted) {
       status =
@@ -56,10 +84,11 @@ class CloudAskViewModel extends ChangeNotifier {
       _notify();
       return;
     }
-    final opened =
-        await CameraHelper.openBackCamera(preset: ResolutionPreset.high);
+    final opened = _cameraOpener != null
+        ? await _cameraOpener()
+        : await CameraHelper.openBackCamera(preset: ResolutionPreset.high);
     if (_disposed) {
-      await CameraHelper.setFlashModeSafe(opened, FlashMode.off);
+      await _applyFlashMode(opened, FlashMode.off);
       try {
         await opened?.dispose();
       } catch (_) {}
@@ -68,6 +97,10 @@ class CloudAskViewModel extends ChangeNotifier {
     camera = opened;
     if (camera == null) {
       status = 'الكاميرا غير متاحة حالياً. يمكنك اختيار صورة من المعرض.';
+    } else {
+      // تعطيل الفلاش التلقائي افتراضياً فور تهيئة الكاميرا حتى لا يعمل بدون رغبة المستخدم.
+      torchEnabled = false;
+      await _applyFlashMode(camera, FlashMode.off);
     }
     _notify();
   }
@@ -106,6 +139,9 @@ class CloudAskViewModel extends ChangeNotifier {
     _selectedImageBytes = null;
     status = 'تمت العودة إلى الكاميرا المباشرة.';
     await CameraHelper.resumePreviewSafe(camera);
+    if (!torchEnabled) {
+      await _applyFlashMode(camera, FlashMode.off);
+    }
     if (_disposed) return;
     _notify();
     _tts.haptic(HapticKind.tap);
@@ -129,7 +165,7 @@ class CloudAskViewModel extends ChangeNotifier {
       );
       return;
     }
-    final bool ok = await CameraHelper.setFlashModeSafe(
+    final bool ok = await _applyFlashMode(
       camera,
       enabled ? FlashMode.torch : FlashMode.off,
     );
@@ -181,7 +217,7 @@ class CloudAskViewModel extends ChangeNotifier {
   }
 
   Future<void> _turnTorchOff() async {
-    await CameraHelper.setFlashModeSafe(camera, FlashMode.off);
+    await _applyFlashMode(camera, FlashMode.off);
     torchEnabled = false;
   }
 
@@ -342,6 +378,10 @@ class CloudAskViewModel extends ChangeNotifier {
     await _tts.speak(result);
   }
 
+  /// يلتقط صورة من الكاميرا مع ضمان إبقاء الفلاش مطفأً إذا لم يفعّله المستخدم صراحةً.
+  @visibleForTesting
+  Future<Uint8List?> captureCurrentImage() => _captureOrFallback();
+
   Future<Uint8List?> _captureOrFallback() async {
     // الأولوية للصورة المرفوعة/المختارة من المعرض حتى لا تُستبدل بصورة جديدة من الكاميرا.
     if (_selectedImageBytes != null && _selectedImageBytes!.isNotEmpty) {
@@ -349,6 +389,10 @@ class CloudAskViewModel extends ChangeNotifier {
     }
     if (cameraReady) {
       try {
+        // ضمان عدم انطلاق الفلاش تلقائياً أثناء الالتقاط ما لم يفعّله المستخدم يدوياً أو صوتياً.
+        if (!torchEnabled) {
+          await _applyFlashMode(camera, FlashMode.off);
+        }
         final XFile file = await camera!.takePicture();
         final Uint8List bytes = await file.readAsBytes();
         return bytes;
@@ -377,7 +421,7 @@ class CloudAskViewModel extends ChangeNotifier {
 
   Future<void> _safeDisposeCamera(CameraController? controller) async {
     if (controller == null) return;
-    await CameraHelper.setFlashModeSafe(controller, FlashMode.off);
+    await _applyFlashMode(controller, FlashMode.off);
     try {
       await controller.dispose();
     } catch (_) {}
@@ -407,9 +451,15 @@ class CloudAskScreen extends StatefulWidget {
   const CloudAskScreen({
     super.key,
     this.initialAction = CloudInitialAction.none,
+    this.viewModel,
   });
 
+  static const Key previewContainerKey = Key('cloud_ask_preview_container');
+
   final CloudInitialAction initialAction;
+
+  /// يتيح حقن ViewModel مخصص في اختبارات الواجهة فقط.
+  final CloudAskViewModel? viewModel;
 
   @override
   State<CloudAskScreen> createState() => _CloudAskScreenState();
@@ -417,11 +467,14 @@ class CloudAskScreen extends StatefulWidget {
 
 class _CloudAskScreenState extends State<CloudAskScreen>
     with WidgetsBindingObserver {
-  final CloudAskViewModel _vm = CloudAskViewModel();
+  late final CloudAskViewModel _vm;
+  late final bool _ownsViewModel;
 
   @override
   void initState() {
     super.initState();
+    _ownsViewModel = widget.viewModel == null;
+    _vm = widget.viewModel ?? CloudAskViewModel();
     WidgetsBinding.instance.addObserver(this);
     _vm.init().then((_) => _runInitialAction());
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -462,7 +515,9 @@ class _CloudAskScreenState extends State<CloudAskScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _vm.dispose();
+    if (_ownsViewModel) {
+      _vm.dispose();
+    }
     super.dispose();
   }
 
@@ -538,13 +593,13 @@ class _CloudAskScreenState extends State<CloudAskScreen>
       builder: (context, _) {
         final Widget viewportContent;
         if (_vm.selectedImageBytes != null) {
-          // عرض الصورة المرفوعة/المختارة كاملة دون قص الحواف أو النصوص.
-          viewportContent = Container(
-            color: Colors.black,
-            alignment: Alignment.center,
+          // الصورة المرفوعة تملأ كامل صندوق المعاينة بدون هوامش أو حواف سوداء.
+          viewportContent = SizedBox.expand(
             child: Image.memory(
               _vm.selectedImageBytes!,
-              fit: BoxFit.contain,
+              fit: BoxFit.cover,
+              width: double.infinity,
+              height: double.infinity,
               gaplessPlayback: true,
             ),
           );
@@ -643,7 +698,83 @@ class _CloudAskScreenState extends State<CloudAskScreen>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // نافذة الكاميرا / الصورة المرفوعة الموسّعة (~60-68% من ارتفاع الشاشة)
+                  // شريط الحالة ودليل الأوامر خارج نافذة المعاينة لإبقاء الكاميرا/الصورة نظيفة 100%
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: AiBadge(
+                            text: _badgeLabel(),
+                            icon: _vm.hasSelectedImage
+                                ? Icons.image_rounded
+                                : Icons.cloud_done,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Semantics(
+                        button: true,
+                        label: 'دليل الأوامر الصوتية في المساعد الذكي',
+                        hint:
+                            'اضغط لعرض أوامر هذه الشاشة، أو اضغط مطولاً للتحدث بأمر صوتي',
+                        excludeSemantics: true,
+                        onTap: () => VoiceGuideSheet.show(context),
+                        child: Material(
+                          color: scheme.surface,
+                          shape: StadiumBorder(
+                            side: BorderSide(
+                              color: extras.isHighContrast
+                                  ? scheme.primary
+                                  : scheme.outline,
+                              width: extras.interactiveBorderWidth,
+                            ),
+                          ),
+                          child: InkWell(
+                            customBorder: const StadiumBorder(),
+                            onTap: () => VoiceGuideSheet.show(context),
+                            onLongPress: () =>
+                                OfflineVoiceCommandService.instance.activate(),
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(
+                                minWidth: 48,
+                                minHeight: 48,
+                              ),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 10,
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.help_outline_rounded,
+                                      size: 20,
+                                      color: scheme.primary,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      'الأوامر',
+                                      style: theme.textTheme.bodyMedium
+                                          ?.copyWith(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w800,
+                                        color: scheme.onSurface,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+
+                  // نافذة الكاميرا / الصورة المرفوعة — نظيفة تماماً دون أي عناصر عائمة فوقها
                   Expanded(
                     child: Semantics(
                       label: _vm.hasSelectedImage
@@ -651,95 +782,10 @@ class _CloudAskScreenState extends State<CloudAskScreen>
                           : 'معاينة الكاميرا المباشرة',
                       excludeSemantics: true,
                       child: ClipRRect(
+                        key: CloudAskScreen.previewContainerKey,
                         borderRadius:
                             BorderRadius.circular(AppConstants.radius),
-                        child: Stack(
-                          fit: StackFit.expand,
-                          children: [
-                            viewportContent,
-                            Positioned(
-                              top: 10,
-                              right: 10,
-                              left: 10,
-                              child: Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  Flexible(
-                                    child: AiBadge(
-                                      text: _badgeLabel(),
-                                      icon: _vm.hasSelectedImage
-                                          ? Icons.image_rounded
-                                          : Icons.cloud_done,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Semantics(
-                                    button: true,
-                                    label: 'دليل الأوامر الصوتية في المساعد الذكي',
-                                    hint:
-                                        'اضغط لعرض أوامر هذه الشاشة، أو اضغط مطولاً للتحدث بأمر صوتي',
-                                    excludeSemantics: true,
-                                    onTap: () => VoiceGuideSheet.show(context),
-                                    child: Material(
-                                      color:
-                                          scheme.surface.withValues(alpha: 0.92),
-                                      shape: StadiumBorder(
-                                        side: BorderSide(
-                                          color: extras.isHighContrast
-                                              ? scheme.primary
-                                              : scheme.outline,
-                                          width: extras.interactiveBorderWidth,
-                                        ),
-                                      ),
-                                      child: InkWell(
-                                        customBorder: const StadiumBorder(),
-                                        onTap: () =>
-                                            VoiceGuideSheet.show(context),
-                                        onLongPress: () =>
-                                            OfflineVoiceCommandService.instance
-                                                .activate(),
-                                        child: ConstrainedBox(
-                                          constraints: const BoxConstraints(
-                                            minWidth: 48,
-                                            minHeight: 48,
-                                          ),
-                                          child: Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 14,
-                                              vertical: 10,
-                                            ),
-                                            child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                                Icon(
-                                                  Icons.help_outline_rounded,
-                                                  size: 20,
-                                                  color: scheme.primary,
-                                                ),
-                                                const SizedBox(width: 6),
-                                                Text(
-                                                  'الأوامر',
-                                                  style: theme
-                                                      .textTheme.bodyMedium
-                                                      ?.copyWith(
-                                                    fontSize: 14,
-                                                    fontWeight: FontWeight.w800,
-                                                    color: scheme.onSurface,
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ],
-                        ),
+                        child: SizedBox.expand(child: viewportContent),
                       ),
                     ),
                   ),

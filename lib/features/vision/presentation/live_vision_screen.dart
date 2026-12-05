@@ -400,6 +400,8 @@ class LiveVisionScreen extends StatefulWidget {
     this.autoStartScan = false,
   });
 
+  static const Key previewContainerKey = Key('live_vision_preview_container');
+
   /// عند الفتح بالأمر الصوتي (مثل "كشف" أو "أمامي"): يبدأ الفحص المباشر تلقائياً.
   final bool autoStartScan;
 
@@ -590,7 +592,65 @@ class _LiveVisionScreenState extends State<LiveVisionScreen>
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    // نافذة الكاميرا الحية الموسّعة
+                    // شريط حالة الكشف خارج نافذة الكاميرا لإبقاء المعاينة نظيفة تماماً
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: AiBadge(
+                              text: _vm.scanning
+                                  ? EdgeVisionService.instance.modeDescription
+                                  : 'ذكاء اصطناعي يعمل على هاتفك',
+                              icon: Icons.auto_awesome,
+                            ),
+                          ),
+                        ),
+                        if (_vm.scanning) ...[
+                          const SizedBox(width: 8),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 10,
+                              vertical: 6,
+                            ),
+                            decoration: BoxDecoration(
+                              color: scheme.surface,
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: extras.isHighContrast
+                                    ? scheme.primary
+                                    : scheme.outline,
+                                width: extras.interactiveBorderWidth,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                if (_vm.torchEnabled) ...[
+                                  Icon(
+                                    Icons.flash_on_rounded,
+                                    size: 15,
+                                    color: scheme.primary,
+                                  ),
+                                  const SizedBox(width: 4),
+                                ],
+                                Text(
+                                  _vm.lastWasMock ? 'وضع تجريبي' : 'فحص مباشر',
+                                  style: theme.textTheme.bodyMedium?.copyWith(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: scheme.onSurface,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+
+                    // نافذة الكاميرا الحية الموسّعة — نظيفة تماماً دون أي شارات عائمة فوقها
                     Expanded(child: _PreviewWithBoxes(vm: _vm)),
 
                     const SizedBox(height: 10),
@@ -837,73 +897,11 @@ class _PreviewWithBoxes extends StatelessWidget {
       label: 'معاينة الكاميرا الحية مع مربعات الأجسام المكتشفة',
       excludeSemantics: true,
       child: ClipRRect(
+        key: LiveVisionScreen.previewContainerKey,
         borderRadius: BorderRadius.circular(AppConstants.radius),
         child: Container(
           color: Colors.black,
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              inner,
-              // شارة وضع الاستكشاف العلوية المدمجة داخل نافذة المعاينة
-              Positioned(
-                top: 10,
-                right: 10,
-                left: 10,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Flexible(
-                      child: AiBadge(
-                        text: vm.scanning
-                            ? EdgeVisionService.instance.modeDescription
-                            : 'ذكاء اصطناعي يعمل على هاتفك',
-                        icon: Icons.auto_awesome,
-                      ),
-                    ),
-                    if (vm.scanning) ...[
-                      const SizedBox(width: 8),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: scheme.surface.withValues(alpha: 0.90),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: extras.isHighContrast
-                                ? scheme.primary
-                                : scheme.outline,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            if (vm.torchEnabled) ...[
-                              Icon(
-                                Icons.flash_on_rounded,
-                                size: 15,
-                                color: scheme.primary,
-                              ),
-                              const SizedBox(width: 4),
-                            ],
-                            Text(
-                              vm.lastWasMock ? 'وضع تجريبي' : 'فحص مباشر',
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w800,
-                                color: scheme.onSurface,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-            ],
-          ),
+          child: SizedBox.expand(child: inner),
         ),
       ),
     );
