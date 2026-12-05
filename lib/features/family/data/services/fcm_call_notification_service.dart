@@ -666,6 +666,15 @@ class FcmCallNotificationService {
             payload: payload,
           );
         }
+        if (payload.state == CallNotificationState.cancelled ||
+            payload.state == CallNotificationState.ended ||
+            payload.state == CallNotificationState.missed ||
+            payload.state == CallNotificationState.acceptedByOther) {
+          return CallNotificationInteraction(
+            action: 'open_history',
+            payload: payload,
+          );
+        }
         if (payload.requestId.isNotEmpty || payload.channelName.isNotEmpty) {
           return CallNotificationInteraction(
             action: 'accept',
@@ -879,6 +888,15 @@ class FcmCallNotificationService {
     if (payload.state == CallNotificationState.locationShared) {
       _emitInteraction(
         CallNotificationInteraction(action: 'open_location', payload: payload),
+      );
+      return;
+    }
+    if (payload.state == CallNotificationState.cancelled ||
+        payload.state == CallNotificationState.ended ||
+        payload.state == CallNotificationState.missed ||
+        payload.state == CallNotificationState.acceptedByOther) {
+      _emitInteraction(
+        CallNotificationInteraction(action: 'open_history', payload: payload),
       );
       return;
     }

@@ -29,21 +29,32 @@ class IncomingHelpRequestSheet extends StatefulWidget {
     BuildContext context, {
     required HelpRequestModel request,
     String blindUserName = 'أحد أفراد العائلة',
-  }) {
-    final scheme = Theme.of(context).colorScheme;
-    return showModalBottomSheet<void>(
-      context: context,
-      useRootNavigator: true,
-      isScrollControlled: true,
-      backgroundColor: scheme.surface,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
-      ),
-      builder: (_) => IncomingHelpRequestSheet(
-        request: request,
-        blindUserName: blindUserName,
-      ),
-    );
+  }) async {
+    final reqId = request.requestId.trim();
+    if (reqId.isNotEmpty &&
+        !FamilyHelpService.instance.tryAcquireIncomingSheetLock(reqId)) {
+      return;
+    }
+    try {
+      final scheme = Theme.of(context).colorScheme;
+      await showModalBottomSheet<void>(
+        context: context,
+        useRootNavigator: true,
+        isScrollControlled: true,
+        backgroundColor: scheme.surface,
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        builder: (_) => IncomingHelpRequestSheet(
+          request: request,
+          blindUserName: blindUserName,
+        ),
+      );
+    } finally {
+      if (reqId.isNotEmpty) {
+        FamilyHelpService.instance.releaseIncomingSheetLock(reqId);
+      }
+    }
   }
 
   @override
@@ -106,53 +117,57 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
       });
     }
 
-    _sub = FamilyRemoteRepository.instance
-        .streamHelpRequest(widget.request.requestId)
-        .listen(
-      (model) {
-        if (!mounted || model == null) return;
-        setState(() {
-          _current = model;
-          _errorMessage = null;
-          if (_isClosedStatus(model.status)) {
-            _closedMessage = _closedMessageFor(model.status);
-            unawaited(_audioAlert.stop());
-            unawaited(
-              FcmCallNotificationService.instance
-                  .syncHelpRequestStatusToNotificationBar(
-                requestId: model.requestId,
-                status: model.status,
-                peerName: widget.blindUserName,
-              ),
-            );
-          } else if (model.status == HelpRequestStatus.accepted &&
-              model.acceptedByUserId != _service.uid) {
-            _acceptedByMe = false;
-            _takenByOtherName = model.acceptedByName ?? 'فرد آخر';
-            unawaited(_audioAlert.stop());
-            unawaited(
-              FcmCallNotificationService.instance
-                  .dismissIncomingCallNotification(model.requestId),
-            );
-          }
-        });
+    try {
+      _sub = FamilyRemoteRepository.instance
+          .streamHelpRequest(widget.request.requestId)
+          .listen(
+        (model) {
+          if (!mounted || model == null) return;
+          setState(() {
+            _current = model;
+            _errorMessage = null;
+            if (_isClosedStatus(model.status)) {
+              _closedMessage = _closedMessageFor(model.status);
+              unawaited(_audioAlert.stop());
+              unawaited(
+                FcmCallNotificationService.instance
+                    .syncHelpRequestStatusToNotificationBar(
+                  requestId: model.requestId,
+                  status: model.status,
+                  peerName: widget.blindUserName,
+                ),
+              );
+            } else if (model.status == HelpRequestStatus.accepted &&
+                model.acceptedByUserId != _service.uid) {
+              _acceptedByMe = false;
+              _takenByOtherName = model.acceptedByName ?? 'فرد آخر';
+              unawaited(_audioAlert.stop());
+              unawaited(
+                FcmCallNotificationService.instance
+                    .dismissIncomingCallNotification(model.requestId),
+              );
+            }
+          });
 
-        if (_acceptedByMe &&
-            (model.status == HelpRequestStatus.blindApproved ||
-                model.status == HelpRequestStatus.connected) &&
-            !_navigatedToVideo) {
-          _openLiveVideo(model);
-        }
-      },
-      onError: (Object _) {
-        if (!mounted) return;
-        const msg = 'تعذر تحديث حالة الطلب. تحقق من الاتصال بالإنترنت.';
-        setState(() {
-          _errorMessage = msg;
-        });
-        _tts.feedback(msg, kind: HapticKind.warning);
-      },
-    );
+          if (_acceptedByMe &&
+              (model.status == HelpRequestStatus.blindApproved ||
+                  model.status == HelpRequestStatus.connected) &&
+              !_navigatedToVideo) {
+            _openLiveVideo(model);
+          }
+        },
+        onError: (Object _) {
+          if (!mounted) return;
+          const msg = 'تعذر تحديث حالة الطلب. تحقق من الاتصال بالإنترنت.';
+          setState(() {
+            _errorMessage = msg;
+          });
+          _tts.feedback(msg, kind: HapticKind.warning);
+        },
+      );
+    } catch (e) {
+      debugPrint('IncomingHelpRequestSheet streamHelpRequest skipped: $e');
+    }
   }
 
   bool _isClosedStatus(HelpRequestStatus status) =>

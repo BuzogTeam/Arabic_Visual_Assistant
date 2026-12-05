@@ -15,6 +15,7 @@ import 'core/services/family_help_service.dart';
 import 'core/services/offline_voice_command_service.dart';
 import 'core/services/tts_haptic_service.dart';
 import 'features/cloud_ai/presentation/cloud_ask_screen.dart';
+import 'features/family/data/family_formatters.dart';
 import 'features/family/data/family_remote_repository.dart';
 import 'features/family/data/services/fcm_call_notification_service.dart';
 import 'features/family/data/services/incoming_call_bridge.dart';
@@ -375,6 +376,7 @@ Future<void> _handleFcmCallInteraction(
     return;
   }
   if (interaction.action == 'open_location' ||
+      interaction.action == 'open_history' ||
       payload.state == CallNotificationState.locationShared) {
     final nav = ShiraaApp.navigatorKey.currentState;
     if (nav == null) {
@@ -414,6 +416,9 @@ Future<void> _openHelpRequestFromNotification(String? requestId) async {
   } catch (_) {}
 
   if (requestId != null && requestId.isNotEmpty) {
+    if (FamilyHelpService.instance.isIncomingRequestSheetOpen(requestId)) {
+      return;
+    }
     if (_activeNotificationRequestIds.contains(requestId)) return;
     _activeNotificationRequestIds.add(requestId);
     try {
@@ -421,12 +426,25 @@ Future<void> _openHelpRequestFromNotification(String? requestId) async {
           .streamHelpRequest(requestId)
           .first
           .timeout(const Duration(seconds: 8));
+      final sheetCtx = ShiraaApp.navigatorKey.currentState?.overlay?.context ??
+          ShiraaApp.navigatorKey.currentContext;
       if (request != null &&
           request.blindUserId != FamilyHelpService.instance.uid &&
-          ShiraaApp.navigatorKey.currentContext != null) {
+          sheetCtx != null) {
+        final memberNames = <String, String>{
+          for (final m in FamilyHelpService.instance.members)
+            if (m.id.trim().isNotEmpty && m.name.trim().isNotEmpty)
+              m.id.trim(): m.name.trim(),
+        };
+        final callerName = resolveCallPersonName(
+          request,
+          currentUid: FamilyHelpService.instance.uid,
+          memberNames: memberNames,
+        );
         await IncomingHelpRequestSheet.show(
-          ShiraaApp.navigatorKey.currentContext!,
+          sheetCtx,
           request: request,
+          blindUserName: callerName,
         );
         return;
       }
@@ -492,6 +510,9 @@ Future<void> main() async {
   );
   await TtsHapticService.instance.init();
   await FamilyHelpService.instance.load(uid: uid);
+  FamilyHelpService.instance.startGlobalIncomingCallListener();
+  // إيقاظ خفيف غير حاجب لخادم Render المجاني قبل حدوث أي نداء استغاثة طارئ.
+  unawaited(FamilyRemoteRepository.instance.warmUpPushServer());
   await EdgeVisionService.instance.init();
 
   // الاشتراك في أحداث شاشة المكالمة الواردة الأصلية قبل تهيئة الجسر لضمان عدم ضياع أي حدث.
@@ -555,6 +576,7 @@ class ShiraaApp extends StatefulWidget {
 
 class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
   final AppSettings _settings = AppSettings.instance;
+  StreamSubscription<IncomingHelpCallAlert>? _globalIncomingCallSub;
 
   @override
   void initState() {
@@ -563,10 +585,58 @@ class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
     _settings.addListener(_syncSystemBars);
     _syncSystemBars();
     _configureGlobalVoiceNavigation();
+    _attachGlobalIncomingCallListener();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkDeepLink(
           WidgetsBinding.instance.platformDispatcher.defaultRouteName);
+      final pendingAlert =
+          FamilyHelpService.instance.takePendingIncomingCallAlert();
+      if (pendingAlert != null) {
+        unawaited(_presentGlobalIncomingCall(pendingAlert));
+      }
     });
+  }
+
+  void _attachGlobalIncomingCallListener() {
+    _globalIncomingCallSub?.cancel();
+    _globalIncomingCallSub =
+        FamilyHelpService.instance.incomingHelpCalls.listen((alert) {
+      unawaited(_presentGlobalIncomingCall(alert));
+    });
+    FamilyHelpService.instance.startGlobalIncomingCallListener();
+  }
+
+  Future<void> _presentGlobalIncomingCall(IncomingHelpCallAlert alert) async {
+    if (!mounted) return;
+    final ctx = ShiraaApp.navigatorKey.currentState?.overlay?.context ??
+        ShiraaApp.navigatorKey.currentContext;
+    if (ctx == null) {
+      FamilyHelpService.instance.bufferPendingIncomingCallAlert(alert);
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        final retry = FamilyHelpService.instance.takePendingIncomingCallAlert();
+        if (retry != null) {
+          unawaited(_presentGlobalIncomingCall(retry));
+        }
+      });
+      return;
+    }
+
+    final req = alert.request;
+    final channel = req.agoraChannelId.trim();
+    if (FamilyHelpService.instance.isIncomingSheetOpen ||
+        IncomingCallBridge.instance.isNavigatingToCall ||
+        (channel.isNotEmpty &&
+            IncomingCallBridge.instance.activeCallChannel == channel)) {
+      return;
+    }
+
+    unawaited(OfflineVoiceCommandService.instance.stopAndReleaseMicrophone());
+    await IncomingHelpRequestSheet.show(
+      ctx,
+      request: req,
+      blindUserName: alert.callerDisplayName,
+    );
   }
 
   void _configureGlobalVoiceNavigation() {
@@ -643,6 +713,8 @@ class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _globalIncomingCallSub?.cancel();
+    _globalIncomingCallSub = null;
     _settings.removeListener(_syncSystemBars);
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();

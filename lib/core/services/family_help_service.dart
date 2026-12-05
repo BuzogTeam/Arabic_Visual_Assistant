@@ -24,6 +24,17 @@ import 'tts_haptic_service.dart';
 // نتيجة طلب المساعدة المحلي (للتوافق مع واجهة FamilyCircleScreen)
 // ---------------------------------------------------------------------------
 
+/// تنبيه فوري لطلب مساعدة وارد على مستوى التطبيق بالكامل.
+class IncomingHelpCallAlert {
+  const IncomingHelpCallAlert({
+    required this.request,
+    required this.callerDisplayName,
+  });
+
+  final HelpRequestModel request;
+  final String callerDisplayName;
+}
+
 /// نتيجة طلب المساعدة السريع (لعرضها في الواجهة).
 enum QuickHelpOutcome { noMembers, sent, failed }
 
@@ -420,6 +431,17 @@ class FamilyHelpService extends ChangeNotifier {
   HelpRequestModel? _activeRequest;
   StreamSubscription<HelpRequestModel?>? _requestSub;
   StreamSubscription<List<CloudFamilyMember>>? _membersSub;
+  StreamSubscription<List<HelpRequestModel>>? _globalIncomingRequestsSub;
+  String? _incomingSubscribedFamilyId;
+  List<HelpRequestModel> _latestFamilyRequests = const <HelpRequestModel>[];
+  final Set<String> _handledIncomingRequestIds = <String>{};
+  String? _openIncomingSheetRequestId;
+  IncomingHelpCallAlert? _pendingIncomingCallAlert;
+  final StreamController<IncomingHelpCallAlert> _incomingHelpCallsController =
+      StreamController<IncomingHelpCallAlert>.broadcast();
+  Stream<List<HelpRequestModel>> Function(String familyId)?
+      _incomingRequestsStreamOverride;
+  DateTime Function()? _incomingNowProvider;
   Timer? _timeoutTimer;
   bool _isAvailable = true;
   bool _isLoading = false;
@@ -430,6 +452,145 @@ class FamilyHelpService extends ChangeNotifier {
 
   /// ينتظر اكتمال التهيئة الأولية لـ [load] (مفيد عند فتح التطبيق من إشعار Cold Start).
   Future<void> ensureLoaded() => _loadCompleter.future;
+
+  /// بث فوري لطلبات المساعدة الواردة على مستوى التطبيق بالكامل (مهما كانت الشاشة المفتوحة).
+  Stream<IncomingHelpCallAlert> get incomingHelpCalls =>
+      _incomingHelpCallsController.stream;
+
+  /// هل نافذة استلام المكالمة [IncomingHelpRequestSheet] مفتوحة حالياً؟
+  bool get isIncomingSheetOpen => _openIncomingSheetRequestId != null;
+
+  /// هل نافذة استلام المكالمة مفتوحة حالياً لهذا الطلب تحديداً؟
+  bool isIncomingRequestSheetOpen(String requestId) =>
+      requestId.trim().isNotEmpty &&
+      _openIncomingSheetRequestId == requestId.trim();
+
+  /// هل سبق فتح/معالجة هذا الطلب تلقائياً؟
+  bool hasAutoHandledIncomingRequest(String requestId) =>
+      _handledIncomingRequestIds.contains(requestId.trim());
+
+  /// يسجّل الطلب كمُعالَج تلقائياً لمنع التكرار بين المستمع العالمي ولوحة فرد العائلة وFCM.
+  bool tryMarkIncomingRequestAutoHandled(String requestId) {
+    final clean = requestId.trim();
+    if (clean.isEmpty) return false;
+    if (_openIncomingSheetRequestId == clean) return false;
+    return _handledIncomingRequestIds.add(clean);
+  }
+
+  /// يحجز قفل عرض [IncomingHelpRequestSheet] لمنع فتح النافذة مرتين لنفس الطلب أو تداخل نافذتين.
+  bool tryAcquireIncomingSheetLock(String requestId) {
+    final clean = requestId.trim();
+    if (clean.isEmpty) return true;
+    if (_openIncomingSheetRequestId != null) {
+      debugPrint(
+        '[IncomingCall] Suppressed duplicate sheet for $clean '
+        '(already open: $_openIncomingSheetRequestId)',
+      );
+      return false;
+    }
+    _openIncomingSheetRequestId = clean;
+    _handledIncomingRequestIds.add(clean);
+    return true;
+  }
+
+  /// يحرّر قفل عرض [IncomingHelpRequestSheet] فور إغلاقها.
+  void releaseIncomingSheetLock(String requestId) {
+    final clean = requestId.trim();
+    if (clean.isEmpty || _openIncomingSheetRequestId == clean) {
+      _openIncomingSheetRequestId = null;
+    }
+  }
+
+  /// يستهلك أي تنبيه مكالمة وارد وصل قبل جهوزية الـ Navigator.
+  IncomingHelpCallAlert? takePendingIncomingCallAlert() {
+    final pending = _pendingIncomingCallAlert;
+    _pendingIncomingCallAlert = null;
+    return pending;
+  }
+
+  /// يخزّن تنبيه مكالمة وارد مؤقتاً لحين جهوزية الـ Navigator.
+  void bufferPendingIncomingCallAlert(IncomingHelpCallAlert alert) {
+    _pendingIncomingCallAlert = alert;
+  }
+
+  /// يفعّل الاستماع العالمي اللحظي لطلبات المساعدة الواردة للعائلة النشطة.
+  void startGlobalIncomingCallListener({bool force = false}) {
+    final fid = _familyId?.trim();
+    if (_uid == null || fid == null || fid.isEmpty) return;
+    _subscribeToGlobalIncomingCalls(fid, force: force);
+  }
+
+  /// يتيح حقن بث الطلبات الواردة ومزوّد الوقت لاختبارات المستمع العالمي وإزالة التكرار.
+  @visibleForTesting
+  void configureGlobalIncomingCallTesting({
+    String? uid,
+    String? familyId,
+    bool isAvailable = true,
+    Stream<List<HelpRequestModel>> Function(String familyId)?
+        incomingRequestsStream,
+    DateTime Function()? nowProvider,
+    List<FamilyMember>? cloudMembers,
+    List<FamilyMember>? localMembers,
+  }) {
+    _globalIncomingRequestsSub?.cancel();
+    _globalIncomingRequestsSub = null;
+    _incomingSubscribedFamilyId = null;
+    _latestFamilyRequests = const <HelpRequestModel>[];
+    _handledIncomingRequestIds.clear();
+    _openIncomingSheetRequestId = null;
+    _pendingIncomingCallAlert = null;
+
+    _uid = uid;
+    _familyId = familyId;
+    _isAvailable = isAvailable;
+    _incomingRequestsStreamOverride = incomingRequestsStream;
+    _incomingNowProvider = nowProvider;
+    if (cloudMembers != null) {
+      _cloudMembers = List<FamilyMember>.from(cloudMembers);
+    }
+    if (localMembers != null) {
+      _localMembers = List<FamilyMember>.from(localMembers);
+    }
+
+    if (_uid != null && _familyId != null && _familyId!.isNotEmpty) {
+      _subscribeToGlobalIncomingCalls(_familyId!, force: true);
+    }
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void resetGlobalIncomingCallTesting() {
+    _globalIncomingRequestsSub?.cancel();
+    _globalIncomingRequestsSub = null;
+    _incomingSubscribedFamilyId = null;
+    _latestFamilyRequests = const <HelpRequestModel>[];
+    _handledIncomingRequestIds.clear();
+    _openIncomingSheetRequestId = null;
+    _pendingIncomingCallAlert = null;
+    _incomingRequestsStreamOverride = null;
+    _incomingNowProvider = null;
+    _cloudMembers = <FamilyMember>[];
+    _localMembers = <FamilyMember>[];
+    _uid = null;
+    _familyId = null;
+    _isAvailable = true;
+    notifyListeners();
+  }
+
+  /// يتيح حقن قائمة أعضاء محليين وسحابيين لاختبارات واجهة دائرة العون العائلي.
+  @visibleForTesting
+  void setMembersForTesting({
+    List<FamilyMember> cloudMembers = const <FamilyMember>[],
+    List<FamilyMember> localMembers = const <FamilyMember>[],
+    String? inviteCode,
+  }) {
+    _cloudMembers = List<FamilyMember>.from(cloudMembers);
+    _localMembers = List<FamilyMember>.from(localMembers);
+    if (inviteCode != null) {
+      _inviteCode = inviteCode;
+    }
+    notifyListeners();
+  }
 
   /// خدمة البث المباشر (كاميرا خلفية + صوت ثنائي الاتجاه عبر Agora).
   LiveHelpCallService get callService => _callService ??= LiveHelpCallService();
@@ -532,9 +693,10 @@ class FamilyHelpService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// الاستماع اللحظي لأعضاء الدائرة العائلية في Firestore.
+  /// الاستماع اللحظي لأعضاء الدائرة العائلية وطلبات العون الواردة على مستوى التطبيق بالكامل.
   void _subscribeToFamilyMembers(String familyId, {bool force = false}) {
     if (_uid == null || familyId.trim().isEmpty) return;
+    _subscribeToGlobalIncomingCalls(familyId, force: force);
     if (!force && _subscribedFamilyId == familyId && _membersSub != null) {
       return;
     }
@@ -574,6 +736,115 @@ class FamilyHelpService extends ChangeNotifier {
         debugPrint('FamilyHelpService members stream error: $e');
       },
     );
+  }
+
+  /// الاستماع اللحظي العالمي لطلبات المساعدة (`help_requests`) للعائلة النشطة في Firestore
+  /// بحيث تستقبل شاشة فرد العائلة النداء الطارئ أينما كان داخل التطبيق.
+  void _subscribeToGlobalIncomingCalls(String familyId, {bool force = false}) {
+    final cleanFamilyId = familyId.trim();
+    if (_uid == null || cleanFamilyId.isEmpty) return;
+    if (!force &&
+        _incomingSubscribedFamilyId == cleanFamilyId &&
+        _globalIncomingRequestsSub != null) {
+      return;
+    }
+    _globalIncomingRequestsSub?.cancel();
+    _incomingSubscribedFamilyId = cleanFamilyId;
+    _latestFamilyRequests = const <HelpRequestModel>[];
+
+    try {
+      final stream = _incomingRequestsStreamOverride != null
+          ? _incomingRequestsStreamOverride!(cleanFamilyId)
+          : _repo.streamFamilyHelpCallHistory(cleanFamilyId);
+      _globalIncomingRequestsSub = stream.listen(
+        _handleGlobalFamilyRequestsSnapshot,
+        onError: (Object e) {
+          debugPrint('[IncomingCall] Global help_requests stream error: $e');
+        },
+      );
+    } catch (e) {
+      debugPrint('[IncomingCall] Failed to subscribe globally: $e');
+    }
+  }
+
+  void _handleGlobalFamilyRequestsSnapshot(List<HelpRequestModel> rawRequests) {
+    final requests = List<HelpRequestModel>.from(rawRequests)
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    _latestFamilyRequests = requests;
+
+    // إذا انتهى أو أُلغي طلب سبق فتحه/التعامل معه نُزيل إشعار الرنين فوراً.
+    for (final r in requests) {
+      if (_handledIncomingRequestIds.contains(r.requestId) &&
+          (r.status == HelpRequestStatus.cancelled ||
+              r.status == HelpRequestStatus.ended ||
+              r.status == HelpRequestStatus.timeout ||
+              r.status == HelpRequestStatus.declined)) {
+        unawaited(
+          FcmCallNotificationService.instance
+              .dismissIncomingCallNotification(r.requestId),
+        );
+      }
+    }
+
+    _evaluatePendingIncomingCalls(requests);
+  }
+
+  void _evaluatePendingIncomingCalls(List<HelpRequestModel> requests) {
+    final currentUid = _uid?.trim();
+    if (currentUid == null || currentUid.isEmpty) return;
+    if (!_isAvailable) return;
+    if (isIncomingSheetOpen) return;
+    if (IncomingCallBridge.instance.isNavigatingToCall) return;
+
+    final now = _incomingNowProvider?.call() ?? DateTime.now();
+    final nameMap = _currentMemberNameMap();
+
+    for (final r in requests) {
+      final cleanReqId = r.requestId.trim();
+      if (cleanReqId.isEmpty) continue;
+      if (r.status != HelpRequestStatus.pending) continue;
+      if (now.isAfter(r.expiresAt)) continue;
+      if (r.blindUserId.trim() == currentUid) continue;
+
+      final targetId = r.targetMemberId?.trim() ?? '';
+      if (targetId.isNotEmpty && targetId != currentUid) continue;
+
+      final channel = r.agoraChannelId.trim();
+      if (channel.isNotEmpty &&
+          IncomingCallBridge.instance.activeCallChannel == channel) {
+        continue;
+      }
+
+      if (!tryMarkIncomingRequestAutoHandled(cleanReqId)) continue;
+
+      final callerName = resolveCallPersonName(
+        r,
+        currentUid: currentUid,
+        memberNames: nameMap,
+      );
+      final alert = IncomingHelpCallAlert(
+        request: r,
+        callerDisplayName: callerName,
+      );
+
+      if (_incomingHelpCallsController.hasListener &&
+          !_incomingHelpCallsController.isClosed) {
+        _incomingHelpCallsController.add(alert);
+      } else {
+        _pendingIncomingCallAlert = alert;
+      }
+      break;
+    }
+  }
+
+  Map<String, String> _currentMemberNameMap() {
+    final map = <String, String>{};
+    for (final m in members) {
+      if (m.id.trim().isNotEmpty && m.name.trim().isNotEmpty) {
+        map.putIfAbsent(m.id.trim(), () => m.name.trim());
+      }
+    }
+    return map;
   }
 
   /// ينشئ أو يجلب رمز الدعوة السحابي لعائلة الكفيف ويضمن حفظه في Firestore
@@ -640,6 +911,10 @@ class FamilyHelpService extends ChangeNotifier {
   Future<void> setAvailability(bool available) async {
     _isAvailable = available;
     notifyListeners();
+    if (available && _familyId != null && _familyId!.isNotEmpty) {
+      _subscribeToGlobalIncomingCalls(_familyId!);
+      _evaluatePendingIncomingCalls(_latestFamilyRequests);
+    }
     if (_uid == null) return;
     try {
       await _repo.setAvailability(_uid!, available);
@@ -913,23 +1188,28 @@ class FamilyHelpService extends ChangeNotifier {
         // إرفاق الموقع الجغرافي في الخلفية دون تعطيل بدء الطلب أو المكالمة.
         unawaited(_attachRequestLocationInBackground(request.requestId));
 
-        final customMsg = AppSettings.instance.helpMessage;
-        await _repo.sendPushNotification(
-          targetExternalIds: targets.uids,
-          targetFcmTokens: targets.fcmTokens,
-          title: 'اتصال عون وارد من $_helperName',
-          message: to != null ? '$customMsg (موجه إلى ${to.name})' : customMsg,
-          collapseId: request.requestId,
-          requestId: request.requestId,
-          notificationType: 'incoming_call',
-          callerName: _helperName,
-          agoraChannelId: request.agoraChannelId,
-          channelName: request.agoraChannelId,
-          familyId: _familyId,
-        );
-
         _listenToRequest(request.requestId);
         _startTimeoutTimer(request.requestId);
+
+        final customMsg = AppSettings.instance.helpMessage;
+        // إرسال إشعار FCM عبر Render بالخلفية (بمهلة 45 ثانية + إعادة محاولة)
+        // حتى لا يتوقف انتقال واجهة الكفيف إلى شاشة الانتظار أثناء إيقاظ الخادم البارد.
+        unawaited(
+          _repo.sendPushNotification(
+            targetExternalIds: targets.uids,
+            targetFcmTokens: targets.fcmTokens,
+            title: 'اتصال عون وارد من $_helperName',
+            message: to != null ? '$customMsg (موجه إلى ${to.name})' : customMsg,
+            collapseId: request.requestId,
+            requestId: request.requestId,
+            notificationType: 'incoming_call',
+            status: HelpRequestStatus.pending.name,
+            callerName: _helperName,
+            agoraChannelId: request.agoraChannelId,
+            channelName: request.agoraChannelId,
+            familyId: _familyId,
+          ),
+        );
 
         return const QuickHelpResult(
           QuickHelpOutcome.sent,
@@ -1197,31 +1477,52 @@ class FamilyHelpService extends ChangeNotifier {
       );
 
       if (result != null && _familyId != null) {
-        final others = await _repo.getAvailableFamilyMemberTargets(
-          _familyId!,
-          excludeUid: _uid,
-        );
-        final otherUids = others.uids
-            .where((id) => id != result.acceptedByUserId)
-            .toList();
-        if (otherUids.isNotEmpty) {
-          await _repo.sendPushNotification(
-            targetExternalIds: otherUids,
-            targetFcmTokens: others.fcmTokens,
-            title: 'تم قبول الطلب',
-            message:
-                'تقدم ${result.acceptedByName} لمساعدة أحد أفراد العائلة.',
-            collapseId: requestId,
+        final acceptedFamilyId = _familyId!;
+        unawaited(
+          _notifyOtherHelpersAcceptedInBackground(
+            familyId: acceptedFamilyId,
             requestId: requestId,
-            notificationType: 'help_accepted',
-          );
-        }
+            acceptedByUserId: result.acceptedByUserId,
+            acceptedByName: result.acceptedByName,
+          ),
+        );
       }
 
       return result;
     } catch (e) {
       debugPrint('acceptHelpRequest failed: $e');
       return null;
+    }
+  }
+
+  Future<void> _notifyOtherHelpersAcceptedInBackground({
+    required String familyId,
+    required String requestId,
+    String? acceptedByUserId,
+    String? acceptedByName,
+  }) async {
+    try {
+      final others = await _repo.getAvailableFamilyMemberTargets(
+        familyId,
+        excludeUid: _uid,
+      );
+      final otherUids = others.uids
+          .where((id) => id != acceptedByUserId)
+          .toList();
+      if (otherUids.isNotEmpty && others.fcmTokens.isNotEmpty) {
+        await _repo.sendPushNotification(
+          targetExternalIds: otherUids,
+          targetFcmTokens: others.fcmTokens,
+          title: 'تم قبول الطلب',
+          message: 'تقدم $acceptedByName لمساعدة أحد أفراد العائلة.',
+          collapseId: requestId,
+          requestId: requestId,
+          notificationType: 'help_accepted',
+          status: HelpRequestStatus.accepted.name,
+        );
+      }
+    } catch (e) {
+      debugPrint('acceptHelpRequest notify others skipped: $e');
     }
   }
 
@@ -1398,9 +1699,11 @@ class FamilyHelpService extends ChangeNotifier {
         debugPrint('cancelCurrentRequest status update failed: $e');
       }
       if (targetFamilyId != null && targetFamilyId.isNotEmpty) {
-        await _notifyFamilyRequestCancelledInBackground(
-          requestId: targetId,
-          familyId: targetFamilyId,
+        unawaited(
+          _notifyFamilyRequestCancelledInBackground(
+            requestId: targetId,
+            familyId: targetFamilyId,
+          ),
         );
       }
     }

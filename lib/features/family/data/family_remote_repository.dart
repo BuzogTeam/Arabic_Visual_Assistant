@@ -88,7 +88,10 @@ class FamilyRemoteRepository {
   FamilyRemoteRepository._();
   static final FamilyRemoteRepository instance = FamilyRemoteRepository._();
 
-  final FirebaseFirestore _db = FirebaseFirestore.instance;
+  FirebaseFirestore get _db => FirebaseFirestore.instance;
+
+  DateTime? _lastWarmUpAt;
+  Future<bool>? _inFlightWarmUp;
 
   // -------------------------------------------------------------------------
   // تسجيل المستخدم وحالة التوفر
@@ -1131,62 +1134,221 @@ class FamilyRemoteRepository {
   }
 
   // -------------------------------------------------------------------------
-  // جلب أفراد العائلة المتاحين
+  // جلب أفراد العائلة المتاحين واستخراج رموز fcmToken بأمان
   // -------------------------------------------------------------------------
 
+  /// يستخلص قائمة `uids` و `fcmTokens` الصالحة من مستندات المستخدمين وملفات الأعضاء
+  /// مع تخطي الرموز الفارغة بأمان دون إيقاف العملية، وفلترة التوفر في Dart لتفادي
+  /// مشاكل الفهارس المركبة أو غياب حقل `isAvailable` في Firestore.
+  static ({List<String> uids, List<String> fcmTokens})
+      extractAvailableTargetsFromDocs({
+    required Iterable<String> candidateUids,
+    required Map<String, Map<String, dynamic>> userDocs,
+    Map<String, Map<String, dynamic>> memberProfiles =
+        const <String, Map<String, dynamic>>{},
+    String? excludeUid,
+    String? targetMemberId,
+  }) {
+    final cleanExclude = excludeUid?.trim() ?? '';
+    final cleanTarget = targetMemberId?.trim() ?? '';
+
+    final orderedCandidates = <String>[];
+    final seenCandidates = <String>{};
+    for (final raw in candidateUids) {
+      final id = raw.trim();
+      if (id.isEmpty || id == cleanExclude) continue;
+      if (seenCandidates.add(id)) {
+        orderedCandidates.add(id);
+      }
+    }
+
+    final uids = <String>[];
+    final fcmTokens = <String>[];
+    final seenTokens = <String>{};
+
+    for (final uid in orderedCandidates) {
+      final userData = userDocs[uid] ?? const <String, dynamic>{};
+      final profileData = memberProfiles[uid] ?? const <String, dynamic>{};
+
+      final profileStatus = (profileData['status'] as String?)?.trim();
+      final userStatus = (userData['status'] as String?)?.trim();
+      if (profileStatus == 'removed' ||
+          profileStatus == 'declined' ||
+          userStatus == 'removed' ||
+          userStatus == 'declined') {
+        continue;
+      }
+
+      if (cleanTarget.isEmpty) {
+        final available = (userData['isAvailable'] as bool?) ??
+            (profileData['isAvailable'] as bool?) ??
+            true;
+        if (!available) continue;
+      }
+
+      uids.add(uid);
+
+      final rawToken = (userData['fcmToken'] ??
+              userData['fcm_token'] ??
+              profileData['fcmToken'] ??
+              profileData['fcm_token'])
+          ?.toString()
+          .trim();
+      if (rawToken != null &&
+          rawToken.isNotEmpty &&
+          seenTokens.add(rawToken)) {
+        fcmTokens.add(rawToken);
+      }
+    }
+
+    if (cleanTarget.isNotEmpty && !uids.contains(cleanTarget)) {
+      uids.add(cleanTarget);
+    }
+
+    return (uids: uids, fcmTokens: fcmTokens);
+  }
+
   /// أُرجع قائمة `uid` و `fcmToken` للأفراد المتاحين في الدائرة.
+  ///
+  /// يجمع الأعضاء بدقة من `families/{familyId}` (`members` و `memberProfiles`)
+  /// وكذلك من مجموعة `users` المطابقة لـ `activeFamilyId` أو `familyId`،
+  /// ثم يقرأ `fcmToken` من `users/{uid}` مع تخطي الرموز الفارغة بأمان.
   Future<({List<String> uids, List<String> fcmTokens})>
       getAvailableFamilyMemberTargets(
     String familyId, {
     String? excludeUid,
     String? targetMemberId,
   }) async {
-    final List<String> candidateUids;
-    if (targetMemberId != null) {
-      candidateUids = <String>[targetMemberId];
-    } else {
-      final familySnap = await _db.collection('families').doc(familyId).get();
-      if (!familySnap.exists) {
-        return (uids: const <String>[], fcmTokens: const <String>[]);
-      }
-      final allMembers =
-          List<String>.from(familySnap.data()?['members'] ?? <String>[]);
-      if (excludeUid != null) allMembers.remove(excludeUid);
-      if (allMembers.isEmpty) {
-        return (uids: const <String>[], fcmTokens: const <String>[]);
-      }
-      candidateUids = allMembers;
-    }
+    final cleanFamilyId = familyId.trim();
+    final cleanExclude = excludeUid?.trim();
+    final cleanTarget = targetMemberId?.trim();
 
-    final uids = <String>[];
-    final fcmTokens = <String>[];
-    for (var i = 0; i < candidateUids.length; i += 30) {
-      final chunk = candidateUids.sublist(
-        i,
-        i + 30 > candidateUids.length ? candidateUids.length : i + 30,
-      );
-      Query<Map<String, dynamic>> query = _db
-          .collection('users')
-          .where(FieldPath.documentId, whereIn: chunk);
-      if (targetMemberId == null) {
-        query = query.where('isAvailable', isEqualTo: true);
+    final candidateUids = <String>{};
+    final userDocs = <String, Map<String, dynamic>>{};
+    final memberProfiles = <String, Map<String, dynamic>>{};
+
+    if (cleanTarget != null && cleanTarget.isNotEmpty) {
+      candidateUids.add(cleanTarget);
+    } else if (cleanFamilyId.isNotEmpty) {
+      try {
+        final familySnap =
+            await _db.collection('families').doc(cleanFamilyId).get();
+        if (familySnap.exists && familySnap.data() != null) {
+          final data = familySnap.data()!;
+          final rawMembers =
+              List<String>.from(data['members'] ?? const <String>[]);
+          for (final id in rawMembers) {
+            final clean = id.trim();
+            if (clean.isNotEmpty) candidateUids.add(clean);
+          }
+
+          final blindOwnerId = (data['blindUserId'] as String?)?.trim() ?? '';
+          if (blindOwnerId.isNotEmpty) {
+            candidateUids.add(blindOwnerId);
+          }
+
+          final profilesRaw = data['memberProfiles'];
+          if (profilesRaw is Map) {
+            profilesRaw.forEach((key, value) {
+              final uid = key.toString().trim();
+              if (uid.isEmpty || value is! Map) return;
+              final profile = Map<String, dynamic>.from(value);
+              memberProfiles[uid] = profile;
+              final status = (profile['status'] as String?)?.trim();
+              if (status != 'removed' && status != 'declined') {
+                candidateUids.add(uid);
+              }
+            });
+          }
+        }
+      } catch (e) {
+        debugPrint(
+          '[FCM] Failed reading families/$cleanFamilyId during target lookup: $e',
+        );
       }
-      final usersSnap = await query.get();
-      for (final doc in usersSnap.docs) {
-        uids.add(doc.id);
-        final data = doc.data();
-        final token = (data['fcmToken'] as String?)?.trim();
-        if (token != null && token.isNotEmpty) {
-          fcmTokens.add(token);
+
+      // استعلام تكميلي للأعضاء المرتبطين عبر activeFamilyId أو familyId في users/{uid}
+      // حتى لا يُفقد أي عضو قبل مزامنة مصفوفة members.
+      for (final field in const <String>['activeFamilyId', 'familyId']) {
+        try {
+          final linkedUsers = await _db
+              .collection('users')
+              .where(field, isEqualTo: cleanFamilyId)
+              .get();
+          for (final doc in linkedUsers.docs) {
+            candidateUids.add(doc.id);
+            userDocs[doc.id] = doc.data();
+          }
+        } catch (e) {
+          debugPrint(
+            '[FCM] Supplemental users.$field lookup skipped for $cleanFamilyId: $e',
+          );
         }
       }
     }
 
-    if (targetMemberId != null && uids.isEmpty) {
-      uids.add(targetMemberId);
+    if (cleanExclude != null && cleanExclude.isNotEmpty) {
+      candidateUids.remove(cleanExclude);
     }
 
-    return (uids: uids, fcmTokens: fcmTokens);
+    if (candidateUids.isEmpty) {
+      return (uids: const <String>[], fcmTokens: const <String>[]);
+    }
+
+    // قراءة مستندات users/{uid} الناقصة لاستخلاص fcmToken وحالة التوفر بدقة.
+    final missingUids =
+        candidateUids.where((uid) => !userDocs.containsKey(uid)).toList();
+
+    for (var i = 0; i < missingUids.length; i += 30) {
+      final chunk = missingUids.sublist(
+        i,
+        i + 30 > missingUids.length ? missingUids.length : i + 30,
+      );
+      try {
+        if (chunk.length == 1) {
+          final doc = await _db.collection('users').doc(chunk.first).get();
+          if (doc.exists && doc.data() != null) {
+            userDocs[doc.id] = doc.data()!;
+          }
+        } else {
+          final usersSnap = await _db
+              .collection('users')
+              .where(FieldPath.documentId, whereIn: chunk)
+              .get();
+          for (final doc in usersSnap.docs) {
+            userDocs[doc.id] = doc.data();
+          }
+        }
+      } catch (e) {
+        debugPrint('[FCM] Batch users lookup failed, falling back per-doc: $e');
+        for (final uid in chunk) {
+          try {
+            final doc = await _db.collection('users').doc(uid).get();
+            if (doc.exists && doc.data() != null) {
+              userDocs[doc.id] = doc.data()!;
+            }
+          } catch (docErr) {
+            debugPrint('[FCM] Per-doc users/$uid lookup skipped: $docErr');
+          }
+        }
+      }
+    }
+
+    final resolved = extractAvailableTargetsFromDocs(
+      candidateUids: candidateUids,
+      userDocs: userDocs,
+      memberProfiles: memberProfiles,
+      excludeUid: cleanExclude,
+      targetMemberId: cleanTarget,
+    );
+
+    debugPrint(
+      '[FCM] Resolved targets for family=$cleanFamilyId '
+      '(candidates=${candidateUids.length}, uids=${resolved.uids.length}, '
+      'tokens=${resolved.fcmTokens.length})',
+    );
+
+    return resolved;
   }
 
   /// أُرجع قائمة `uid` للأفراد المتاحين (مع استبعاد [excludeUid] — عادةً الكفيف).
@@ -1213,8 +1375,106 @@ class FamilyRemoteRepository {
     defaultValue: ApiKeys.pushDispatchUrl,
   );
 
+  /// رابط نقطة إيقاظ الخادم (`GET /health`) على Render لتفادي التأخير البارد (Cold Start).
+  static const String defaultPushHealthUrl = ApiKeys.pushHealthUrl;
+
+  /// مهلة إرسال الإشعار عبر Render (45 ثانية لتجاوز الإقلاع البارد للخطة المجانية).
+  static const Duration pushDispatchTimeout = Duration(seconds: 45);
+
+  /// إجمالي محاولات الإرسال (محاولة أساسية + إعادة محاولة تلقائية واحدة عند timeout أو 5xx).
+  static const int pushDispatchMaxAttempts = 2;
+
   /// هل رابط نقطة إرسال إشعارات FCM مضبوط وجاهز؟
   bool get isPushDispatchConfigured => defaultPushDispatchUrl.trim().isNotEmpty;
+
+  /// يشتق رابط `/health` من رابط `/send-push` أو يعيد الرابط الافتراضي.
+  static String resolvePushHealthUrl([String? pushDispatchUrl]) {
+    final raw = (pushDispatchUrl ?? defaultPushDispatchUrl).trim();
+    if (raw.isEmpty) return defaultPushHealthUrl;
+    final parsed = Uri.tryParse(raw);
+    if (parsed == null || !parsed.hasScheme || parsed.host.isEmpty) {
+      return defaultPushHealthUrl;
+    }
+    return Uri(
+      scheme: parsed.scheme,
+      userInfo: parsed.userInfo,
+      host: parsed.host,
+      port: parsed.hasPort ? parsed.port : null,
+      path: '/health',
+    ).toString();
+  }
+
+  @visibleForTesting
+  void resetWarmUpStateForTesting() {
+    _lastWarmUpAt = null;
+    _inFlightWarmUp = null;
+  }
+
+  /// إيقاظ خفيف غير حاجب لخادم Render (`GET /health`) عند بدء التطبيق أو فتح شاشة العون العائلي
+  /// بحيث يكون الخادم مستيقظاً وجاهزاً قبل أي نداء استغاثة طارئ.
+  Future<bool> warmUpPushServer({
+    http.Client? httpClient,
+    String? healthUrlOverride,
+    Duration timeout = const Duration(seconds: 25),
+    Duration minInterval = const Duration(seconds: 60),
+    bool force = false,
+  }) {
+    if (!force && _inFlightWarmUp != null) {
+      return _inFlightWarmUp!;
+    }
+    if (!force &&
+        _lastWarmUpAt != null &&
+        DateTime.now().difference(_lastWarmUpAt!) < minInterval) {
+      return Future<bool>.value(true);
+    }
+
+    final future = _performWarmUpPing(
+      httpClient: httpClient,
+      healthUrlOverride: healthUrlOverride,
+      timeout: timeout,
+    );
+    _inFlightWarmUp = future.whenComplete(() {
+      if (identical(_inFlightWarmUp, future)) {
+        _inFlightWarmUp = null;
+      }
+    });
+    return _inFlightWarmUp!;
+  }
+
+  Future<bool> _performWarmUpPing({
+    http.Client? httpClient,
+    String? healthUrlOverride,
+    required Duration timeout,
+  }) async {
+    final effectiveUrl =
+        (healthUrlOverride ?? resolvePushHealthUrl()).trim();
+    if (effectiveUrl.isEmpty) return false;
+
+    try {
+      final uri = Uri.parse(effectiveUrl);
+      final response = await (httpClient != null
+              ? httpClient.get(
+                  uri,
+                  headers: const <String, String>{'Accept': 'application/json'},
+                )
+              : http.get(
+                  uri,
+                  headers: const <String, String>{'Accept': 'application/json'},
+                ))
+          .timeout(timeout);
+      final ok = response.statusCode >= 200 && response.statusCode < 300;
+      if (ok) {
+        _lastWarmUpAt = DateTime.now();
+      }
+      debugPrint(
+        '[FCM] Render warm-up GET $effectiveUrl -> ${response.statusCode}',
+      );
+      return ok;
+    } catch (e) {
+      debugPrint('[FCM] Render warm-up ping skipped ($effectiveUrl): $e');
+      return false;
+    }
+  }
 
   /// يحدد معرّف قناة إشعارات أندرويد المناسبة لكل نوع تنبيه حتى لا ترنّ الإلغاءات كنغمة مكالمة واردة.
   static String resolveAndroidChannelIdForType(String notificationType) {
@@ -1233,8 +1493,49 @@ class FamilyRemoteRepository {
     }
   }
 
-  /// يبني جسم طلب JSON عالي الأولوية (Data-Only) المتوافق مع نقطة Render `POST /send-push`
-  /// بدون إرسال كائن `notification` علوي يسبب ازدواج الإشعار مع المعالج الخلفي في أندرويد.
+  /// يحدد قيمة `status` القياسية المرافقة لنوع الإشعار في حمولة `data`.
+  static String resolveStatusForType(String notificationType) {
+    switch (notificationType.trim().toLowerCase()) {
+      case 'incoming_call':
+      case 'help_request':
+      case 'ringing':
+      case 'incoming':
+        return HelpRequestStatus.pending.name;
+      case 'call_active':
+      case 'active':
+      case 'connected':
+        return HelpRequestStatus.connected.name;
+      case 'call_cancelled':
+      case 'help_cancelled':
+      case 'cancelled':
+      case 'canceled':
+        return HelpRequestStatus.cancelled.name;
+      case 'call_ended':
+      case 'help_ended':
+      case 'ended':
+        return HelpRequestStatus.ended.name;
+      case 'call_missed':
+      case 'help_missed':
+      case 'missed':
+      case 'timeout':
+      case 'call_timeout':
+        return HelpRequestStatus.timeout.name;
+      case 'help_accepted':
+      case 'accepted_by_other':
+        return HelpRequestStatus.accepted.name;
+      case 'location_share':
+      case 'location_shared':
+      case 'shared_location':
+        return 'location_shared';
+      default:
+        return notificationType.trim();
+    }
+  }
+
+  /// يبني جسم طلب JSON عالي الأولوية المتوافق مع نقطة Render `POST /send-push`
+  /// بحيث يرسل كلاً من `data` و `notification: { title, body }` لإيقاظ أجهزة أندرويد
+  /// المغلقة تماماً (Terminated) أو المقيّدة بالبطارية، مع الحفاظ على معرّفات حتمية
+  /// داخل [FcmCallNotificationService] لمنع تكرار الإشعارات.
   static Map<String, dynamic> buildPushDispatchBody({
     required List<String> targetExternalIds,
     required List<String> targetFcmTokens,
@@ -1243,6 +1544,7 @@ class FamilyRemoteRepository {
     required String collapseId,
     required String requestId,
     String notificationType = 'incoming_call',
+    String? status,
     String? callerName,
     String? agoraChannelId,
     String? channelName,
@@ -1256,11 +1558,15 @@ class FamilyRemoteRepository {
         .toList();
     final resolvedChannelName = (channelName ?? agoraChannelId)?.trim();
     final androidChannelId = resolveAndroidChannelIdForType(notificationType);
+    final resolvedStatus = (status != null && status.trim().isNotEmpty)
+        ? status.trim()
+        : resolveStatusForType(notificationType);
 
     final dataPayload = <String, String>{
-      'requestId': requestId,
       'type': notificationType,
+      'status': resolvedStatus,
       'callState': notificationType,
+      'requestId': requestId,
       'android_channel_id': androidChannelId,
       'title': title,
       'body': message,
@@ -1284,16 +1590,18 @@ class FamilyRemoteRepository {
       'android_channel_id': androidChannelId,
       'priority': 'high',
       'ttl': 45,
-      'dataOnly': true,
+      'notification': <String, String>{
+        'title': title,
+        'body': message,
+      },
       'data': dataPayload,
     };
   }
 
-  /// يُرسل إشعار FCM عالي الأولوية (Data-Only Wake-Up) عبر نقطة Render `POST /send-push`.
+  /// يُرسل إشعار FCM عالي الأولوية (Data + Notification Wake-Up) عبر نقطة Render `POST /send-push`.
   ///
-  /// يقرأ رموز `fcmToken` من `users/{uid}` ويرسلها كرسالة بيانات عالية الأولوية حتى يتولى
-  /// `@pragma('vm:entry-point') firebaseMessagingBackgroundHandler` عرض الإشعار المحلي المخصص
-  /// دون تكرار أو ازدواج في شريط الإشعارات.
+  /// يعتمد مهلة 45 ثانية مع إعادة محاولة تلقائية واحدة عند انتهاء المهلة أو أخطاء 5xx
+  /// لتجاوز الإقلاع البارد لخادم Render المجاني وضمان وصول الإشعار حتى عند إغلاق التطبيق تماماً.
   Future<void> sendPushNotification({
     required List<String> targetExternalIds,
     List<String> targetFcmTokens = const <String>[],
@@ -1302,6 +1610,7 @@ class FamilyRemoteRepository {
     required String collapseId,
     required String requestId,
     String notificationType = 'incoming_call',
+    String? status,
     String? callerName,
     String? agoraChannelId,
     String? channelName,
@@ -1309,6 +1618,8 @@ class FamilyRemoteRepository {
     Map<String, String>? extraData,
     http.Client? httpClient,
     String? dispatchUrlOverride,
+    Duration? timeoutOverride,
+    Duration retryDelay = const Duration(milliseconds: 900),
   }) async {
     final cleanTokens = targetFcmTokens
         .map((t) => t.trim())
@@ -1341,6 +1652,7 @@ class FamilyRemoteRepository {
       collapseId: collapseId,
       requestId: requestId,
       notificationType: notificationType,
+      status: status,
       callerName: callerName,
       agoraChannelId: agoraChannelId,
       channelName: channelName,
@@ -1349,8 +1661,9 @@ class FamilyRemoteRepository {
     );
     final encodedBody = jsonEncode(bodyMap);
     final uri = Uri.parse(effectiveUrl);
+    final effectiveTimeout = timeoutOverride ?? pushDispatchTimeout;
 
-    for (var attempt = 1; attempt <= 2; attempt++) {
+    for (var attempt = 1; attempt <= pushDispatchMaxAttempts; attempt++) {
       try {
         final response = await (httpClient != null
                 ? httpClient.post(
@@ -1367,11 +1680,12 @@ class FamilyRemoteRepository {
                     },
                     body: encodedBody,
                   ))
-            .timeout(const Duration(seconds: 15));
+            .timeout(effectiveTimeout);
         if (response.statusCode >= 200 && response.statusCode < 300) {
+          _lastWarmUpAt = DateTime.now();
           debugPrint(
             '[FCM] Server push dispatch sent (${response.statusCode}, '
-            'tokens=${cleanTokens.length}, type=$notificationType)',
+            'attempt=$attempt, tokens=${cleanTokens.length}, type=$notificationType)',
           );
           return;
         }
@@ -1382,12 +1696,17 @@ class FamilyRemoteRepository {
           '[FCM] Server push dispatch error (${response.statusCode}, attempt=$attempt): '
           '${response.body}',
         );
-        if (!isTransient || attempt >= 2) return;
+        if (!isTransient || attempt >= pushDispatchMaxAttempts) return;
       } catch (e) {
-        debugPrint('[FCM] Server push dispatch failed (attempt=$attempt): $e');
-        if (attempt >= 2) return;
+        debugPrint(
+          '[FCM] Server push dispatch failed '
+          '(attempt=$attempt/$pushDispatchMaxAttempts, timeout=${effectiveTimeout.inSeconds}s): $e',
+        );
+        if (attempt >= pushDispatchMaxAttempts) return;
       }
-      await Future<void>.delayed(const Duration(milliseconds: 900));
+      if (retryDelay > Duration.zero) {
+        await Future<void>.delayed(retryDelay);
+      }
     }
   }
 

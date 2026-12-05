@@ -9,4 +9,6 @@ class ApiKeys {
       'https://baseer-agora-token.onrender.com/api/token';
   static const String pushDispatchUrl =
       'https://baseer-agora-token.onrender.com/send-push';
+  static const String pushHealthUrl =
+      'https://baseer-agora-token.onrender.com/health';
 }

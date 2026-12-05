@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../core/app_contracts.dart';
 import '../../../core/services/family_help_service.dart';
@@ -46,13 +47,16 @@ class _FamilyHelperDashboardScreenState
   final FamilyHelpService _service = FamilyHelpService.instance;
   final TtsHapticService _tts = TtsHapticService.instance;
 
-  final Set<String> _autoOpenedRequestIds = <String>{};
+  static const String _kDismissedLocationsPrefix =
+      'helper_dismissed_location_ids_';
+
   final Set<String> _seenLocationIds = <String>{};
+  final Set<String> _dismissedLocationIds = <String>{};
   final Set<String> _deletingHistoryIds = <String>{};
   bool _clearingHistory = false;
   bool _locationsSeeded = false;
   String? _streamFamilyId;
-  bool _isSheetOpen = false;
+  Timer? _locationFreshnessTimer;
   Stream<List<HelpRequestModel>>? _requestsStream;
   Stream<List<SharedLocationModel>>? _locationsStream;
   StreamSubscription<Map<String, String>>? _memberNamesSub;
@@ -143,6 +147,15 @@ class _FamilyHelperDashboardScreenState
     super.initState();
     _syncStreams(_effectiveFamilyId, force: true);
     _service.addListener(_onServiceChanged);
+    unawaited(FamilyRemoteRepository.instance.warmUpPushServer());
+    if (widget.nowOverride == null) {
+      _locationFreshnessTimer = Timer.periodic(
+        const Duration(minutes: 1),
+        (_) {
+          if (mounted) setState(() {});
+        },
+      );
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _tts.speak(
@@ -151,6 +164,53 @@ class _FamilyHelperDashboardScreenState
             : 'لوحة فرد العائلة. أنت غير متاح حالياً.',
       );
     });
+  }
+
+  Future<void> _loadDismissedLocations(String? familyId) async {
+    if (widget.sharedLocationsStreamOverride != null) return;
+    final cleanId = familyId?.trim() ?? '';
+    if (cleanId.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final saved = prefs.getStringList('$_kDismissedLocationsPrefix$cleanId');
+      if (!mounted || saved == null) return;
+      setState(() {
+        _dismissedLocationIds
+          ..clear()
+          ..addAll(saved);
+      });
+    } catch (e) {
+      debugPrint('Failed loading dismissed location IDs: $e');
+    }
+  }
+
+  Future<void> _persistDismissedLocations(String? familyId) async {
+    if (widget.sharedLocationsStreamOverride != null) return;
+    final cleanId = familyId?.trim() ?? '';
+    if (cleanId.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final list = _dismissedLocationIds.toList();
+      final capped = list.length > 50 ? list.sublist(list.length - 50) : list;
+      await prefs.setStringList('$_kDismissedLocationsPrefix$cleanId', capped);
+    } catch (e) {
+      debugPrint('Failed saving dismissed location IDs: $e');
+    }
+  }
+
+  void _dismissLocationCard(SharedLocationModel location) {
+    final id = location.locationId.trim();
+    if (id.isEmpty) return;
+    setState(() => _dismissedLocationIds.add(id));
+    unawaited(_persistDismissedLocations(_effectiveFamilyId));
+    _tts.feedback('تم إخفاء بطاقة الموقع.', kind: HapticKind.tap);
+  }
+
+  void _restoreDismissedLocations() {
+    if (_dismissedLocationIds.isEmpty) return;
+    setState(() => _dismissedLocationIds.clear());
+    unawaited(_persistDismissedLocations(_effectiveFamilyId));
+    _tts.feedback('تم إظهار آخر موقع معروف.', kind: HapticKind.tap);
   }
 
   void _onServiceChanged() {
@@ -168,6 +228,8 @@ class _FamilyHelperDashboardScreenState
 
   @override
   void dispose() {
+    _locationFreshnessTimer?.cancel();
+    _locationFreshnessTimer = null;
     _service.removeListener(_onServiceChanged);
     _memberNamesSub?.cancel();
     super.dispose();
@@ -184,7 +246,9 @@ class _FamilyHelperDashboardScreenState
     _streamFamilyId = cleanId;
     _locationsSeeded = false;
     _seenLocationIds.clear();
+    _dismissedLocationIds.clear();
     _memberNamesSub?.cancel();
+    unawaited(_loadDismissedLocations(cleanId));
 
     if (cleanId == null || cleanId.isEmpty) {
       _requestsStream = widget.helpHistoryStreamOverride;
@@ -326,17 +390,12 @@ class _FamilyHelperDashboardScreenState
     HelpRequestModel request, {
     required String callerDisplayName,
   }) async {
-    if (_isSheetOpen || !mounted) return;
-    _isSheetOpen = true;
-    try {
-      await IncomingHelpRequestSheet.show(
-        context,
-        request: request,
-        blindUserName: callerDisplayName,
-      );
-    } finally {
-      _isSheetOpen = false;
-    }
+    if (!mounted || _service.isIncomingSheetOpen) return;
+    await IncomingHelpRequestSheet.show(
+      context,
+      request: request,
+      blindUserName: callerDisplayName,
+    );
   }
 
   @override
@@ -534,6 +593,12 @@ class _FamilyHelperDashboardScreenState
 
                       _handleLocationSnapshot(locations);
 
+                      final visibleLocations = locations
+                          .where(
+                            (l) => !_dismissedLocationIds.contains(l.locationId),
+                          )
+                          .toList();
+
                       if (locations.isEmpty) {
                         return const FamilyEmptyCard(
                           icon: Icons.location_off_outlined,
@@ -543,15 +608,35 @@ class _FamilyHelperDashboardScreenState
                         );
                       }
 
-                      final latest = locations.first;
-                      final recentOlder = locations.skip(1).take(2).toList();
+                      if (visibleLocations.isEmpty) {
+                        return FamilyEmptyCard(
+                          icon: Icons.visibility_off_outlined,
+                          title: 'تم إخفاء بطاقة الموقع السابقة',
+                          subtitle:
+                              'سيظهر أي موقع جغرافي جديد يُشارك من عائلتك هنا تلقائياً.',
+                          action: FamilyActionButton(
+                            icon: Icons.history_rounded,
+                            label: 'إظهار آخر موقع معروف',
+                            hint: 'يعيد عرض بطاقات المواقع التي تم إخفاؤها',
+                            tone: FamilyButtonTone.secondary,
+                            minHeight: FamilyDesign.secondaryButtonHeight,
+                            onPressed: _restoreDismissedLocations,
+                          ),
+                        );
+                      }
+
+                      final latest = visibleLocations.first;
+                      final recentOlder =
+                          visibleLocations.skip(1).take(2).toList();
                       return Column(
                         children: [
                           SharedLocationCard(
                             key: ValueKey<String>(latest.locationId),
                             location: latest,
                             isLatest: true,
+                            nowOverride: widget.nowOverride,
                             onOpenMaps: widget.onOpenMapsOverride,
+                            onDismiss: () => _dismissLocationCard(latest),
                           ),
                           for (final older in recentOlder) ...[
                             const SizedBox(height: FamilyDesign.itemGap),
@@ -559,7 +644,9 @@ class _FamilyHelperDashboardScreenState
                               key: ValueKey<String>(older.locationId),
                               location: older,
                               isLatest: false,
+                              nowOverride: widget.nowOverride,
                               onOpenMaps: widget.onOpenMapsOverride,
+                              onDismiss: () => _dismissLocationCard(older),
                             ),
                           ],
                         ],
@@ -579,22 +666,28 @@ class _FamilyHelperDashboardScreenState
                         snapshot.data ?? const <HelpRequestModel>[],
                       )..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
-                      // فتح حوار الاستلام تلقائياً عند وجود طلب جديد قيد الانتظار وغير منتهي المهلة
-                      if (available && !_isSheetOpen) {
+                      // عند استخدام بث مُحقون (مثل الاختبارات) أو كبديل متزامن مع المستمع العالمي:
+                      // نستخدم نفس آلية منع التكرار المركزية في FamilyHelpService حتى لا تُفتح النافذة مرتين أبداً.
+                      if (available && !_service.isIncomingSheetOpen) {
                         final now = widget.nowOverride ?? DateTime.now();
                         for (final r in requests) {
+                          final targetId = r.targetMemberId?.trim() ?? '';
+                          final isForMe = targetId.isEmpty ||
+                              targetId == (_service.uid?.trim() ?? '');
                           if (r.status == HelpRequestStatus.pending &&
                               !now.isAfter(r.expiresAt) &&
                               r.blindUserId != _service.uid &&
-                              !_autoOpenedRequestIds.contains(r.requestId)) {
-                            _autoOpenedRequestIds.add(r.requestId);
+                              isForMe &&
+                              _service.tryMarkIncomingRequestAutoHandled(
+                                r.requestId,
+                              )) {
                             final callerDisplayName = resolveCallPersonName(
                               r,
                               currentUid: _service.uid,
                               memberNames: nameMap,
                             );
                             WidgetsBinding.instance.addPostFrameCallback((_) {
-                              if (mounted) {
+                              if (mounted && !_service.isIncomingSheetOpen) {
                                 _openRequestSheet(
                                   r,
                                   callerDisplayName: callerDisplayName,

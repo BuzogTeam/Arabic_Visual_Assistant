@@ -9,6 +9,7 @@ import '../../../core/services/tts_haptic_service.dart';
 import '../../../core/widgets/voice_command_scope.dart';
 import '../../../services/voice_command_router.dart';
 import '../../../theme/app_theme.dart';
+import '../data/family_remote_repository.dart';
 import 'family_helper_dashboard_screen.dart';
 import 'help_call_history_screen.dart';
 import 'waiting_for_family_screen.dart';
@@ -37,15 +38,22 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
   final TtsHapticService _tts = TtsHapticService.instance;
 
   bool _sending = false;
-  String _status = '';
-  bool _statusIsError = false;
-  bool _statusIsSuccess = false;
+  Timer? _snackBarDismissTimer;
+
+  @override
+  void dispose() {
+    _snackBarDismissTimer?.cancel();
+    _snackBarDismissTimer = null;
+    super.dispose();
+  }
 
   @override
   void initState() {
     super.initState();
     // ضمان حفظ رمز الدعوة في Firestore وتشغيل البث اللحظي لأعضاء الدائرة فور فتح الشاشة.
     unawaited(_service.ensureCloudInviteCode());
+    // إيقاظ خفيف غير حاجب لخادم Render المجاني قبل إرسال أي نداء طوارئ.
+    unawaited(FamilyRemoteRepository.instance.warmUpPushServer());
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       if (widget.autoSendHelp) {
@@ -70,29 +78,98 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
     });
   }
 
+  /// يعرض رسالة حالة أو تأكيد أو خطأ عائمة تختفي تلقائياً بعد 4 ثوانٍ مع إمكانية الإغلاق اليدوي.
+  void _showFeedbackSnackBar(
+    String message, {
+    bool isError = false,
+    bool isSuccess = false,
+  }) {
+    final trimmed = message.trim();
+    if (trimmed.isEmpty || !mounted) return;
+
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
+    final accentColor = isError
+        ? (theme.brightness == Brightness.light
+            ? BasiraBrandColors.lightDangerText
+            : scheme.error)
+        : isSuccess
+            ? extras.success
+            : scheme.primary;
+    final icon = isError
+        ? Icons.error_outline_rounded
+        : isSuccess
+            ? Icons.check_circle_outline_rounded
+            : Icons.info_outline_rounded;
+
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (messenger == null) return;
+    _snackBarDismissTimer?.cancel();
+    messenger.hideCurrentSnackBar();
+    final controller = messenger.showSnackBar(
+      SnackBar(
+        behavior: SnackBarBehavior.floating,
+        duration: const Duration(seconds: 4),
+        dismissDirection: DismissDirection.horizontal,
+        showCloseIcon: true,
+        closeIconColor: scheme.onSurface,
+        backgroundColor: scheme.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: BorderSide(
+            color: accentColor,
+            width: extras.interactiveBorderWidth,
+          ),
+        ),
+        margin: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        content: Row(
+          children: [
+            ExcludeSemantics(
+              child: Icon(icon, color: accentColor, size: 22),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                trimmed,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: scheme.onSurface,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    // يضمن الإخفاء التلقائي بعد 4 ثوانٍ حتى عند تفعيل قارئ الشاشة TalkBack
+    // مع بقاء زر الإغلاق اليدوي والسحب متاحَين في أي لحظة.
+    _snackBarDismissTimer = Timer(const Duration(seconds: 4), () {
+      if (mounted) {
+        controller.close();
+      }
+    });
+  }
+
   Future<void> _requestGeneralHelp() => _sendHelpRequest();
 
   /// أمر "أرسل موقعي": جلب الموقع الجغرافي الحقيقي وانتظار حفظه في Firestore قبل إعلان النجاح.
   Future<void> _sendMyLocation() async {
     if (_sending) return;
-    setState(() {
-      _sending = true;
-      _statusIsError = false;
-      _statusIsSuccess = false;
-      _status = 'جارٍ تحديد موقعك الجغرافي وحفظه لعائلتك…';
-    });
+    setState(() => _sending = true);
+    _showFeedbackSnackBar('جارٍ تحديد موقعك الجغرافي وحفظه لعائلتك…');
     unawaited(_tts.speak('جارٍ تحديد موقعك الحالي لإرساله إلى العائلة.'));
 
     final result = await _service.sendMyLocation();
     if (!mounted) return;
 
     final isSuccess = result.outcome == QuickHelpOutcome.sent;
-    setState(() {
-      _sending = false;
-      _status = result.message;
-      _statusIsError = !isSuccess;
-      _statusIsSuccess = isSuccess;
-    });
+    setState(() => _sending = false);
+    _showFeedbackSnackBar(
+      result.message,
+      isSuccess: isSuccess,
+      isError: !isSuccess,
+    );
 
     await _tts.feedback(
       result.message,
@@ -104,10 +181,9 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
   Future<void> _callFirstMember() async {
     final members = _service.members;
     if (members.isEmpty) {
-      _tts.feedback(
-        'لا يوجد أفراد في دائرة العائلة. أضف فرداً أولاً.',
-        kind: HapticKind.warning,
-      );
+      const msg = 'لا يوجد أفراد في دائرة العائلة. أضف فرداً أولاً.';
+      _showFeedbackSnackBar(msg, isError: true);
+      _tts.feedback(msg, kind: HapticKind.warning);
       return;
     }
     final member = members.first;
@@ -115,8 +191,10 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
     await _tts.speakAndWait('جارٍ الاتصال بـ ${member.name}',
         timeout: const Duration(seconds: 6));
     final ok = await _service.callMember(member);
-    if (!ok) {
-      _tts.feedback('تعذر إجراء الاتصال.', kind: HapticKind.warning);
+    if (!ok && mounted) {
+      const msg = 'تعذر إجراء الاتصال.';
+      _showFeedbackSnackBar(msg, isError: true);
+      _tts.feedback(msg, kind: HapticKind.warning);
     }
   }
 
@@ -125,27 +203,21 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
 
   Future<void> _sendHelpRequest({FamilyMember? target}) async {
     if (_sending) return;
-    setState(() {
-      _sending = true;
-      _statusIsError = false;
-      _statusIsSuccess = false;
-      _status = target == null
+    setState(() => _sending = true);
+    _showFeedbackSnackBar(
+      target == null
           ? 'جارٍ إرسال طلب مساعدة عامة إلى العائلة…'
-          : 'جارٍ إرسال طلب مساعدة مباشر إلى ${target.name}…';
-    });
+          : 'جارٍ إرسال طلب مساعدة مباشر إلى ${target.name}…',
+    );
 
     final result = await _service.sendQuickHelp(to: target);
     if (!mounted) return;
 
-    setState(() {
-      _sending = false;
-      _status = result.message;
-      _statusIsError = result.outcome != QuickHelpOutcome.sent;
-      _statusIsSuccess = result.outcome == QuickHelpOutcome.sent;
-    });
+    setState(() => _sending = false);
 
     final activeReq = _service.activeRequest;
     if (result.outcome == QuickHelpOutcome.sent && activeReq != null) {
+      ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
       _tts.haptic(HapticKind.success);
       await Navigator.of(context).push(
         MaterialPageRoute<void>(
@@ -155,20 +227,16 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
           ),
         ),
       );
-      if (!mounted) return;
-      setState(() {
-        _status = '';
-        _statusIsError = false;
-        _statusIsSuccess = false;
-      });
       return;
     }
 
-    _tts.haptic(
-      result.outcome == QuickHelpOutcome.sent
-          ? HapticKind.success
-          : HapticKind.warning,
+    final isSent = result.outcome == QuickHelpOutcome.sent;
+    _showFeedbackSnackBar(
+      result.message,
+      isSuccess: isSent,
+      isError: !isSent,
     );
+    _tts.haptic(isSent ? HapticKind.success : HapticKind.warning);
     _tts.speak(result.message);
   }
 
@@ -181,8 +249,9 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
       'تم نسخ رمز الدعوة العائلي ${code.split("").join(" ")}',
       kind: HapticKind.success,
     );
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-      SnackBar(content: Text('تم نسخ رمز الدعوة العائلي: $code')),
+    _showFeedbackSnackBar(
+      'تم نسخ رمز الدعوة العائلي: $code',
+      isSuccess: true,
     );
   }
 
@@ -203,10 +272,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
     await _service.addMember(name: result.name, phone: result.phone);
     if (!mounted) return;
     final msg = 'تمت إضافة ${result.name} إلى دائرة العون بنجاح';
-    setState(() {
-      _status = msg;
-      _statusIsError = false;
-    });
+    _showFeedbackSnackBar(msg, isSuccess: true);
     _tts.feedback(msg, kind: HapticKind.success);
   }
 
@@ -235,10 +301,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
           'رمز الدعوة غير صحيح. تأكد من كتابته وحاول مرة أخرى.';
     }
 
-    setState(() {
-      _status = msg;
-      _statusIsError = !ok;
-    });
+    _showFeedbackSnackBar(msg, isSuccess: ok, isError: !ok);
     _tts.feedback(
       msg,
       kind: ok ? HapticKind.success : HapticKind.warning,
@@ -290,7 +353,9 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
     if (!mounted || ok != true) return;
     await _service.removeMember(m.id);
     if (!mounted) return;
-    _tts.feedback('تم حذف ${m.name}.', kind: HapticKind.warning);
+    final msg = 'تم حذف ${m.name}.';
+    _showFeedbackSnackBar(msg);
+    _tts.feedback(msg, kind: HapticKind.warning);
   }
 
   void _openHelperDashboard() {
@@ -333,7 +398,6 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
-    final extras = BasiraThemeExtras.of(context);
 
     return VoiceCommandScope(
       screenId: VoiceScreenId.familyCircle,
@@ -368,10 +432,39 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
               hint: 'العودة إلى القائمة الرئيسية',
               onPressed: () => Navigator.of(context).pop(),
             ),
+            actions: [
+              Semantics(
+                button: true,
+                label: 'سجل مكالمات العون',
+                hint: 'يفتح سجل مكالمات العون الكامل',
+                excludeSemantics: true,
+                child: IconButton(
+                  constraints: const BoxConstraints(
+                    minWidth: FamilyDesign.minTapTarget,
+                    minHeight: FamilyDesign.minTapTarget,
+                  ),
+                  icon: Icon(
+                    Icons.history_rounded,
+                    color: scheme.onSurface,
+                    size: 26,
+                  ),
+                  tooltip: 'سجل مكالمات العون',
+                  onPressed: () {
+                    _tts.haptic(HapticKind.tap);
+                    _openCallHistory();
+                  },
+                ),
+              ),
+            ],
           ),
           body: SafeArea(
             child: ListView(
-              padding: const EdgeInsets.all(FamilyDesign.pagePadding),
+              padding: const EdgeInsets.fromLTRB(
+                FamilyDesign.pagePadding,
+                FamilyDesign.pagePadding,
+                FamilyDesign.pagePadding,
+                176,
+              ),
               children: [
                 // الإجراء الأساسي: طلب مساعدة عامة
                 FamilyActionButton(
@@ -397,59 +490,6 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                   speakOnPress: '',
                   onPressed: _sending ? null : _sendMyLocation,
                 ),
-                const SizedBox(height: FamilyDesign.itemGap),
-                // فتح سجل مكالمات العون الكامل
-                FamilyActionButton(
-                  icon: Icons.history_rounded,
-                  label: 'سجل مكالمات العون',
-                  subtitle: 'عرض جميع المكالمات السابقة بالتاريخ والحالة',
-                  hint: 'يفتح سجل مكالمات العون الكامل',
-                  tone: FamilyButtonTone.secondary,
-                  minHeight: FamilyDesign.secondaryButtonHeight,
-                  onPressed: _openCallHistory,
-                ),
-
-                // شريط الحالة أو الخطأ أو التأكيد
-                if (_status.isNotEmpty) ...[
-                  const SizedBox(height: FamilyDesign.itemGap),
-                  Semantics(
-                    liveRegion: true,
-                    child: FamilyCard(
-                      borderColor: _statusIsError
-                          ? scheme.error.withValues(alpha: 0.65)
-                          : _statusIsSuccess
-                              ? extras.success.withValues(alpha: 0.7)
-                              : FamilyDesign.subtleBorder(context),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Icon(
-                            _statusIsError
-                                ? Icons.error_outline
-                                : _statusIsSuccess
-                                    ? Icons.check_circle_outline_rounded
-                                    : Icons.info_outline,
-                            color: _statusIsError
-                                ? scheme.error
-                                : _statusIsSuccess
-                                    ? extras.success
-                                    : scheme.primary,
-                            size: 22,
-                          ),
-                          const SizedBox(width: 12),
-                          Expanded(
-                            child: Text(
-                              _status,
-                              style: theme.textTheme.bodyMedium?.copyWith(
-                                color: scheme.onSurface,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ],
 
                 const SizedBox(height: FamilyDesign.sectionGap),
 
@@ -505,10 +545,9 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                         final ok = await _service.callMember(m);
                         if (!mounted) return;
                         if (!ok) {
-                          _tts.feedback(
-                            'تعذر إجراء الاتصال.',
-                            kind: HapticKind.warning,
-                          );
+                          const msg = 'تعذر إجراء الاتصال.';
+                          _showFeedbackSnackBar(msg, isError: true);
+                          _tts.feedback(msg, kind: HapticKind.warning);
                         }
                       },
                       onRemove: () => _confirmRemove(m),
@@ -682,6 +721,7 @@ class _MemberCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
     final initial =
         member.name.trim().isNotEmpty ? member.name.trim().substring(0, 1) : 'ع';
 
@@ -694,7 +734,7 @@ class _MemberCard extends StatelessWidget {
               ExcludeSemantics(
                 child: CircleAvatar(
                   radius: 22,
-                  backgroundColor: BasiraThemeExtras.of(context).surfaceElevated,
+                  backgroundColor: extras.surfaceElevated,
                   foregroundColor: scheme.primary,
                   child: Text(
                     initial,
@@ -720,26 +760,37 @@ class _MemberCard extends StatelessWidget {
                           fontWeight: FontWeight.w800,
                         ),
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 6),
                       if (member.isCloud)
                         FamilyStatusBadge(
                           label: member.isAvailable
-                              ? 'متصل بالدائرة · متاح'
-                              : 'متصل بالدائرة · غير متاح',
+                              ? 'متصل بالدائرة • متاح'
+                              : 'متصل بالدائرة • غير متاح',
                           color: member.isAvailable
-                              ? BasiraThemeExtras.of(context).success
-                              : BasiraThemeExtras.of(context).subtleText,
+                              ? extras.success
+                              : extras.subtleText,
                         )
-                      else if (member.phone.trim().isNotEmpty)
-                        Text(
-                          member.phone,
-                          textDirection: TextDirection.ltr,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            fontSize: 15,
-                          ),
+                      else ...[
+                        FamilyStatusBadge(
+                          label: 'اتصال هاتفي',
+                          icon: Icons.phone_outlined,
+                          color: theme.brightness == Brightness.light
+                              ? scheme.secondary
+                              : extras.subtleText,
                         ),
+                        if (member.phone.trim().isNotEmpty) ...[
+                          const SizedBox(height: 6),
+                          Text(
+                            member.phone,
+                            textDirection: TextDirection.ltr,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              fontSize: 15,
+                            ),
+                          ),
+                        ],
+                      ],
                     ],
                   ),
                 ),

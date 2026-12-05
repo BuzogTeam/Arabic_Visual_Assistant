@@ -55,6 +55,44 @@ String formatCoordinatesText(double latitude, double longitude) {
   return '${latitude.toStringAsFixed(5)}, ${longitude.toStringAsFixed(5)}';
 }
 
+/// نافذة اعتبار الموقع المُشارك «موقع حديث» (60 دقيقة).
+const Duration kRecentSharedLocationWindow = Duration(minutes: 60);
+
+/// يعيد `true` إذا كان الموقع الجغرافي المُشارك خلال آخر 60 دقيقة (شاملاً الدقيقة 60).
+bool isSharedLocationRecent(DateTime sentAt, {DateTime? now}) {
+  final current = now ?? DateTime.now();
+  final diff = current.difference(sentAt);
+  return diff <= kRecentSharedLocationWindow;
+}
+
+/// ينسّق العمر النسبي للوقت بالعربية (مثل: «منذ لحظات»، «منذ 15 دقيقة»، «منذ ساعتين»).
+String formatArabicRelativeAge(DateTime timestamp, {DateTime? now}) {
+  final current = now ?? DateTime.now();
+  final diff = current.difference(timestamp);
+  if (diff.isNegative || diff.inMinutes < 1) {
+    return 'منذ لحظات';
+  }
+  final minutes = diff.inMinutes;
+  if (minutes < 60) {
+    if (minutes == 1) return 'منذ دقيقة';
+    if (minutes == 2) return 'منذ دقيقتين';
+    if (minutes <= 10) return 'منذ $minutes دقائق';
+    return 'منذ $minutes دقيقة';
+  }
+  final hours = diff.inHours;
+  if (hours < 24) {
+    if (hours == 1) return 'منذ ساعة';
+    if (hours == 2) return 'منذ ساعتين';
+    if (hours <= 10) return 'منذ $hours ساعات';
+    return 'منذ $hours ساعة';
+  }
+  final days = diff.inDays;
+  if (days == 1) return 'منذ يوم';
+  if (days == 2) return 'منذ يومين';
+  if (days <= 10) return 'منذ $days أيام';
+  return 'منذ $days يوماً';
+}
+
 /// يحوّل قيمة الحالة المخزنة في Firestore (بكل مرادفاتها المحتملة) إلى [HelpRequestStatus].
 HelpRequestStatus parseHelpRequestStatus(dynamic raw) {
   final normalized = (raw?.toString() ?? '')

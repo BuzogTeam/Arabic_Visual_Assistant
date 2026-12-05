@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:arabic_visual_assistant/config/api_keys.dart';
 import 'package:arabic_visual_assistant/core/app_contracts.dart';
 import 'package:arabic_visual_assistant/features/family/data/family_remote_repository.dart';
@@ -5,6 +7,8 @@ import 'package:arabic_visual_assistant/features/family/data/services/fcm_call_n
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 class _ShownNotification {
   const _ShownNotification({
@@ -300,15 +304,23 @@ void main() {
     );
 
     test(
-      'default PUSH_DISPATCH_URL points to Render /send-push and builds data-only JSON payload without duplicate OS notification fields',
+      'default PUSH_DISPATCH_URL points to Render /send-push and builds BOTH data and notification payloads for terminated Android wake-up',
       () {
         expect(
           ApiKeys.pushDispatchUrl,
           'https://baseer-agora-token.onrender.com/send-push',
         );
         expect(
+          ApiKeys.pushHealthUrl,
+          'https://baseer-agora-token.onrender.com/health',
+        );
+        expect(
           FamilyRemoteRepository.defaultPushDispatchUrl,
           ApiKeys.pushDispatchUrl,
+        );
+        expect(
+          FamilyRemoteRepository.pushDispatchTimeout,
+          const Duration(seconds: 45),
         );
 
         final incomingBody = FamilyRemoteRepository.buildPushDispatchBody(
@@ -330,16 +342,20 @@ void main() {
           incomingBody['android_channel_id'],
           FcmCallNotificationService.incomingCallChannelId,
         );
-        expect(incomingBody['dataOnly'], isTrue);
-        // No top-level notification/title/body to avoid OS duplicate notification in background
-        expect(incomingBody.containsKey('notification'), isFalse);
-        expect(incomingBody.containsKey('title'), isFalse);
-        expect(incomingBody.containsKey('body'), isFalse);
+        expect(incomingBody.containsKey('dataOnly'), isFalse);
+
+        // Must include BOTH notification: { title, body } AND data so Android wakes terminated devices
+        final notification =
+            incomingBody['notification'] as Map<String, String>;
+        expect(notification['title'], 'اتصال عون وارد من خالد');
+        expect(notification['body'], 'يطلب مساعدتك المرئية المباشرة الآن');
 
         final data = incomingBody['data'] as Map<String, String>;
         expect(data['requestId'], 'req_1');
         expect(data['type'], 'incoming_call');
+        expect(data['status'], 'pending');
         expect(data['callerName'], 'خالد');
+        expect(data['channelName'], 'ch_req_1');
         expect(data['agoraChannelId'], 'ch_req_1');
         expect(
           data['android_channel_id'],
@@ -360,6 +376,10 @@ void main() {
           cancelledBody['android_channel_id'],
           FcmCallNotificationService.callStatusChannelId,
         );
+        expect(
+          (cancelledBody['data'] as Map<String, String>)['status'],
+          'cancelled',
+        );
 
         // Location alerts use locationShareChannelId
         final locBody = FamilyRemoteRepository.buildPushDispatchBody(
@@ -375,6 +395,156 @@ void main() {
           locBody['android_channel_id'],
           FcmCallNotificationService.locationShareChannelId,
         );
+      },
+    );
+
+    test(
+      'extractAvailableTargetsFromDocs resolves member fcmTokens accurately and safely skips empty tokens',
+      () {
+        final result = FamilyRemoteRepository.extractAvailableTargetsFromDocs(
+          candidateUids: const <String>[
+            'blind_1',
+            'helper_valid',
+            'helper_empty_token',
+            'helper_unavailable',
+            'helper_default_avail',
+            'helper_removed',
+          ],
+          excludeUid: 'blind_1',
+          userDocs: const <String, Map<String, dynamic>>{
+            'blind_1': <String, dynamic>{
+              'isAvailable': true,
+              'fcmToken': 'tok_blind_self',
+            },
+            'helper_valid': <String, dynamic>{
+              'isAvailable': true,
+              'fcmToken': '  tok_helper_1  ',
+            },
+            'helper_empty_token': <String, dynamic>{
+              'isAvailable': true,
+              'fcmToken': '   ',
+            },
+            'helper_unavailable': <String, dynamic>{
+              'isAvailable': false,
+              'fcmToken': 'tok_unavailable',
+            },
+            'helper_default_avail': <String, dynamic>{
+              // Missing isAvailable defaults to true so members aren't dropped
+              'fcmToken': 'tok_helper_2',
+            },
+            'helper_removed': <String, dynamic>{
+              'status': 'removed',
+              'isAvailable': true,
+              'fcmToken': 'tok_removed',
+            },
+          },
+        );
+
+        expect(
+          result.uids,
+          <String>['helper_valid', 'helper_empty_token', 'helper_default_avail'],
+        );
+        expect(result.fcmTokens, <String>['tok_helper_1', 'tok_helper_2']);
+      },
+    );
+
+    test(
+      'warmUpPushServer sends lightweight GET /health and never throws on error',
+      () async {
+        final repo = FamilyRemoteRepository.instance;
+        repo.resetWarmUpStateForTesting();
+
+        Uri? requestedUri;
+        final okClient = MockClient((request) async {
+          requestedUri = request.url;
+          expect(request.method, 'GET');
+          return http.Response(
+            jsonEncode(<String, dynamic>{'ok': true, 'fcmConfigured': true}),
+            200,
+          );
+        });
+
+        final ok = await repo.warmUpPushServer(
+          httpClient: okClient,
+          force: true,
+        );
+        expect(ok, isTrue);
+        expect(
+          requestedUri.toString(),
+          'https://baseer-agora-token.onrender.com/health',
+        );
+
+        final failClient = MockClient((_) async {
+          throw Exception('network-down');
+        });
+        final failed = await repo.warmUpPushServer(
+          httpClient: failClient,
+          force: true,
+        );
+        expect(failed, isFalse);
+      },
+    );
+
+    test(
+      'sendPushNotification retries once automatically on 5xx and on timeout',
+      () async {
+        final repo = FamilyRemoteRepository.instance;
+        var attempts5xx = 0;
+        Map<String, dynamic>? sentPayload;
+
+        final client5xx = MockClient((request) async {
+          attempts5xx++;
+          sentPayload = jsonDecode(request.body) as Map<String, dynamic>;
+          if (attempts5xx == 1) {
+            return http.Response('Service Unavailable (cold start)', 503);
+          }
+          return http.Response('{"ok":true}', 200);
+        });
+
+        await repo.sendPushNotification(
+          targetExternalIds: const <String>['helper_1'],
+          targetFcmTokens: const <String>['tok_live_1'],
+          title: 'اتصال عون وارد من خالد',
+          message: 'أحتاج مساعدة الآن',
+          collapseId: 'req_retry_1',
+          requestId: 'req_retry_1',
+          callerName: 'خالد',
+          channelName: 'ch_retry_1',
+          httpClient: client5xx,
+          retryDelay: Duration.zero,
+        );
+        expect(attempts5xx, 2);
+        expect(sentPayload?['notification'], isA<Map<String, dynamic>>());
+        expect(
+          (sentPayload?['data'] as Map<String, dynamic>)['channelName'],
+          'ch_retry_1',
+        );
+
+        // Timeout retry test
+        var attemptsTimeout = 0;
+        final clientTimeout = MockClient((request) async {
+          attemptsTimeout++;
+          if (attemptsTimeout == 1) {
+            await Future<void>.delayed(const Duration(milliseconds: 80));
+            return http.Response('too late', 200);
+          }
+          return http.Response('{"ok":true}', 200);
+        });
+
+        await repo.sendPushNotification(
+          targetExternalIds: const <String>['helper_1'],
+          targetFcmTokens: const <String>['tok_live_2'],
+          title: 'اتصال عون وارد من خالد',
+          message: 'أحتاج مساعدة الآن',
+          collapseId: 'req_retry_2',
+          requestId: 'req_retry_2',
+          callerName: 'خالد',
+          channelName: 'ch_retry_2',
+          httpClient: clientTimeout,
+          timeoutOverride: const Duration(milliseconds: 25),
+          retryDelay: Duration.zero,
+        );
+        expect(attemptsTimeout, 2);
       },
     );
 
