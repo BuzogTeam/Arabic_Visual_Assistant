@@ -39,7 +39,8 @@ dependencies:
   firebase_core: ^3.15.0
   firebase_auth: ^5.6.0
   cloud_firestore: ^5.6.0
-  onesignal_flutter: ^5.2.6
+  firebase_messaging: ^15.2.10
+  flutter_local_notifications: ^18.0.1
   agora_rtc_engine: ^6.3.2
   wakelock_plus: ^1.2.8
 

@@ -12,6 +12,7 @@ import '../app_contracts.dart';
 import '../constants/app_constants.dart';
 import '../../config/api_keys.dart';
 import '../../features/family/data/family_remote_repository.dart';
+import '../../features/family/data/services/fcm_call_notification_service.dart';
 import '../../features/family/data/services/incoming_call_bridge.dart';
 import '../../features/family/data/services/live_help_call_service.dart';
 import 'app_settings.dart';
@@ -72,7 +73,7 @@ class FamilyMember {
       );
 }
 
-/// خدمة العون العائلي — نسخة سحابية عبر **Firestore + OneSignal**
+/// خدمة العون العائلي — نسخة سحابية عبر **Firestore + FCM**
 /// مع fallback محلي (SharedPreferences + SMS) وتزامن لحظي لأعضاء الدائرة.
 class FamilyHelpService extends ChangeNotifier {
   FamilyHelpService._();
@@ -236,6 +237,7 @@ class FamilyHelpService extends ChangeNotifier {
           displayName: _helperName,
           role: _userRole == 'family_helper' ? UserRole.family : UserRole.blind,
         );
+        unawaited(FcmCallNotificationService.instance.syncFcmTokenForUser(_uid!));
         final remoteAvail = await _repo.getUserAvailability(_uid!);
         if (remoteAvail != null) {
           _isAvailable = remoteAvail;
@@ -625,7 +627,7 @@ class FamilyHelpService extends ChangeNotifier {
           targetMemberId: targetUid,
         );
 
-        if (targets.uids.isEmpty && targets.subscriptionIds.isEmpty) {
+        if (targets.uids.isEmpty && targets.fcmTokens.isEmpty) {
           if (_localMembers.isNotEmpty) {
             return _sendLocalQuickHelp(to: to);
           }
@@ -650,8 +652,8 @@ class FamilyHelpService extends ChangeNotifier {
         final customMsg = AppSettings.instance.helpMessage;
         await _repo.sendPushNotification(
           targetExternalIds: targets.uids,
-          targetSubscriptionIds: targets.subscriptionIds,
-          title: 'طلب مساعدة عاجل 🆘',
+          targetFcmTokens: targets.fcmTokens,
+          title: 'اتصال عون وارد من $_helperName',
           message: to != null ? '$customMsg (موجه إلى ${to.name})' : customMsg,
           collapseId: request.requestId,
           requestId: request.requestId,
@@ -699,11 +701,11 @@ class FamilyHelpService extends ChangeNotifier {
           excludeUid: _uid,
           targetMemberId: targetUid,
         );
-        if (targets.uids.isNotEmpty || targets.subscriptionIds.isNotEmpty) {
+        if (targets.uids.isNotEmpty || targets.fcmTokens.isNotEmpty) {
           final locationId = 'loc_${DateTime.now().millisecondsSinceEpoch}';
           await _repo.sendPushNotification(
             targetExternalIds: targets.uids,
-            targetSubscriptionIds: targets.subscriptionIds,
+            targetFcmTokens: targets.fcmTokens,
             title: 'مشاركة الموقع الحالي 📍',
             message: to != null ? '$message (موجه إلى ${to.name})' : message,
             collapseId: locationId,
@@ -756,7 +758,11 @@ class FamilyHelpService extends ChangeNotifier {
 
   /// قبول طلب المساعدة (يُنفَّذ من جهاز فرد العائلة) — ذري عبر Transaction.
   Future<HelpRequestModel?> acceptHelpRequest(String requestId) async {
-    unawaited(IncomingCallBridge.instance.dismissIncomingCall(requestId));
+    unawaited(
+      FcmCallNotificationService.instance.dismissIncomingCallNotification(
+        requestId,
+      ),
+    );
     await OfflineVoiceCommandService.instance.stopAndReleaseMicrophone();
     if (_uid == null) return null;
     try {
@@ -777,7 +783,7 @@ class FamilyHelpService extends ChangeNotifier {
         if (otherUids.isNotEmpty) {
           await _repo.sendPushNotification(
             targetExternalIds: otherUids,
-            targetSubscriptionIds: others.subscriptionIds,
+            targetFcmTokens: others.fcmTokens,
             title: 'تم قبول الطلب',
             message:
                 'تقدم ${result.acceptedByName} لمساعدة أحد أفراد العائلة.',
@@ -825,11 +831,15 @@ class FamilyHelpService extends ChangeNotifier {
     }
   }
 
-  Future<void> joinAsHelperLiveCall(HelpRequestModel request) async {
+  Future<void> joinAsHelperLiveCall(
+    HelpRequestModel request, {
+    String? callerName,
+  }) async {
     await callService.joinAsFamilyHelper(
       channelId: request.agoraChannelId,
       appId: ApiKeys.agoraAppId,
       requestId: request.requestId,
+      peerName: callerName,
     );
   }
 
@@ -849,14 +859,34 @@ class FamilyHelpService extends ChangeNotifier {
     String? requestId,
     HelpRequestStatus status = HelpRequestStatus.ended,
     bool notifyFamilyCancelled = false,
+    String? peerName,
   }) {
     final targetId = (requestId != null && requestId.trim().isNotEmpty)
         ? requestId.trim()
         : _activeRequest?.requestId;
     final targetFamilyId = _activeRequest?.familyId ?? _familyId;
+    final resolvedPeerName = (peerName != null && peerName.trim().isNotEmpty)
+        ? peerName.trim()
+        : _activeRequest?.acceptedByName;
 
-    // إيقاف أي رنين أو إشعار مكالمة وارد فوراً.
+    // إيقاف أي رنين وتحديث حالة المكالمة في شريط الإشعارات فوراً بدون حجب الواجهة.
     unawaited(IncomingCallBridge.instance.dismissIncomingCall(targetId));
+    if (targetId != null && targetId.isNotEmpty) {
+      unawaited(
+        FcmCallNotificationService.instance.syncHelpRequestStatusToNotificationBar(
+          requestId: targetId,
+          status: status,
+          peerName: resolvedPeerName,
+        ),
+      );
+    } else {
+      unawaited(
+        FcmCallNotificationService.instance.dismissIncomingCallNotification(null),
+      );
+      unawaited(
+        FcmCallNotificationService.instance.dismissActiveCallNotification(null),
+      );
+    }
 
     // إلغاء مؤقتات واستماعات الطلب محلياً لمنع إعلانات مكررة بعد الإغلاق.
     if (targetId != null && _activeRequest?.requestId == targetId) {
@@ -901,17 +931,32 @@ class FamilyHelpService extends ChangeNotifier {
   Future<void> endLiveCall({
     String? requestId,
     HelpRequestStatus status = HelpRequestStatus.ended,
+    String? peerName,
   }) async {
-    endLiveCallInBackground(requestId: requestId, status: status);
+    endLiveCallInBackground(
+      requestId: requestId,
+      status: status,
+      peerName: peerName,
+    );
   }
 
   /// إلغاء الطلب الحالي فوراً وإبلاغ الخادم/أفراد العائلة لإيقاف الرنين وتحرير موارد الوسائط.
   Future<void> cancelCurrentRequest({String? requestId}) async {
     final targetId = requestId ?? _activeRequest?.requestId;
     final targetFamilyId = _activeRequest?.familyId ?? _familyId;
+    final peerName = _activeRequest?.acceptedByName;
     _timeoutTimer?.cancel();
     _requestSub?.cancel();
     unawaited(IncomingCallBridge.instance.dismissIncomingCall(targetId));
+    if (targetId != null && targetId.isNotEmpty) {
+      unawaited(
+        FcmCallNotificationService.instance.syncHelpRequestStatusToNotificationBar(
+          requestId: targetId,
+          status: HelpRequestStatus.cancelled,
+          peerName: peerName,
+        ),
+      );
+    }
     _callService?.leaveCallInBackground(
       requestIdOverride: targetId,
       status: HelpRequestStatus.cancelled,
@@ -948,14 +993,15 @@ class FamilyHelpService extends ChangeNotifier {
         familyId,
         excludeUid: _uid,
       );
-      if (targets.uids.isNotEmpty || targets.subscriptionIds.isNotEmpty) {
+      if (targets.uids.isNotEmpty || targets.fcmTokens.isNotEmpty) {
         await _repo.sendPushNotification(
           targetExternalIds: targets.uids,
-          targetSubscriptionIds: targets.subscriptionIds,
-          title: 'تم إلغاء طلب المساعدة',
-          message: 'انتقل المستخدم إلى المساعد الذكي أو ألغى الطلب.',
+          targetFcmTokens: targets.fcmTokens,
+          title: 'تم إلغاء مكالمة العون',
+          message: 'تم إلغاء طلب العون من $_helperName.',
           collapseId: requestId,
           requestId: requestId,
+          callerName: _helperName,
           notificationType: 'call_cancelled',
         );
       }
@@ -1022,6 +1068,14 @@ class FamilyHelpService extends ChangeNotifier {
             model.status == HelpRequestStatus.cancelled ||
             model.status == HelpRequestStatus.timeout) {
           final endedNormally = model.status == HelpRequestStatus.ended;
+          unawaited(
+            FcmCallNotificationService.instance
+                .syncHelpRequestStatusToNotificationBar(
+              requestId: model.requestId,
+              status: model.status,
+              peerName: model.acceptedByName,
+            ),
+          );
           _cleanup();
           notifyListeners();
           if (endedNormally) {
@@ -1050,21 +1104,30 @@ class FamilyHelpService extends ChangeNotifier {
         } catch (e) {
           debugPrint('Timeout update failed: $e');
         }
+        unawaited(
+          FcmCallNotificationService.instance
+              .syncHelpRequestStatusToNotificationBar(
+            requestId: requestId,
+            status: HelpRequestStatus.timeout,
+            peerName: _helperName,
+          ),
+        );
         if (targetFamilyId != null && targetFamilyId.isNotEmpty) {
           try {
             final targets = await _repo.getAvailableFamilyMemberTargets(
               targetFamilyId,
               excludeUid: _uid,
             );
-            if (targets.uids.isNotEmpty || targets.subscriptionIds.isNotEmpty) {
+            if (targets.uids.isNotEmpty || targets.fcmTokens.isNotEmpty) {
               await _repo.sendPushNotification(
                 targetExternalIds: targets.uids,
-                targetSubscriptionIds: targets.subscriptionIds,
-                title: 'انتهت مهلة طلب المساعدة',
-                message: 'لم يتم الرد على طلب المساعدة خلال المهلة المحددة.',
+                targetFcmTokens: targets.fcmTokens,
+                title: 'مكالمة عون فائتة',
+                message: 'فاتتك مكالمة عون من $_helperName.',
                 collapseId: requestId,
                 requestId: requestId,
-                notificationType: 'call_cancelled',
+                callerName: _helperName,
+                notificationType: 'call_missed',
               );
             }
           } catch (e) {

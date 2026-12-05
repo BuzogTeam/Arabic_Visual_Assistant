@@ -22,6 +22,7 @@ android {
     ndkVersion = "27.3.13750724"
 
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -54,7 +55,7 @@ flutter {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
     implementation("com.google.ai.edge.litert:litert-gpu-api:1.0.1")
-    implementation("com.onesignal:OneSignal:5.11.0")
     implementation("androidx.core:core-ktx:1.13.1")
 }

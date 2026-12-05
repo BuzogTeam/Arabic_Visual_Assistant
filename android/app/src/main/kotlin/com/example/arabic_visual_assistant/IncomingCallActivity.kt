@@ -36,7 +36,7 @@ class IncomingCallActivity : Activity() {
     private var familyId: String = ""
 
     private val timeoutRunnable = Runnable {
-        IncomingCallNotificationHelper.cancelIncomingCall(this, requestId)
+        IncomingCallNotificationHelper.showMissedCall(this, requestId, callerName)
         finish()
     }
 

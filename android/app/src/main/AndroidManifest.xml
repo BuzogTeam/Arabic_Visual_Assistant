@@ -72,8 +72,8 @@
             android:name=".IncomingCallActionReceiver"
             android:exported="false" />
         <meta-data
-            android:name="com.onesignal.NotificationServiceExtension"
-            android:value="com.example.arabic_visual_assistant.BasiraNotificationServiceExtension" />
+            android:name="com.google.firebase.messaging.default_notification_channel_id"
+            android:value="basira_incoming_call_v2" />
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

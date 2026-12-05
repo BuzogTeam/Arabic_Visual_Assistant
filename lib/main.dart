@@ -2,13 +2,11 @@ import 'dart:async';
 
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
-import 'package:flutter/foundation.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
-import 'package:onesignal_flutter/onesignal_flutter.dart';
 
-import 'config/api_keys.dart';
 import 'core/app_contracts.dart';
 import 'core/constants/app_constants.dart';
 import 'core/services/app_settings.dart';
@@ -18,6 +16,7 @@ import 'core/services/offline_voice_command_service.dart';
 import 'core/services/tts_haptic_service.dart';
 import 'features/cloud_ai/presentation/cloud_ask_screen.dart';
 import 'features/family/data/family_remote_repository.dart';
+import 'features/family/data/services/fcm_call_notification_service.dart';
 import 'features/family/data/services/incoming_call_bridge.dart';
 import 'features/family/presentation/family_circle_screen.dart';
 import 'features/family/presentation/family_helper_dashboard_screen.dart';
@@ -74,7 +73,12 @@ Future<void> _pushHelperLiveCallScreen({
   final channel = request.agoraChannelId.trim();
   IncomingCallBridge.instance.markCallScreenOpened(channel);
   // تبدأ الخدمة جلب التوكن من خادم Render ثم الاتصال المباشر مع التحويل التلقائي للوسيط السحابي.
-  unawaited(FamilyHelpService.instance.joinAsHelperLiveCall(request));
+  unawaited(
+    FamilyHelpService.instance.joinAsHelperLiveCall(
+      request,
+      callerName: callerName,
+    ),
+  );
   try {
     await nav.push(
       MaterialPageRoute<void>(
@@ -341,19 +345,42 @@ Future<void> _handleNativeIncomingCallEvent(IncomingCallEvent event) async {
   await _openHelpRequestFromNotification(event.requestId);
 }
 
-Future<void> _syncOneSignalSubscriptionToFirestore(String? uid) async {
-  if (kIsWeb || uid == null || uid.trim().isEmpty) return;
-  try {
-    final sub = OneSignal.User.pushSubscription;
-    await FamilyRemoteRepository.instance.savePushSubscription(
-      uid: uid,
-      subscriptionId: sub.id,
-      pushToken: sub.token,
-      optedIn: sub.optedIn,
-    );
-  } catch (e) {
-    debugPrint('OneSignal pushSubscription Firestore sync skipped: $e');
+Future<void> _handleForegroundFcmPayload(
+  CallNotificationPayload payload,
+) async {
+  if (payload.state == CallNotificationState.incoming) {
+    if (payload.channelName.isNotEmpty &&
+        IncomingCallBridge.instance.activeCallChannel == payload.channelName) {
+      return;
+    }
+    if (payload.requestId.isNotEmpty) {
+      await _openHelpRequestFromNotification(payload.requestId);
+    } else if (payload.channelName.isNotEmpty) {
+      await _openDirectCallForChannel(
+        channelName: payload.channelName,
+        callerName: payload.callerName,
+      );
+    }
   }
+}
+
+Future<void> _handleFcmCallInteraction(
+  CallNotificationInteraction interaction,
+) async {
+  final payload = interaction.payload;
+  if (interaction.action == 'decline') {
+    await FcmCallNotificationService.instance
+        .dismissIncomingCallNotification(payload.requestId);
+    return;
+  }
+  await _handleNativeIncomingCallEvent(
+    IncomingCallEvent(
+      action: interaction.action,
+      requestId: payload.requestId,
+      callerName: payload.callerName,
+      channelId: payload.channelName,
+    ),
+  );
 }
 
 Future<void> _openHelpRequestFromNotification(String? requestId) async {
@@ -402,15 +429,6 @@ Future<void> _openHelpRequestFromNotification(String? requestId) async {
   );
 }
 
-String _extractChannelName(Map<String, dynamic>? data) {
-  if (data == null) return '';
-  final direct = data['channelName']?.toString().trim() ?? '';
-  if (direct.isNotEmpty) return direct;
-  final legacy = data['agoraChannelId']?.toString().trim() ?? '';
-  if (legacy.isNotEmpty) return legacy;
-  return data['channelId']?.toString().trim() ?? '';
-}
-
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -420,13 +438,14 @@ Future<void> main() async {
   ]);
 
   // ---------------------------------------------------------------------------
-  // Firebase Core + تسجيل دخول مجهول (بأمان تام دون إيقاف التطبيق عند غياب الشبكة)
+  // Firebase Core + تسجيل دخول مجهول + تسجيل معالج FCM للخلفية والإغلاق التام
   // ---------------------------------------------------------------------------
   String? uid;
   try {
     await Firebase.initializeApp(
       options: DefaultFirebaseOptions.currentPlatform,
     );
+    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
     final cred = await FirebaseAuth.instance.signInAnonymously();
     uid = cred.user?.uid;
     debugPrint('Firebase Auth: uid=$uid');
@@ -435,94 +454,18 @@ Future<void> main() async {
   }
 
   // ---------------------------------------------------------------------------
-  // OneSignal — تهيئة، مزامنة Subscription/Player ID في Firestore، واستقبال النداءات
+  // FCM + إشعارات المكالمات المحلية (طلب الإذن، حفظ fcmToken، وحالات شريط الإشعارات)
   // ---------------------------------------------------------------------------
+  FcmCallNotificationService.instance.foregroundPayloads.listen((payload) {
+    unawaited(_handleForegroundFcmPayload(payload));
+  });
+  FcmCallNotificationService.instance.interactions.listen((interaction) {
+    unawaited(_handleFcmCallInteraction(interaction));
+  });
   try {
-    if (!kIsWeb && ApiKeys.oneSignalAppId.isNotEmpty) {
-      OneSignal.initialize(ApiKeys.oneSignalAppId);
-      OneSignal.Notifications.requestPermission(true);
-      if (uid != null) {
-        await OneSignal.login(uid);
-        await _syncOneSignalSubscriptionToFirestore(uid);
-      }
-      OneSignal.User.pushSubscription.addObserver((state) {
-        final currentUid = FamilyHelpService.instance.uid ?? uid;
-        if (currentUid != null && currentUid.isNotEmpty) {
-          unawaited(
-            FamilyRemoteRepository.instance.savePushSubscription(
-              uid: currentUid,
-              subscriptionId: state.current.id,
-              pushToken: state.current.token,
-              optedIn: state.current.optedIn,
-            ),
-          );
-        }
-      });
-      OneSignal.Notifications.addForegroundWillDisplayListener((event) {
-        final data = event.notification.additionalData;
-        final type = data?['type']?.toString().trim();
-        final requestId = data?['requestId']?.toString().trim() ?? '';
-        final channelName = _extractChannelName(data);
-        final callerName =
-            data?['callerName']?.toString().trim() ?? 'أحد أفراد العائلة';
-        if (type == 'call_cancelled' ||
-            type == 'help_cancelled' ||
-            type == 'help_accepted') {
-          unawaited(IncomingCallBridge.instance.dismissIncomingCall(requestId));
-          event.preventDefault();
-          return;
-        }
-        if (type == 'help_request' || type == 'incoming_call') {
-          debugPrint(
-            '[OneSignal][Foreground] type=$type requestId=$requestId '
-            'channelName=$channelName',
-          );
-          event.preventDefault();
-          if (channelName.isNotEmpty &&
-              IncomingCallBridge.instance.activeCallChannel == channelName) {
-            return;
-          }
-          if (requestId.isNotEmpty) {
-            unawaited(_openHelpRequestFromNotification(requestId));
-          } else if (channelName.isNotEmpty) {
-            unawaited(
-              _openDirectCallForChannel(
-                channelName: channelName,
-                callerName: callerName,
-              ),
-            );
-          }
-        } else {
-          event.notification.display();
-        }
-      });
-      OneSignal.Notifications.addClickListener((event) {
-        final data = event.notification.additionalData;
-        final type = data?['type']?.toString().trim();
-        final requestId = data?['requestId']?.toString().trim() ?? '';
-        final channelName = _extractChannelName(data);
-        final callerName =
-            data?['callerName']?.toString().trim() ?? 'أحد أفراد العائلة';
-        if (type == 'help_request' ||
-            type == 'incoming_call' ||
-            channelName.isNotEmpty) {
-          debugPrint(
-            '[OneSignal][Click] type=$type requestId=$requestId '
-            'channelName=$channelName',
-          );
-          unawaited(IncomingCallBridge.instance.dismissIncomingCall(requestId));
-          unawaited(
-            _openDirectCallForChannel(
-              channelName: channelName,
-              requestId: requestId,
-              callerName: callerName,
-            ),
-          );
-        }
-      });
-    }
+    await FcmCallNotificationService.instance.initialize(uid: uid);
   } catch (e) {
-    debugPrint('OneSignal init skipped: $e');
+    debugPrint('FcmCallNotificationService init skipped: $e');
   }
 
   // ---------------------------------------------------------------------------
@@ -551,6 +494,14 @@ Future<void> main() async {
       _pendingIncomingCall = null;
       _pendingHelpRequestId = null;
       await _handleNativeIncomingCallEvent(pendingCall);
+      return;
+    }
+    final initialFcm = await FcmCallNotificationService.instance
+        .consumeInitialFcmInteraction();
+    if (initialFcm != null) {
+      _pendingIncomingCall = null;
+      _pendingHelpRequestId = null;
+      await _handleFcmCallInteraction(initialFcm);
       return;
     }
     if (_pendingIncomingCall != null) {

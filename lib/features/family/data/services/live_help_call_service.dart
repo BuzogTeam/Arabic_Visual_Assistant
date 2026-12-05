@@ -13,6 +13,7 @@ import '../../../../core/app_contracts.dart';
 import '../../../../core/services/offline_voice_command_service.dart';
 import '../../../../core/services/tts_haptic_service.dart';
 import '../family_remote_repository.dart';
+import 'fcm_call_notification_service.dart';
 
 /// حالات الاتصال في جلسة المساعدة المرئية المباشرة.
 enum CallConnectionState {
@@ -465,6 +466,7 @@ class LiveHelpCallService {
     required String channelId,
     required String appId,
     String? requestId,
+    String? peerName,
   }) async {
     if (_isDisposed) return;
     final sessionEpoch = ++_sessionEpoch;
@@ -478,6 +480,9 @@ class LiveHelpCallService {
     _activeChannelId = channelId;
     _activeRequestId = requestId;
     _activeToken = '';
+    if (peerName != null && peerName.trim().isNotEmpty) {
+      _helperDisplayName = peerName.trim();
+    }
 
     final resolvedAppId = _resolveAppId(appId);
     if (resolvedAppId == null) {
@@ -519,6 +524,14 @@ class LiveHelpCallService {
         if (model.status == HelpRequestStatus.ended ||
             model.status == HelpRequestStatus.cancelled ||
             model.status == HelpRequestStatus.timeout) {
+          unawaited(
+            FcmCallNotificationService.instance
+                .syncHelpRequestStatusToNotificationBar(
+              requestId: model.requestId,
+              status: model.status,
+              peerName: _helperDisplayName,
+            ),
+          );
           leaveCallInBackground(
             updateFirestore: false,
             announceEnded: true,
@@ -787,6 +800,14 @@ class LiveHelpCallService {
         if (model.status == HelpRequestStatus.ended ||
             model.status == HelpRequestStatus.cancelled ||
             model.status == HelpRequestStatus.timeout) {
+          unawaited(
+            FcmCallNotificationService.instance
+                .syncHelpRequestStatusToNotificationBar(
+              requestId: model.requestId,
+              status: model.status,
+              peerName: _helperDisplayName,
+            ),
+          );
           leaveCallInBackground(
             updateFirestore: false,
             announceEnded: true,
@@ -813,6 +834,14 @@ class LiveHelpCallService {
         if (model.status == HelpRequestStatus.ended ||
             model.status == HelpRequestStatus.cancelled ||
             model.status == HelpRequestStatus.timeout) {
+          unawaited(
+            FcmCallNotificationService.instance
+                .syncHelpRequestStatusToNotificationBar(
+              requestId: model.requestId,
+              status: model.status,
+              peerName: _helperDisplayName,
+            ),
+          );
           leaveCallInBackground(
             updateFirestore: false,
             announceEnded: true,
@@ -1347,6 +1376,15 @@ class LiveHelpCallService {
             _lastFailureKind = CallFailureKind.none;
             _lastErrorMessage = null;
             _emitState(CallConnectionState.connected);
+            if (_statusUpdater == null) {
+              unawaited(
+                FcmCallNotificationService.instance.showActiveCallNotification(
+                  requestId: _activeRequestId ?? '',
+                  peerName: _helperDisplayName,
+                  channelId: connection.channelId ?? _activeChannelId ?? '',
+                ),
+              );
+            }
             if (_isBlindUser && !_announcedConnected) {
               _announcedConnected = true;
               final reqId = _activeRequestId;

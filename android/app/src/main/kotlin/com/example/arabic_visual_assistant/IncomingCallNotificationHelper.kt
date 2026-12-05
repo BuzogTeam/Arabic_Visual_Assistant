@@ -21,7 +21,9 @@ object IncomingCallNotificationHelper {
 
     private const val TAG = "BasiraIncomingCall"
     const val CHANNEL_ID = "basira_incoming_call_v2"
+    const val STATUS_CHANNEL_ID = "basira_call_status_v1"
     private const val CHANNEL_NAME = "نداءات العون العائلي العاجلة"
+    private const val STATUS_CHANNEL_NAME = "حالة مكالمات العون العائلي"
     private const val PREFS_NAME = "basira_pending_call_prefs"
 
     const val ACTION_ACCEPT_CALL = "com.example.arabic_visual_assistant.ACTION_ACCEPT_CALL"
@@ -37,7 +39,30 @@ object IncomingCallNotificationHelper {
     private const val RING_TIMEOUT_MS = 45_000L
 
     fun notificationIdFor(requestId: String): Int {
-        return if (requestId.isEmpty()) 90101 else (90000 + (requestId.hashCode() and 0x7FFF))
+        val clean = requestId.trim()
+        if (clean.isEmpty()) return 90101
+        var h = 0
+        for (ch in clean) {
+            h = ((31 * h) + ch.code) and 0x7FFFFFFF
+        }
+        return 90000 + (h and 0x7FFF)
+    }
+
+    fun ensureStatusChannel(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (nm.getNotificationChannel(STATUS_CHANNEL_ID) != null) return
+
+        val channel = NotificationChannel(
+            STATUS_CHANNEL_ID,
+            STATUS_CHANNEL_NAME,
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "عرض حالة مكالمات العون العائلي (ملغاة، منتهية، فائتة) في شريط الإشعارات"
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            enableVibration(true)
+        }
+        nm.createNotificationChannel(channel)
     }
 
     fun ensureCallChannel(context: Context) {
@@ -137,8 +162,8 @@ object IncomingCallNotificationHelper {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("نداء مساعدة عاجل · بصيرة")
-            .setContentText("$callerName يطلب مساعدتك المرئية الآن")
+            .setContentTitle("اتصال عون وارد من $callerName")
+            .setContentText("يطلب مساعدتك المرئية المباشرة الآن")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -174,11 +199,7 @@ object IncomingCallNotificationHelper {
     fun cancelIncomingCall(context: Context, requestId: String?) {
         try {
             val nm = NotificationManagerCompat.from(context)
-            if (!requestId.isNullOrBlank()) {
-                nm.cancel(notificationIdFor(requestId))
-            } else {
-                nm.cancelAll()
-            }
+            nm.cancel(notificationIdFor(requestId.orEmpty()))
         } catch (e: Exception) {
             Log.w(TAG, "cancelIncomingCall failed: ${e.message}")
         }
@@ -188,6 +209,42 @@ object IncomingCallNotificationHelper {
             putExtra(EXTRA_REQUEST_ID, requestId.orEmpty())
         }
         context.sendBroadcast(dismissedIntent)
+    }
+
+    fun showMissedCall(context: Context, requestId: String, callerName: String) {
+        cancelIncomingCall(context, requestId)
+        ensureStatusChannel(context)
+        val cleanName = callerName.trim().ifEmpty { "أحد أفراد العائلة" }
+        val statusId = notificationIdFor(requestId) + 200_000
+
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            statusId,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+
+        val notification = NotificationCompat.Builder(context, STATUS_CHANNEL_ID)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle("مكالمة عون فائتة")
+            .setContentText("فاتتك مكالمة عون من $cleanName")
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(openPendingIntent)
+            .build()
+
+        try {
+            NotificationManagerCompat.from(context).notify(statusId, notification)
+        } catch (e: SecurityException) {
+            Log.w(TAG, "Missed call notification permission not granted: ${e.message}")
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to post missed call notification", e)
+        }
     }
 
     fun savePendingAction(

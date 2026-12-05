@@ -5,8 +5,8 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
-import '../../../config/api_keys.dart';
 import '../../../core/app_contracts.dart';
+import 'services/fcm_call_notification_service.dart';
 
 /// نتيجة محاولة الانضمام إلى دائرة عائلية عبر رمز الدعوة.
 enum JoinFamilyOutcome {
@@ -56,11 +56,9 @@ class JoinFamilyResult {
   bool get isSuccess => outcome == JoinFamilyOutcome.success;
 }
 
-/// طبقة البيانات السحابية (Firestore + OneSignal REST API).
+/// طبقة البيانات السحابية (Firestore + إشعارات FCM عبر الخادم).
 ///
 /// تفصل منطق الشبكة عن حالة الواجهة ([FamilyHelpService] / [ChangeNotifier]).
-/// جميع استدعاءات OneSignal مغلّفة بـ try/catch وتُتخطى بأمان إذا كان
-/// [ApiKeys.oneSignalAppId] فارغاً.
 class FamilyRemoteRepository {
   FamilyRemoteRepository._();
   static final FamilyRemoteRepository instance = FamilyRemoteRepository._();
@@ -128,41 +126,23 @@ class FamilyRemoteRepository {
     }, SetOptions(merge: true));
   }
 
-  /// حفظ وتحديث معرّف اشتراك OneSignal ورمز الإشعارات الفوري (FCM/APNs) في `users/{uid}`
-  /// عند تسجيل الدخول وعند تغيّر التوكن تلقائياً لضمان إيقاظ التطبيق في الخلفية أو بعد إغلاقه.
-  Future<void> savePushSubscription({
+  /// حفظ وتحديث رمز إشعارات Firebase Cloud Messaging (`fcmToken`) في `users/{uid}`
+  /// باستخدام `SetOptions(merge: true)` للحفاظ على جميع الحقول الحالية للمستخدم.
+  Future<void> saveFcmToken({
     required String uid,
-    String? subscriptionId,
-    String? pushToken,
-    bool? optedIn,
+    required String fcmToken,
   }) async {
     final cleanUid = uid.trim();
-    if (cleanUid.isEmpty) return;
+    final cleanToken = fcmToken.trim();
+    if (cleanUid.isEmpty || cleanToken.isEmpty) return;
 
-    final cleanSub = subscriptionId?.trim();
-    final cleanToken = pushToken?.trim();
-    final payload = <String, dynamic>{
-      'uid': cleanUid,
-      if (cleanSub != null && cleanSub.isNotEmpty) ...<String, dynamic>{
-        'oneSignalSubscriptionId': cleanSub,
-        'oneSignalPlayerId': cleanSub,
-      },
-      if (cleanToken != null && cleanToken.isNotEmpty) ...<String, dynamic>{
-        'pushToken': cleanToken,
+    await _db.collection('users').doc(cleanUid).set(
+      <String, dynamic>{
         'fcmToken': cleanToken,
+        'updatedAt': FieldValue.serverTimestamp(),
       },
-      if (optedIn != null) 'pushOptedIn': optedIn,
-      'pushUpdatedAt': FieldValue.serverTimestamp(),
-      'updatedAt': FieldValue.serverTimestamp(),
-    };
-
-    // لا تكتب إذا لم يتوفر أي حقل دفع فعلي سوى uid والطابع الزمني
-    if (payload.length <= 3) return;
-
-    await _db
-        .collection('users')
-        .doc(cleanUid)
-        .set(payload, SetOptions(merge: true));
+      SetOptions(merge: true),
+    );
   }
 
   /// تحديث اسم العضو داخل `memberProfiles.{uid}` في مستند العائلة ليظهر فوراً للطرف الآخر.
@@ -753,8 +733,8 @@ class FamilyRemoteRepository {
   // جلب أفراد العائلة المتاحين
   // -------------------------------------------------------------------------
 
-  /// أُرجع قائمة `uid` و `oneSignalSubscriptionId` للأفراد المتاحين في الدائرة.
-  Future<({List<String> uids, List<String> subscriptionIds})>
+  /// أُرجع قائمة `uid` و `fcmToken` للأفراد المتاحين في الدائرة.
+  Future<({List<String> uids, List<String> fcmTokens})>
       getAvailableFamilyMemberTargets(
     String familyId, {
     String? excludeUid,
@@ -766,19 +746,19 @@ class FamilyRemoteRepository {
     } else {
       final familySnap = await _db.collection('families').doc(familyId).get();
       if (!familySnap.exists) {
-        return (uids: const <String>[], subscriptionIds: const <String>[]);
+        return (uids: const <String>[], fcmTokens: const <String>[]);
       }
       final allMembers =
           List<String>.from(familySnap.data()?['members'] ?? <String>[]);
       if (excludeUid != null) allMembers.remove(excludeUid);
       if (allMembers.isEmpty) {
-        return (uids: const <String>[], subscriptionIds: const <String>[]);
+        return (uids: const <String>[], fcmTokens: const <String>[]);
       }
       candidateUids = allMembers;
     }
 
     final uids = <String>[];
-    final subIds = <String>[];
+    final fcmTokens = <String>[];
     for (var i = 0; i < candidateUids.length; i += 30) {
       final chunk = candidateUids.sublist(
         i,
@@ -794,10 +774,9 @@ class FamilyRemoteRepository {
       for (final doc in usersSnap.docs) {
         uids.add(doc.id);
         final data = doc.data();
-        final subId = (data['oneSignalSubscriptionId'] as String?)?.trim() ??
-            (data['oneSignalPlayerId'] as String?)?.trim();
-        if (subId != null && subId.isNotEmpty) {
-          subIds.add(subId);
+        final token = (data['fcmToken'] as String?)?.trim();
+        if (token != null && token.isNotEmpty) {
+          fcmTokens.add(token);
         }
       }
     }
@@ -806,7 +785,7 @@ class FamilyRemoteRepository {
       uids.add(targetMemberId);
     }
 
-    return (uids: uids, subscriptionIds: subIds);
+    return (uids: uids, fcmTokens: fcmTokens);
   }
 
   /// أُرجع قائمة `uid` للأفراد المتاحين (مع استبعاد [excludeUid] — عادةً الكفيف).
@@ -824,23 +803,23 @@ class FamilyRemoteRepository {
   }
 
   // -------------------------------------------------------------------------
-  // إرسال إشعارات المكالمات العاجلة (Cloud/Edge Function أو OneSignal)
+  // إرسال إشعارات المكالمات العاجلة عبر FCM (نقطة خادم آمنة عند ضبطها)
   // -------------------------------------------------------------------------
 
-  /// رابط نقطة إرسال الإشعارات الآمنة على الخادم (يُمرَّر عبر `--dart-define=PUSH_DISPATCH_URL=...`
-  /// بدون تضمين أي مفتاح REST سري داخل التطبيق).
+  /// رابط نقطة إرسال إشعارات FCM الآمنة على الخادم (يُمرَّر عبر `--dart-define=PUSH_DISPATCH_URL=...`).
   static const String _pushDispatchUrl = String.fromEnvironment(
     'PUSH_DISPATCH_URL',
     defaultValue: '',
   );
 
-  static const String _defaultOneSignalAndroidChannelId =
-      '52af8b48-a2e1-49b9-aa37-b4a2d3b8e888';
-
-  /// يُرسل إشعاراً عالي الأولوية (Wake-Up) لإيقاظ جهاز المساعد حتى عند إغلاق التطبيق.
+  /// يُرسل إشعار FCM عالي الأولوية (Wake-Up) عبر نقطة الخادم عند ضبط `PUSH_DISPATCH_URL`.
+  ///
+  /// ملاحظة: لا يحتوي هذا المستودع على خادم إرسال FCM (Cloud Function / Render endpoint)
+  /// ولا يُستخدم OneSignal؛ تُقرأ رموز `fcmToken` من `users/{uid}` وتُمرَّر مع القناة
+  /// `basira_incoming_call_v2` وأولوية `high`.
   Future<void> sendPushNotification({
     required List<String> targetExternalIds,
-    List<String> targetSubscriptionIds = const <String>[],
+    List<String> targetFcmTokens = const <String>[],
     required String title,
     required String message,
     required String collapseId,
@@ -851,17 +830,16 @@ class FamilyRemoteRepository {
     String? channelName,
     String? familyId,
   }) async {
-    if (targetExternalIds.isEmpty && targetSubscriptionIds.isEmpty) return;
+    if (targetExternalIds.isEmpty && targetFcmTokens.isEmpty) return;
 
     final resolvedChannelName = (channelName ?? agoraChannelId)?.trim();
-    final androidChannelId =
-        ApiKeys.oneSignalAndroidChannelId.trim().isNotEmpty
-            ? ApiKeys.oneSignalAndroidChannelId.trim()
-            : _defaultOneSignalAndroidChannelId;
+    const androidChannelId = FcmCallNotificationService.incomingCallChannelId;
 
     final dataPayload = <String, String>{
       'requestId': requestId,
       'type': notificationType,
+      'callState': notificationType,
+      'android_channel_id': androidChannelId,
       if (callerName != null && callerName.trim().isNotEmpty)
         'callerName': callerName.trim(),
       if (resolvedChannelName != null &&
@@ -873,93 +851,49 @@ class FamilyRemoteRepository {
         'familyId': familyId.trim(),
     };
 
-    // 1) المسار الآمن المفضّل: عبر Cloud / Edge Function (بدون مفتاح سري في العميل).
-    if (_pushDispatchUrl.trim().isNotEmpty) {
-      try {
-        final response = await http
-            .post(
-              Uri.parse(_pushDispatchUrl.trim()),
-              headers: const <String, String>{
-                'Content-Type': 'application/json; charset=utf-8',
-              },
-              body: jsonEncode(<String, dynamic>{
-                'targetExternalIds': targetExternalIds,
-                'targetSubscriptionIds': targetSubscriptionIds,
-                'title': title,
-                'message': message,
-                'collapseId': collapseId,
-                'android_channel_id': androidChannelId,
-                'data': dataPayload,
-                'priority': 10,
-                'ttl': 45,
-              }),
-            )
-            .timeout(const Duration(seconds: 10));
-        if (response.statusCode >= 200 && response.statusCode < 300) {
-          debugPrint('Server push dispatch sent (${response.statusCode})');
-          return;
-        }
-        debugPrint(
-          'Server push dispatch error (${response.statusCode}): ${response.body}',
-        );
-      } catch (e) {
-        debugPrint('Server push dispatch failed: $e');
-      }
-    }
-
-    // 2) احتياطي للتطوير المحلي فقط إذا زُوِّد OneSignal REST key في api_keys.dart المحلي.
-    if (ApiKeys.oneSignalAppId.isEmpty ||
-        ApiKeys.oneSignalRestApiKey.isEmpty) {
+    if (_pushDispatchUrl.trim().isEmpty) {
       debugPrint(
-        'Push dispatch skipped: configure PUSH_DISPATCH_URL or OneSignal server function.',
+        '[FCM] Server push dispatch skipped: no PUSH_DISPATCH_URL configured '
+        '(targetUids=${targetExternalIds.length}, fcmTokens=${targetFcmTokens.length}, '
+        'type=$notificationType).',
       );
       return;
     }
 
     try {
-      final useSubscriptionIds = targetSubscriptionIds.isNotEmpty &&
-          (targetExternalIds.isEmpty ||
-              targetSubscriptionIds.length >= targetExternalIds.length);
-      final body = <String, dynamic>{
-        'app_id': ApiKeys.oneSignalAppId,
-        if (useSubscriptionIds)
-          'include_subscription_ids': targetSubscriptionIds
-        else
-          'include_aliases': <String, dynamic>{
-            'external_id': targetExternalIds,
-          },
-        'target_channel': 'push',
-        'headings': <String, String>{'ar': title, 'en': title},
-        'contents': <String, String>{'ar': message, 'en': message},
-        'collapse_id': collapseId,
-        'priority': 10,
-        'ttl': 45,
-        'android_visibility': 1,
-        'android_channel_id': androidChannelId,
-        'data': dataPayload,
-        'ios_sound': 'family_alert.wav',
-      };
-
       final response = await http
           .post(
-            Uri.parse('https://api.onesignal.com/notifications'),
-            headers: <String, String>{
+            Uri.parse(_pushDispatchUrl.trim()),
+            headers: const <String, String>{
               'Content-Type': 'application/json; charset=utf-8',
-              'Authorization': 'Key ${ApiKeys.oneSignalRestApiKey}',
             },
-            body: jsonEncode(body),
+            body: jsonEncode(<String, dynamic>{
+              'targetUids': targetExternalIds,
+              'fcmTokens': targetFcmTokens,
+              'title': title,
+              'message': message,
+              'collapseId': collapseId,
+              'android_channel_id': androidChannelId,
+              'android': <String, dynamic>{
+                'priority': 'high',
+                'notification': <String, dynamic>{
+                  'channel_id': androidChannelId,
+                },
+              },
+              'data': dataPayload,
+              'ttl': 45,
+            }),
           )
           .timeout(const Duration(seconds: 10));
-
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        debugPrint(
-          'OneSignal sendPush error (${response.statusCode}): ${response.body}',
-        );
-      } else {
-        debugPrint('OneSignal push sent (${response.statusCode})');
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        debugPrint('[FCM] Server push dispatch sent (${response.statusCode})');
+        return;
       }
+      debugPrint(
+        '[FCM] Server push dispatch error (${response.statusCode}): ${response.body}',
+      );
     } catch (e) {
-      debugPrint('OneSignal sendPush failed: $e');
+      debugPrint('[FCM] Server push dispatch failed: $e');
     }
   }
 

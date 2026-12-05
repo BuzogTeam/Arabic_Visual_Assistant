@@ -9,6 +9,7 @@ import '../../../core/services/tts_haptic_service.dart';
 import '../../../services/local_audio_alert_service.dart';
 import '../../../theme/app_theme.dart';
 import '../data/family_remote_repository.dart';
+import '../data/services/fcm_call_notification_service.dart';
 import '../data/services/incoming_call_bridge.dart';
 import 'helper_live_video_screen.dart';
 import 'widgets/family_ui_components.dart';
@@ -116,11 +117,23 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
           if (_isClosedStatus(model.status)) {
             _closedMessage = _closedMessageFor(model.status);
             unawaited(_audioAlert.stop());
+            unawaited(
+              FcmCallNotificationService.instance
+                  .syncHelpRequestStatusToNotificationBar(
+                requestId: model.requestId,
+                status: model.status,
+                peerName: widget.blindUserName,
+              ),
+            );
           } else if (model.status == HelpRequestStatus.accepted &&
               model.acceptedByUserId != _service.uid) {
             _acceptedByMe = false;
             _takenByOtherName = model.acceptedByName ?? 'فرد آخر';
             unawaited(_audioAlert.stop());
+            unawaited(
+              FcmCallNotificationService.instance
+                  .dismissIncomingCallNotification(model.requestId),
+            );
           }
         });
 
@@ -226,6 +239,7 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
         channelId: channel,
         appId: ApiKeys.agoraAppId,
         requestId: model.requestId,
+        peerName: widget.blindUserName,
       ),
     );
 

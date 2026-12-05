@@ -126,6 +126,11 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
         : HelpRequestStatus.cancelled;
     final notifyCancelled = _connState != CallConnectionState.connected;
 
+    final helperName =
+        (widget.request.acceptedByName?.trim().isNotEmpty ?? false)
+            ? widget.request.acceptedByName!.trim()
+            : 'فرد العائلة';
+
     // إيقاف أي نطق أو تنبيه صوتي نشط وإغلاق الشاشة فوراً دون انتظار Agora أو Firestore.
     unawaited(TtsHapticService.instance.stop());
     _safePop();
@@ -135,6 +140,7 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
       requestId: widget.request.requestId,
       status: endStatus,
       notifyFamilyCancelled: notifyCancelled,
+      peerName: helperName,
     );
   }
 
@@ -150,6 +156,7 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
         status: _connState == CallConnectionState.connected
             ? HelpRequestStatus.ended
             : HelpRequestStatus.cancelled,
+        peerName: widget.request.acceptedByName,
       );
     }
     super.dispose();

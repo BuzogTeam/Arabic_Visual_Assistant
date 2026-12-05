@@ -122,7 +122,12 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
       _retrying = true;
       _connState = CallConnectionState.connecting;
     });
-    unawaited(_service.joinAsHelperLiveCall(widget.request));
+    unawaited(
+      _service.joinAsHelperLiveCall(
+        widget.request,
+        callerName: widget.blindUserName,
+      ),
+    );
     if (mounted) {
       setState(() => _retrying = false);
     }
@@ -148,6 +153,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
     _service.endLiveCallInBackground(
       requestId: widget.request.requestId,
       status: HelpRequestStatus.ended,
+      peerName: widget.blindUserName,
     );
   }
 
@@ -166,6 +172,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
       _service.endLiveCallInBackground(
         requestId: widget.request.requestId,
         status: HelpRequestStatus.ended,
+        peerName: widget.blindUserName,
       );
     }
     super.dispose();
