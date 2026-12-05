@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -6,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
 import '../../../core/app_contracts.dart';
+import 'family_formatters.dart';
 import 'services/fcm_call_notification_service.dart';
 
 /// نتيجة محاولة الانضمام إلى دائرة عائلية عبر رمز الدعوة.
@@ -621,16 +623,28 @@ class FamilyRemoteRepository {
   Future<HelpRequestModel> createHelpRequest({
     required String blindUserId,
     required String familyId,
+    String? callerName,
     String? targetMemberId,
+    String? targetMemberName,
   }) async {
     final docRef = _db.collection('help_requests').doc();
     final now = DateTime.now();
+    final cleanCaller = callerName?.trim();
+    final cleanTargetName = targetMemberName?.trim();
     final model = HelpRequestModel(
       requestId: docRef.id,
       blindUserId: blindUserId,
       familyId: familyId,
+      callerName: (cleanCaller != null && cleanCaller.isNotEmpty)
+          ? cleanCaller
+          : null,
       targetMemberId: targetMemberId,
+      targetMemberName:
+          (cleanTargetName != null && cleanTargetName.isNotEmpty)
+              ? cleanTargetName
+              : null,
       status: HelpRequestStatus.pending,
+      rawStatus: HelpRequestStatus.pending.name,
       agoraChannelId: 'ch_${docRef.id.substring(0, 8)}',
       isFaceBlurEnabled: true,
       createdAt: now,
@@ -638,6 +652,282 @@ class FamilyRemoteRepository {
     );
     await docRef.set(_toFirestore(model));
     return model;
+  }
+
+  /// استماع لحظي لكامل سجل مكالمات العون للعائلة (بدون فهرس مركب وبدون تصفية للحالات المنتهية/الملغية/الفائتة/المرفوضة).
+  Stream<List<HelpRequestModel>> streamFamilyHelpCallHistory(String familyId) {
+    final cleanFamilyId = familyId.trim();
+    if (cleanFamilyId.isEmpty) {
+      return Stream<List<HelpRequestModel>>.value(const <HelpRequestModel>[]);
+    }
+    return _db
+        .collection('help_requests')
+        .where('familyId', isEqualTo: cleanFamilyId)
+        .snapshots()
+        .map((snap) {
+      final list = snap.docs
+          .map((doc) => helpRequestFromMap(doc.id, doc.data()))
+          .toList()
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      return list;
+    });
+  }
+
+  /// استماع لحظي لكامل سجل مكالمات العون للمستخدم (بالعائلة إن وُجدت، أو بمعرّف المستخدم كبديل بدون فهرس مركب).
+  Stream<List<HelpRequestModel>> streamUserHelpCallHistory({
+    required String uid,
+    String? familyId,
+  }) {
+    final cleanFamilyId = familyId?.trim() ?? '';
+    if (cleanFamilyId.isNotEmpty) {
+      return streamFamilyHelpCallHistory(cleanFamilyId);
+    }
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) {
+      return Stream<List<HelpRequestModel>>.value(const <HelpRequestModel>[]);
+    }
+    return _db
+        .collection('help_requests')
+        .where('blindUserId', isEqualTo: cleanUid)
+        .snapshots()
+        .map((snap) {
+      final list = snap.docs
+          .map((doc) => helpRequestFromMap(doc.id, doc.data()))
+          .toList()
+        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      return list;
+    });
+  }
+
+  /// استماع لحظي لخريطة أسماء أعضاء العائلة (`uid -> displayName`) لإظهار الاسم الصحيح حتى في السجلات القديمة.
+  Stream<Map<String, String>> streamFamilyMemberNameMap(String familyId) {
+    final cleanFamilyId = familyId.trim();
+    if (cleanFamilyId.isEmpty) {
+      return Stream<Map<String, String>>.value(const <String, String>{});
+    }
+    return _db.collection('families').doc(cleanFamilyId).snapshots().map((snap) {
+      if (!snap.exists || snap.data() == null) return const <String, String>{};
+      final data = snap.data()!;
+      final names = <String, String>{};
+      final blindOwnerId = (data['blindUserId'] as String?)?.trim() ?? '';
+      final ownerName = (data['ownerName'] as String?)?.trim() ?? '';
+      if (blindOwnerId.isNotEmpty && ownerName.isNotEmpty) {
+        names[blindOwnerId] = ownerName;
+      }
+      final profilesRaw = data['memberProfiles'];
+      if (profilesRaw is Map) {
+        profilesRaw.forEach((key, value) {
+          final uid = key.toString().trim();
+          if (uid.isEmpty || value is! Map) return;
+          final name = (value['name'] ?? value['displayName'])?.toString().trim() ?? '';
+          if (name.isNotEmpty) {
+            names[uid] = name;
+          }
+        });
+      }
+      return names;
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // مشاركة الموقع الجغرافي الحيّة مع أفراد العائلة (Firestore)
+  // -------------------------------------------------------------------------
+
+  /// يحفظ سجل موقع جغرافي حقيقي في Firestore (`shared_locations` + تحديث `latestSharedLocation` في `families/{familyId}`)
+  /// ولا يعود بالنجاح إلا بعد تأكيد الكتابة فعلياً في قاعدة البيانات.
+  Future<SharedLocationModel> shareLocation({
+    required String familyId,
+    required String senderUid,
+    required String senderName,
+    required double latitude,
+    required double longitude,
+    double? accuracy,
+    String? address,
+  }) async {
+    final cleanFamilyId = familyId.trim();
+    final cleanSenderUid = senderUid.trim();
+    if (cleanFamilyId.isEmpty || cleanSenderUid.isEmpty) {
+      throw StateError('Missing familyId or senderUid for location sharing.');
+    }
+    if (!latitude.isFinite || !longitude.isFinite) {
+      throw ArgumentError('Invalid GPS coordinates ($latitude, $longitude).');
+    }
+
+    final cleanSenderName = senderName.trim().isNotEmpty
+        ? senderName.trim()
+        : kDefaultFamilyPersonName;
+    final cleanAddress = address?.trim();
+    final mapsUrl = buildGoogleMapsUrl(latitude, longitude);
+    final clientNow = DateTime.now();
+    final docRef = _db.collection('shared_locations').doc();
+
+    final payload = <String, dynamic>{
+      'locationId': docRef.id,
+      'familyId': cleanFamilyId,
+      'activeFamilyId': cleanFamilyId,
+      'senderUid': cleanSenderUid,
+      'senderName': cleanSenderName,
+      'latitude': latitude,
+      'longitude': longitude,
+      if (accuracy != null && accuracy.isFinite) 'accuracy': accuracy,
+      if (cleanAddress != null && cleanAddress.isNotEmpty)
+        'address': cleanAddress,
+      'mapsUrl': mapsUrl,
+      'sentAt': FieldValue.serverTimestamp(),
+      'sentAtClientMs': clientNow.millisecondsSinceEpoch,
+    };
+
+    var wroteCollection = false;
+    var wroteFamilyDoc = false;
+    Object? lastError;
+
+    try {
+      await docRef.set(payload).timeout(const Duration(seconds: 12));
+      wroteCollection = true;
+    } catch (e) {
+      lastError = e;
+      debugPrint('shareLocation(shared_locations) failed: $e');
+    }
+
+    try {
+      await _db.collection('families').doc(cleanFamilyId).update(<String, dynamic>{
+        'latestSharedLocation': payload,
+        'latestSharedLocationUpdatedAt': FieldValue.serverTimestamp(),
+      }).timeout(const Duration(seconds: 12));
+      wroteFamilyDoc = true;
+    } catch (e) {
+      lastError ??= e;
+      debugPrint('shareLocation(families.latestSharedLocation) failed: $e');
+    }
+
+    if (!wroteCollection && !wroteFamilyDoc) {
+      throw lastError ?? StateError('Firestore location write failed.');
+    }
+
+    return SharedLocationModel(
+      locationId: docRef.id,
+      familyId: cleanFamilyId,
+      senderUid: cleanSenderUid,
+      senderName: cleanSenderName,
+      latitude: latitude,
+      longitude: longitude,
+      accuracy: accuracy != null && accuracy.isFinite ? accuracy : null,
+      address:
+          (cleanAddress != null && cleanAddress.isNotEmpty) ? cleanAddress : null,
+      mapsUrl: mapsUrl,
+      sentAt: clientNow,
+    );
+  }
+
+  /// استماع لحظي لسجلات المواقع المُشاركة داخل العائلة (الأحدث أولاً، بدون فهرس مركب).
+  ///
+  /// يدمج مجموعة `shared_locations` مع حقل `latestSharedLocation` في `families/{familyId}`
+  /// لضمان وصول الموقع الحيّ حتى في حال اختلاف قواعد Firestore.
+  Stream<List<SharedLocationModel>> streamFamilySharedLocations(
+    String familyId,
+  ) {
+    final cleanFamilyId = familyId.trim();
+    if (cleanFamilyId.isEmpty) {
+      return Stream<List<SharedLocationModel>>.value(
+        const <SharedLocationModel>[],
+      );
+    }
+
+    late final StreamController<List<SharedLocationModel>> controller;
+    StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? colSub;
+    StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? famSub;
+
+    List<SharedLocationModel> collectionItems = const <SharedLocationModel>[];
+    SharedLocationModel? familyLatest;
+    bool colReady = false;
+    bool famReady = false;
+    Object? colError;
+    Object? famError;
+
+    void emitMerged() {
+      if (controller.isClosed) return;
+      if (!colReady && !famReady) return;
+      final byId = <String, SharedLocationModel>{};
+      if (familyLatest != null) {
+        byId[familyLatest!.locationId] = familyLatest!;
+      }
+      for (final item in collectionItems) {
+        byId[item.locationId] = item;
+      }
+      final merged = byId.values.toList()
+        ..sort((a, b) => b.sentAt.compareTo(a.sentAt));
+      controller.add(merged);
+    }
+
+    controller = StreamController<List<SharedLocationModel>>(
+      onListen: () {
+        colSub = _db
+            .collection('shared_locations')
+            .where('familyId', isEqualTo: cleanFamilyId)
+            .snapshots()
+            .listen(
+          (snap) {
+            colReady = true;
+            colError = null;
+            final parsed = <SharedLocationModel>[];
+            for (final doc in snap.docs) {
+              final item = sharedLocationFromMap(doc.id, doc.data());
+              if (item != null) parsed.add(item);
+            }
+            collectionItems = parsed;
+            emitMerged();
+          },
+          onError: (Object error, StackTrace stack) {
+            colError = error;
+            debugPrint('streamFamilySharedLocations(collection) error: $error');
+            if (famError != null && !famReady && !controller.isClosed) {
+              controller.addError(error, stack);
+            } else {
+              colReady = true;
+              emitMerged();
+            }
+          },
+        );
+
+        famSub = _db
+            .collection('families')
+            .doc(cleanFamilyId)
+            .snapshots()
+            .listen(
+          (snap) {
+            famReady = true;
+            famError = null;
+            final rawLatest = snap.data()?['latestSharedLocation'];
+            if (rawLatest is Map) {
+              final map = Map<String, dynamic>.from(rawLatest);
+              final id = (map['locationId'] as String?)?.trim().isNotEmpty == true
+                  ? (map['locationId'] as String).trim()
+                  : 'latest_$cleanFamilyId';
+              familyLatest = sharedLocationFromMap(id, map);
+            } else {
+              familyLatest = null;
+            }
+            emitMerged();
+          },
+          onError: (Object error, StackTrace stack) {
+            famError = error;
+            debugPrint('streamFamilySharedLocations(familyDoc) error: $error');
+            if (colError != null && !colReady && !controller.isClosed) {
+              controller.addError(error, stack);
+            } else {
+              famReady = true;
+              emitMerged();
+            }
+          },
+        );
+      },
+      onCancel: () async {
+        await colSub?.cancel();
+        await famSub?.cancel();
+      },
+    );
+
+    return controller.stream;
   }
 
   /// قبول طلب المساعدة ذرياً عبر Firestore Transaction.
@@ -703,8 +993,7 @@ class FamilyRemoteRepository {
       <String, dynamic>{
         'latitude': latitude,
         'longitude': longitude,
-        'locationUrl':
-            locationUrl ?? 'https://maps.google.com/?q=$latitude,$longitude',
+        'locationUrl': locationUrl ?? buildGoogleMapsUrl(latitude, longitude),
         'locationUpdatedAt': FieldValue.serverTimestamp(),
       },
     );
@@ -812,6 +1101,9 @@ class FamilyRemoteRepository {
     defaultValue: '',
   );
 
+  /// هل رابط نقطة الخادم الاختيارية لإرسال إشعارات FCM مضبوط؟
+  bool get isPushDispatchConfigured => _pushDispatchUrl.trim().isNotEmpty;
+
   /// يُرسل إشعار FCM عالي الأولوية (Wake-Up) عبر نقطة الخادم عند ضبط `PUSH_DISPATCH_URL`.
   ///
   /// ملاحظة: لا يحتوي هذا المستودع على خادم إرسال FCM (Cloud Function / Render endpoint)
@@ -829,11 +1121,14 @@ class FamilyRemoteRepository {
     String? agoraChannelId,
     String? channelName,
     String? familyId,
+    Map<String, String>? extraData,
   }) async {
     if (targetExternalIds.isEmpty && targetFcmTokens.isEmpty) return;
 
     final resolvedChannelName = (channelName ?? agoraChannelId)?.trim();
-    const androidChannelId = FcmCallNotificationService.incomingCallChannelId;
+    final androidChannelId = notificationType == 'location_share'
+        ? FcmCallNotificationService.locationShareChannelId
+        : FcmCallNotificationService.incomingCallChannelId;
 
     final dataPayload = <String, String>{
       'requestId': requestId,
@@ -849,6 +1144,7 @@ class FamilyRemoteRepository {
       },
       if (familyId != null && familyId.trim().isNotEmpty)
         'familyId': familyId.trim(),
+      if (extraData != null) ...extraData,
     };
 
     if (_pushDispatchUrl.trim().isEmpty) {
@@ -898,14 +1194,19 @@ class FamilyRemoteRepository {
   }
 
   // -------------------------------------------------------------------------
-  // Firestore ↔ Model conversion (private)
+  // Firestore ↔ Model conversion
   // -------------------------------------------------------------------------
 
   Map<String, dynamic> _toFirestore(HelpRequestModel m) => <String, dynamic>{
         'requestId': m.requestId,
         'blindUserId': m.blindUserId,
         'familyId': m.familyId,
+        if (m.callerName != null && m.callerName!.trim().isNotEmpty)
+          'callerName': m.callerName!.trim(),
         'targetMemberId': m.targetMemberId,
+        if (m.targetMemberName != null &&
+            m.targetMemberName!.trim().isNotEmpty)
+          'targetMemberName': m.targetMemberName!.trim(),
         'status': m.status.name,
         'acceptedByUserId': m.acceptedByUserId,
         'acceptedByName': m.acceptedByName,
@@ -915,28 +1216,107 @@ class FamilyRemoteRepository {
         'expiresAt': Timestamp.fromDate(m.expiresAt),
       };
 
-  HelpRequestModel _fromFirestore(String id, Map<String, dynamic> data) {
+  HelpRequestModel _fromFirestore(String id, Map<String, dynamic> data) =>
+      helpRequestFromMap(id, data);
+
+  /// يحوّل خريطة مستند `help_requests` إلى [HelpRequestModel] مع دعم كل مرادفات الحالات.
+  static HelpRequestModel helpRequestFromMap(
+    String id,
+    Map<String, dynamic> data,
+  ) {
+    final rawStatus = data['status']?.toString();
+    final callerName = (data['callerName'] ??
+            data['blindUserName'] ??
+            data['senderName'])
+        ?.toString()
+        .trim();
+    final targetMemberName =
+        (data['targetMemberName'] ?? data['targetName'])?.toString().trim();
+    final lat = _parseDouble(data['latitude']);
+    final lng = _parseDouble(data['longitude']);
     return HelpRequestModel(
       requestId: id,
       blindUserId: data['blindUserId'] as String? ?? '',
       familyId: data['familyId'] as String? ?? '',
+      callerName:
+          (callerName != null && callerName.isNotEmpty) ? callerName : null,
       targetMemberId: data['targetMemberId'] as String?,
-      status: HelpRequestStatus.values.firstWhere(
-        (e) => e.name == data['status'],
-        orElse: () => HelpRequestStatus.pending,
-      ),
+      targetMemberName: (targetMemberName != null && targetMemberName.isNotEmpty)
+          ? targetMemberName
+          : null,
+      status: parseHelpRequestStatus(rawStatus),
+      rawStatus: rawStatus,
       acceptedByUserId: data['acceptedByUserId'] as String?,
       acceptedByName: data['acceptedByName'] as String?,
       agoraChannelId: data['agoraChannelId'] as String? ?? '',
       isFaceBlurEnabled: data['isFaceBlurEnabled'] as bool? ?? true,
-      createdAt: _parseTimestamp(data['createdAt']),
-      expiresAt: _parseTimestamp(data['expiresAt']),
+      latitude: lat,
+      longitude: lng,
+      locationUrl: data['locationUrl'] as String?,
+      createdAt: _parseTimestampStatic(data['createdAt']),
+      expiresAt: _parseTimestampStatic(data['expiresAt']),
     );
   }
 
-  DateTime _parseTimestamp(dynamic value) {
+  /// يحوّل خريطة مستند موقع مشارَك إلى [SharedLocationModel] (يعيد `null` إن غابت الإحداثيات الحقيقية).
+  static SharedLocationModel? sharedLocationFromMap(
+    String id,
+    Map<String, dynamic> data,
+  ) {
+    final lat = _parseDouble(data['latitude'] ?? data['lat']);
+    final lng = _parseDouble(data['longitude'] ?? data['lng']);
+    if (lat == null || lng == null || !lat.isFinite || !lng.isFinite) {
+      return null;
+    }
+
+    final familyId =
+        (data['familyId'] ?? data['activeFamilyId'] ?? '').toString().trim();
+    final senderUid = (data['senderUid'] ?? '').toString().trim();
+    final rawName =
+        (data['senderName'] ?? data['callerName'] ?? '').toString().trim();
+    final senderName =
+        rawName.isNotEmpty ? rawName : kDefaultFamilyPersonName;
+    final rawMapsUrl = (data['mapsUrl'] ?? data['locationUrl'] ?? '')
+        .toString()
+        .trim();
+    final mapsUrl = rawMapsUrl.isNotEmpty
+        ? rawMapsUrl
+        : buildGoogleMapsUrl(lat, lng);
+    final rawAddress = (data['address'] ?? '').toString().trim();
+    final accuracy = _parseDouble(data['accuracy']);
+    final sentAt = data['sentAt'] != null
+        ? _parseTimestampStatic(data['sentAt'])
+        : _parseTimestampStatic(data['sentAtClientMs']);
+
+    return SharedLocationModel(
+      locationId: id,
+      familyId: familyId,
+      senderUid: senderUid,
+      senderName: senderName,
+      latitude: lat,
+      longitude: lng,
+      accuracy: (accuracy != null && accuracy.isFinite) ? accuracy : null,
+      address: rawAddress.isNotEmpty ? rawAddress : null,
+      mapsUrl: mapsUrl,
+      sentAt: sentAt,
+    );
+  }
+
+  static double? _parseDouble(dynamic value) {
+    if (value is num) return value.toDouble();
+    if (value is String) return double.tryParse(value.trim());
+    return null;
+  }
+
+  DateTime _parseTimestamp(dynamic value) => _parseTimestampStatic(value);
+
+  static DateTime _parseTimestampStatic(dynamic value) {
     if (value is Timestamp) return value.toDate();
     if (value is int) return DateTime.fromMillisecondsSinceEpoch(value);
+    if (value is String) {
+      final parsed = DateTime.tryParse(value.trim());
+      if (parsed != null) return parsed;
+    }
     return DateTime.now();
   }
 }

@@ -107,12 +107,20 @@ class _WaitingForFamilyScreenState extends State<WaitingForFamilyScreen> {
         } else if (model.status == HelpRequestStatus.timeout && !_timedOut) {
           _handleTimeout();
         } else if ((model.status == HelpRequestStatus.cancelled ||
-                model.status == HelpRequestStatus.ended) &&
+                model.status == HelpRequestStatus.ended ||
+                model.status == HelpRequestStatus.declined) &&
             !_cancelling) {
           _cancelling = true;
           _waitingCueTimer?.cancel();
           _localTimeoutTimer?.cancel();
-          _tts.feedback('تم إغلاق طلب المساعدة.', kind: HapticKind.tap);
+          _tts.feedback(
+            model.status == HelpRequestStatus.declined
+                ? 'اعتذر فرد العائلة عن تلبية الطلب حالياً.'
+                : 'تم إغلاق طلب المساعدة.',
+            kind: model.status == HelpRequestStatus.declined
+                ? HapticKind.warning
+                : HapticKind.tap,
+          );
           if (mounted && Navigator.of(context).canPop()) {
             Navigator.of(context).pop();
           }

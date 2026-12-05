@@ -11,6 +11,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app_contracts.dart';
 import '../constants/app_constants.dart';
 import '../../config/api_keys.dart';
+import '../../features/family/data/family_formatters.dart';
 import '../../features/family/data/family_remote_repository.dart';
 import '../../features/family/data/services/fcm_call_notification_service.dart';
 import '../../features/family/data/services/incoming_call_bridge.dart';
@@ -28,9 +29,35 @@ enum QuickHelpOutcome { noMembers, sent, failed }
 
 /// نتيجة عملية طلب المساعدة.
 class QuickHelpResult {
-  const QuickHelpResult(this.outcome, this.message);
+  const QuickHelpResult(this.outcome, this.message, {this.sharedLocation});
   final QuickHelpOutcome outcome;
   final String message;
+  final SharedLocationModel? sharedLocation;
+}
+
+/// حالة الحصول على الموقع الجغرافي الحقيقي من الجهاز (GPS + الأذونات).
+enum LocationAcquisitionStatus {
+  success,
+  serviceDisabled,
+  permissionDenied,
+  failed,
+}
+
+/// نتيجة جلب الإحداثيات الحقيقية من خدمة الموقع على الجهاز.
+class LocationAcquisitionResult {
+  const LocationAcquisitionResult({
+    required this.status,
+    this.latitude,
+    this.longitude,
+    this.accuracy,
+    this.address,
+  });
+
+  final LocationAcquisitionStatus status;
+  final double? latitude;
+  final double? longitude;
+  final double? accuracy;
+  final String? address;
 }
 
 /// فرد من العائلة (يدعم الأعضاء المتزامنين لحظياً عبر السحابة والأرقام المحفوظة محلياً).
@@ -85,6 +112,61 @@ class FamilyHelpService extends ChangeNotifier {
   @visibleForTesting
   void setCallServiceForTesting(LiveHelpCallService? service) {
     _callService = service;
+  }
+
+  Future<LocationAcquisitionResult> Function()? _locationAcquisitionOverride;
+  Future<SharedLocationModel> Function({
+    required String familyId,
+    required String senderUid,
+    required String senderName,
+    required double latitude,
+    required double longitude,
+    double? accuracy,
+    String? address,
+  })? _shareLocationOverride;
+  Future<void> Function({
+    required String familyId,
+    required SharedLocationModel sharedLocation,
+    FamilyMember? to,
+  })? _locationPushOverride;
+
+  /// يتيح حقن مزود الموقع وكاتب Firestore للاختبارات دون الاعتماد على GPS حقيقي أو شبكة.
+  @visibleForTesting
+  void configureLocationTesting({
+    String? uid,
+    String? familyId,
+    String? helperName,
+    Future<LocationAcquisitionResult> Function()? locationAcquirer,
+    Future<SharedLocationModel> Function({
+      required String familyId,
+      required String senderUid,
+      required String senderName,
+      required double latitude,
+      required double longitude,
+      double? accuracy,
+      String? address,
+    })? locationWriter,
+    Future<void> Function({
+      required String familyId,
+      required SharedLocationModel sharedLocation,
+      FamilyMember? to,
+    })? pushDispatcher,
+  }) {
+    _uid = uid;
+    _familyId = familyId;
+    if (helperName != null) {
+      _helperName = helperName;
+    }
+    _locationAcquisitionOverride = locationAcquirer;
+    _shareLocationOverride = locationWriter;
+    _locationPushOverride = pushDispatcher;
+  }
+
+  @visibleForTesting
+  void resetLocationTesting() {
+    _locationAcquisitionOverride = null;
+    _shareLocationOverride = null;
+    _locationPushOverride = null;
   }
 
   // ---------------------------------------------------------------------------
@@ -641,7 +723,9 @@ class FamilyHelpService extends ChangeNotifier {
         final request = await _repo.createHelpRequest(
           blindUserId: _uid!,
           familyId: _familyId!,
+          callerName: _helperName,
           targetMemberId: targetUid,
+          targetMemberName: to?.name,
         );
         _activeRequest = request;
         notifyListeners();
@@ -680,78 +764,238 @@ class FamilyHelpService extends ChangeNotifier {
     return _sendLocalQuickHelp(to: to);
   }
 
-  /// إرسال الموقع الجغرافي الحالي إلى دائرة العائلة (عبر السحابة أو رسالة نصية أو مشاركة).
+  /// إرسال الموقع الجغرافي الحقيقي إلى دائرة العائلة عبر Firestore مع انتظار تأكيد الكتابة فعلياً.
+  ///
+  /// لا يعيد نجاحاً أبداً في حال رفض إذن الموقع، أو إغلاق GPS، أو غياب `activeFamilyId`،
+  /// أو فشل الكتابة في Firestore.
   Future<QuickHelpResult> sendMyLocation({FamilyMember? to}) async {
-    final locationLink = await _tryGetLocationLink();
-    if (locationLink == null) {
+    final senderUid = _uid?.trim() ?? '';
+    if (senderUid.isEmpty) {
       return const QuickHelpResult(
         QuickHelpOutcome.failed,
-        'تعذر تحديد موقعك الحالي. تأكد من تفعيل خدمة الموقع ومنح الإذن للتطبيق.',
+        'تعذر إرسال الموقع: لم يتم تسجيل الدخول إلى الخدمة السحابية بعد. تحقق من الإنترنت وحاول مجدداً.',
       );
     }
 
-    final message = 'موقعي الحالي عبر تطبيق ${AppConstants.appName}: $locationLink';
-
-    // 1) إرسال فوري عبر إشعار سحابي لدائرة العائلة المتاحة إن وُجدت.
-    if (_uid != null && _familyId != null) {
+    var activeFamilyId = _familyId?.trim() ?? '';
+    if (activeFamilyId.isEmpty && _shareLocationOverride == null) {
       try {
-        final String? targetUid = (to != null && to.isCloud) ? to.id : null;
-        final targets = await _repo.getAvailableFamilyMemberTargets(
-          _familyId!,
-          excludeUid: _uid,
-          targetMemberId: targetUid,
-        );
-        if (targets.uids.isNotEmpty || targets.fcmTokens.isNotEmpty) {
-          final locationId = 'loc_${DateTime.now().millisecondsSinceEpoch}';
-          await _repo.sendPushNotification(
-            targetExternalIds: targets.uids,
-            targetFcmTokens: targets.fcmTokens,
-            title: 'مشاركة الموقع الحالي 📍',
-            message: to != null ? '$message (موجه إلى ${to.name})' : message,
-            collapseId: locationId,
-            requestId: locationId,
-            notificationType: 'location_share',
-            callerName: _helperName,
-            familyId: _familyId,
-          );
-          return const QuickHelpResult(
-            QuickHelpOutcome.sent,
-            'تم إرسال موقعك الحالي إلى أفراد العائلة بنجاح.',
-          );
+        final resolved = await _repo.getUserFamilyId(senderUid);
+        if (resolved != null && resolved.trim().isNotEmpty) {
+          activeFamilyId = resolved.trim();
+          _familyId = activeFamilyId;
+          try {
+            await _prefs?.setString(_kActiveFamilyId, activeFamilyId);
+          } catch (_) {}
+          _subscribeToFamilyMembers(activeFamilyId);
         }
       } catch (e) {
-        debugPrint('Cloud sendMyLocation failed: $e');
+        debugPrint('sendMyLocation getUserFamilyId failed: $e');
       }
     }
 
-    // 2) بديل محلي عبر رسالة نصية لأول فرد عائلة لديه رقم هاتف.
-    final phoneCandidates =
-        _localMembers.where((m) => m.phone.trim().isNotEmpty).toList();
-    if (phoneCandidates.isNotEmpty) {
-      final target = (to != null && to.phone.trim().isNotEmpty)
-          ? to
-          : phoneCandidates.first;
-      final opened = await messageMember(target, message);
-      if (opened) {
-        return QuickHelpResult(
-          QuickHelpOutcome.sent,
-          'تم تجهيز رسالة بموقعك الحالي إلى ${target.name}. اضغط إرسال.',
-        );
-      }
-    }
-
-    // 3) بديل أخير: نافذة المشاركة النظامية.
-    try {
-      await Share.share(message);
-      return const QuickHelpResult(
-        QuickHelpOutcome.sent,
-        'تم فتح نافذة مشاركة موقعك الحالي.',
-      );
-    } catch (e) {
-      debugPrint('Share location fallback failed: $e');
+    if (activeFamilyId.isEmpty) {
       return const QuickHelpResult(
         QuickHelpOutcome.failed,
-        'تعذر مشاركة الموقع حالياً.',
+        'تعذر إرسال الموقع: حسابك غير مرتبط بدائرة عائلية نشطة حالياً. انضم إلى عائلة أو شارك رمز الدعوة أولاً.',
+      );
+    }
+
+    // 1) جلب الإحداثيات الحقيقية من GPS مع التحقق من حالة الخدمة والإذن.
+    final locationResult = await _acquireCurrentLocation();
+    switch (locationResult.status) {
+      case LocationAcquisitionStatus.serviceDisabled:
+        return const QuickHelpResult(
+          QuickHelpOutcome.failed,
+          'خدمة الموقع (GPS) مغلقة حالياً. يرجى تفعيل الموقع من إعدادات الجهاز ثم المحاولة مجدداً.',
+        );
+      case LocationAcquisitionStatus.permissionDenied:
+        return const QuickHelpResult(
+          QuickHelpOutcome.failed,
+          'لم يتم منح إذن الوصول إلى الموقع الجغرافي. يرجى تفعيل إذن الموقع للتطبيق ثم المحاولة مجدداً.',
+        );
+      case LocationAcquisitionStatus.failed:
+        return const QuickHelpResult(
+          QuickHelpOutcome.failed,
+          'تعذر تحديد موقعك الجغرافي حالياً. تأكد من قوة إشارة الموقع وحاول مجدداً.',
+        );
+      case LocationAcquisitionStatus.success:
+        break;
+    }
+
+    final latitude = locationResult.latitude;
+    final longitude = locationResult.longitude;
+    if (latitude == null ||
+        longitude == null ||
+        !latitude.isFinite ||
+        !longitude.isFinite) {
+      return const QuickHelpResult(
+        QuickHelpOutcome.failed,
+        'تعذر الحصول على إحداثيات صالحة لموقعك الحالي. حاول مرة أخرى.',
+      );
+    }
+
+    final senderName = _helperName.trim().isNotEmpty
+        ? _helperName.trim()
+        : kDefaultFamilyPersonName;
+
+    // 2) انتظار الكتابة الفعلية في Firestore قبل إعلان أي نجاح.
+    final SharedLocationModel savedLocation;
+    try {
+      if (_shareLocationOverride != null) {
+        savedLocation = await _shareLocationOverride!(
+          familyId: activeFamilyId,
+          senderUid: senderUid,
+          senderName: senderName,
+          latitude: latitude,
+          longitude: longitude,
+          accuracy: locationResult.accuracy,
+          address: locationResult.address,
+        );
+      } else {
+        savedLocation = await _repo.shareLocation(
+          familyId: activeFamilyId,
+          senderUid: senderUid,
+          senderName: senderName,
+          latitude: latitude,
+          longitude: longitude,
+          accuracy: locationResult.accuracy,
+          address: locationResult.address,
+        );
+      }
+    } catch (e) {
+      debugPrint('sendMyLocation Firestore write failed: $e');
+      return const QuickHelpResult(
+        QuickHelpOutcome.failed,
+        'تعذر حفظ وإرسال موقعك إلى العائلة عبر السحابة. تحقق من الاتصال بالإنترنت وحاول مرة أخرى.',
+      );
+    }
+
+    // 3) بعد تأكيد Firestore فقط: إرسال إشعار الدفع الاختياري عبر PUSH_DISPATCH_URL إن كان مضبوطاً.
+    unawaited(
+      _dispatchOptionalLocationPush(
+        familyId: activeFamilyId,
+        sharedLocation: savedLocation,
+        to: to,
+      ),
+    );
+
+    final formattedTime = formatArabicDateTime(savedLocation.sentAt);
+    return QuickHelpResult(
+      QuickHelpOutcome.sent,
+      'تم إرسال وتأكيد حفظ موقعك الحالي لأفراد العائلة بنجاح ($formattedTime).',
+      sharedLocation: savedLocation,
+    );
+  }
+
+  Future<void> _dispatchOptionalLocationPush({
+    required String familyId,
+    required SharedLocationModel sharedLocation,
+    FamilyMember? to,
+  }) async {
+    try {
+      if (_locationPushOverride != null) {
+        await _locationPushOverride!(
+          familyId: familyId,
+          sharedLocation: sharedLocation,
+          to: to,
+        );
+        return;
+      }
+      if (!_repo.isPushDispatchConfigured) return;
+
+      final String? targetUid = (to != null && to.isCloud) ? to.id : null;
+      final targets = await _repo.getAvailableFamilyMemberTargets(
+        familyId,
+        excludeUid: _uid,
+        targetMemberId: targetUid,
+      );
+      if (targets.uids.isEmpty && targets.fcmTokens.isEmpty) return;
+
+      final body =
+          'شارك ${sharedLocation.senderName} موقعه الحالي عبر ${AppConstants.appName}: ${sharedLocation.mapsUrl}';
+      await _repo.sendPushNotification(
+        targetExternalIds: targets.uids,
+        targetFcmTokens: targets.fcmTokens,
+        title: 'موقع جغرافي جديد من ${sharedLocation.senderName}',
+        message: to != null ? '$body (موجه إلى ${to.name})' : body,
+        collapseId: sharedLocation.locationId,
+        requestId: sharedLocation.locationId,
+        notificationType: 'location_share',
+        callerName: sharedLocation.senderName,
+        familyId: familyId,
+        extraData: <String, String>{
+          'locationId': sharedLocation.locationId,
+          'senderUid': sharedLocation.senderUid,
+          'senderName': sharedLocation.senderName,
+          'latitude': sharedLocation.latitude.toString(),
+          'longitude': sharedLocation.longitude.toString(),
+          'mapsUrl': sharedLocation.mapsUrl,
+        },
+      );
+    } catch (e) {
+      debugPrint('Optional location push dispatch skipped: $e');
+    }
+  }
+
+  Future<LocationAcquisitionResult> _acquireCurrentLocation() async {
+    if (_locationAcquisitionOverride != null) {
+      return _locationAcquisitionOverride!();
+    }
+    try {
+      final serviceEnabled = await Geolocator.isLocationServiceEnabled();
+      if (!serviceEnabled) {
+        return const LocationAcquisitionResult(
+          status: LocationAcquisitionStatus.serviceDisabled,
+        );
+      }
+
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission == LocationPermission.denied ||
+          permission == LocationPermission.deniedForever) {
+        return const LocationAcquisitionResult(
+          status: LocationAcquisitionStatus.permissionDenied,
+        );
+      }
+
+      Position? pos;
+      try {
+        pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            timeLimit: Duration(seconds: 12),
+          ),
+        );
+      } catch (e) {
+        debugPrint('getCurrentPosition timed out or failed, checking recent lastKnown: $e');
+        final lastKnown = await Geolocator.getLastKnownPosition();
+        if (lastKnown != null) {
+          final age = DateTime.now().difference(lastKnown.timestamp);
+          if (age.inMinutes.abs() <= 5) {
+            pos = lastKnown;
+          }
+        }
+      }
+
+      if (pos == null || !pos.latitude.isFinite || !pos.longitude.isFinite) {
+        return const LocationAcquisitionResult(
+          status: LocationAcquisitionStatus.failed,
+        );
+      }
+
+      return LocationAcquisitionResult(
+        status: LocationAcquisitionStatus.success,
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+        accuracy: pos.accuracy.isFinite ? pos.accuracy : null,
+      );
+    } catch (e) {
+      debugPrint('_acquireCurrentLocation failed: $e');
+      return const LocationAcquisitionResult(
+        status: LocationAcquisitionStatus.failed,
       );
     }
   }
@@ -1066,7 +1310,8 @@ class FamilyHelpService extends ChangeNotifier {
           );
         } else if (model.status == HelpRequestStatus.ended ||
             model.status == HelpRequestStatus.cancelled ||
-            model.status == HelpRequestStatus.timeout) {
+            model.status == HelpRequestStatus.timeout ||
+            model.status == HelpRequestStatus.declined) {
           final endedNormally = model.status == HelpRequestStatus.ended;
           unawaited(
             FcmCallNotificationService.instance
@@ -1199,7 +1444,7 @@ class FamilyHelpService extends ChangeNotifier {
           timeLimit: Duration(seconds: 6),
         ),
       );
-      return 'https://maps.google.com/?q=${pos.latitude},${pos.longitude}';
+      return buildGoogleMapsUrl(pos.latitude, pos.longitude);
     } catch (e) {
       debugPrint('location failed: $e');
       return null;

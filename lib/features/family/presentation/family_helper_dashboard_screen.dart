@@ -1,16 +1,40 @@
-import 'package:cloud_firestore/cloud_firestore.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../../../core/app_contracts.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
 import '../../../theme/app_theme.dart';
+import '../data/family_formatters.dart';
+import '../data/family_remote_repository.dart';
+import '../data/services/fcm_call_notification_service.dart';
 import 'incoming_help_request_sheet.dart';
 import 'widgets/family_ui_components.dart';
+import 'widgets/help_call_history_card.dart';
+import 'widgets/shared_location_card.dart';
 
-/// شاشة الانضمام والاستقبال لفرد العائلة / المتطوع.
+/// شاشة الانضمام والاستقبال لفرد العائلة / المتطوع (المواقع المُشاركة الحيّة + سجل مكالمات العون الكامل).
 class FamilyHelperDashboardScreen extends StatefulWidget {
-  const FamilyHelperDashboardScreen({super.key});
+  const FamilyHelperDashboardScreen({
+    super.key,
+    this.familyIdOverride,
+    this.helpHistoryStreamOverride,
+    this.sharedLocationsStreamOverride,
+    this.memberNamesStreamOverride,
+    this.onNewLocationArrival,
+    this.onOpenMapsOverride,
+    this.nowOverride,
+  });
+
+  final String? familyIdOverride;
+  final Stream<List<HelpRequestModel>>? helpHistoryStreamOverride;
+  final Stream<List<SharedLocationModel>>? sharedLocationsStreamOverride;
+  final Stream<Map<String, String>>? memberNamesStreamOverride;
+  final Future<void> Function(SharedLocationModel location)?
+      onNewLocationArrival;
+  final Future<bool> Function(Uri uri)? onOpenMapsOverride;
+  final DateTime? nowOverride;
 
   @override
   State<FamilyHelperDashboardScreen> createState() =>
@@ -23,21 +47,28 @@ class _FamilyHelperDashboardScreenState
   final TtsHapticService _tts = TtsHapticService.instance;
 
   final Set<String> _autoOpenedRequestIds = <String>{};
+  final Set<String> _seenLocationIds = <String>{};
+  bool _locationsSeeded = false;
   String? _streamFamilyId;
-  bool _useOrderedQuery = true;
   bool _isSheetOpen = false;
-  Stream<QuerySnapshot<Map<String, dynamic>>>? _requestsStream;
+  Stream<List<HelpRequestModel>>? _requestsStream;
+  Stream<List<SharedLocationModel>>? _locationsStream;
+  StreamSubscription<Map<String, String>>? _memberNamesSub;
+  Map<String, String> _memberNames = const <String, String>{};
+
+  String? get _effectiveFamilyId =>
+      widget.familyIdOverride ?? _service.familyId;
 
   @override
   void initState() {
     super.initState();
-    _syncStream(_service.familyId);
+    _syncStreams(_effectiveFamilyId, force: true);
     _service.addListener(_onServiceChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       _tts.speak(
         _service.isAvailable
-            ? 'لوحة فرد العائلة. أنت متاح الآن لاستقبال طلبات المساعدة.'
+            ? 'لوحة فرد العائلة. أنت متاح الآن لاستقبال طلبات المساعدة والمواقع الجغرافية.'
             : 'لوحة فرد العائلة. أنت غير متاح حالياً.',
       );
     });
@@ -45,12 +76,12 @@ class _FamilyHelperDashboardScreenState
 
   void _onServiceChanged() {
     if (!mounted) return;
-    if (_streamFamilyId != _service.familyId) {
+    final nextFamilyId = _effectiveFamilyId;
+    if (_streamFamilyId != nextFamilyId) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (!mounted || _streamFamilyId == _service.familyId) return;
+        if (!mounted || _streamFamilyId == _effectiveFamilyId) return;
         setState(() {
-          _useOrderedQuery = true;
-          _syncStream(_service.familyId, force: true);
+          _syncStreams(_effectiveFamilyId, force: true);
         });
       });
     }
@@ -59,25 +90,100 @@ class _FamilyHelperDashboardScreenState
   @override
   void dispose() {
     _service.removeListener(_onServiceChanged);
+    _memberNamesSub?.cancel();
     super.dispose();
   }
 
-  void _syncStream(String? familyId, {bool force = false}) {
-    if (!force && _streamFamilyId == familyId && _requestsStream != null) {
+  void _syncStreams(String? familyId, {bool force = false}) {
+    final cleanId = familyId?.trim();
+    if (!force &&
+        _streamFamilyId == cleanId &&
+        _requestsStream != null &&
+        _locationsStream != null) {
       return;
     }
-    _streamFamilyId = familyId;
-    if (familyId == null) {
-      _requestsStream = null;
+    _streamFamilyId = cleanId;
+    _locationsSeeded = false;
+    _seenLocationIds.clear();
+    _memberNamesSub?.cancel();
+
+    if (cleanId == null || cleanId.isEmpty) {
+      _requestsStream = widget.helpHistoryStreamOverride;
+      _locationsStream = widget.sharedLocationsStreamOverride;
       return;
     }
-    Query<Map<String, dynamic>> query = FirebaseFirestore.instance
-        .collection('help_requests')
-        .where('familyId', isEqualTo: familyId);
-    if (_useOrderedQuery) {
-      query = query.orderBy('createdAt', descending: true);
+
+    _requestsStream = widget.helpHistoryStreamOverride ??
+        FamilyRemoteRepository.instance.streamFamilyHelpCallHistory(cleanId);
+    _locationsStream = widget.sharedLocationsStreamOverride ??
+        FamilyRemoteRepository.instance.streamFamilySharedLocations(cleanId);
+
+    final namesStream = widget.memberNamesStreamOverride ??
+        FamilyRemoteRepository.instance.streamFamilyMemberNameMap(cleanId);
+    _memberNamesSub = namesStream.listen(
+      (names) {
+        if (!mounted) return;
+        setState(() => _memberNames = names);
+      },
+      onError: (Object e) {
+        debugPrint('FamilyHelperDashboard memberNames error: $e');
+      },
+    );
+  }
+
+  Map<String, String> _combinedMemberNames() {
+    final combined = <String, String>{..._memberNames};
+    for (final m in _service.members) {
+      if (m.id.trim().isNotEmpty && m.name.trim().isNotEmpty) {
+        combined.putIfAbsent(m.id.trim(), () => m.name.trim());
+      }
     }
-    _requestsStream = query.limit(20).snapshots();
+    return combined;
+  }
+
+  void _handleLocationSnapshot(List<SharedLocationModel> locations) {
+    if (locations.isEmpty) {
+      _locationsSeeded = true;
+      return;
+    }
+    final now = widget.nowOverride ?? DateTime.now();
+
+    if (!_locationsSeeded) {
+      _locationsSeeded = true;
+      for (final loc in locations) {
+        _seenLocationIds.add(loc.locationId);
+      }
+      final latest = locations.first;
+      final ageSeconds = now.difference(latest.sentAt).inSeconds.abs();
+      if (ageSeconds <= 90) {
+        _triggerLocationNotification(latest);
+      }
+      return;
+    }
+
+    for (final loc in locations) {
+      if (_seenLocationIds.add(loc.locationId)) {
+        _triggerLocationNotification(loc);
+      }
+    }
+  }
+
+  void _triggerLocationNotification(SharedLocationModel loc) {
+    if (widget.onNewLocationArrival != null) {
+      unawaited(widget.onNewLocationArrival!(loc));
+      return;
+    }
+    unawaited(
+      FcmCallNotificationService.instance.showSharedLocationNotification(
+        locationId: loc.locationId,
+        senderName: loc.senderName,
+        latitude: loc.latitude,
+        longitude: loc.longitude,
+        mapsUrl: loc.mapsUrl,
+        sentAt: loc.sentAt,
+        familyId: loc.familyId,
+      ),
+    );
   }
 
   Future<void> _toggleAvailability(bool value) async {
@@ -117,8 +223,7 @@ class _FamilyHelperDashboardScreenState
     if (!mounted) return;
     if (result.familyId != null && result.familyId!.isNotEmpty) {
       setState(() {
-        _useOrderedQuery = true;
-        _syncStream(_service.familyId, force: true);
+        _syncStreams(_effectiveFamilyId, force: true);
       });
     }
     final name = (result.memberName?.trim().isNotEmpty ?? false)
@@ -138,44 +243,21 @@ class _FamilyHelperDashboardScreenState
     );
   }
 
-  Future<void> _openRequestSheet(HelpRequestModel request) async {
+  Future<void> _openRequestSheet(
+    HelpRequestModel request, {
+    required String callerDisplayName,
+  }) async {
     if (_isSheetOpen || !mounted) return;
     _isSheetOpen = true;
     try {
       await IncomingHelpRequestSheet.show(
         context,
         request: request,
-        blindUserName: 'أحد أفراد العائلة',
+        blindUserName: callerDisplayName,
       );
     } finally {
       _isSheetOpen = false;
     }
-  }
-
-  HelpRequestModel _fromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
-    final data = doc.data() ?? <String, dynamic>{};
-    DateTime parseDate(dynamic v) {
-      if (v is Timestamp) return v.toDate();
-      if (v is int) return DateTime.fromMillisecondsSinceEpoch(v);
-      return DateTime.now();
-    }
-
-    return HelpRequestModel(
-      requestId: doc.id,
-      blindUserId: data['blindUserId'] as String? ?? '',
-      familyId: data['familyId'] as String? ?? '',
-      targetMemberId: data['targetMemberId'] as String?,
-      status: HelpRequestStatus.values.firstWhere(
-        (e) => e.name == data['status'],
-        orElse: () => HelpRequestStatus.pending,
-      ),
-      acceptedByUserId: data['acceptedByUserId'] as String?,
-      acceptedByName: data['acceptedByName'] as String?,
-      agoraChannelId: data['agoraChannelId'] as String? ?? '',
-      isFaceBlurEnabled: data['isFaceBlurEnabled'] as bool? ?? true,
-      createdAt: parseDate(data['createdAt']),
-      expiresAt: parseDate(data['expiresAt']),
-    );
   }
 
   @override
@@ -188,7 +270,11 @@ class _FamilyHelperDashboardScreenState
       listenable: _service,
       builder: (context, _) {
         final available = _service.isAvailable;
-        final familyId = _service.familyId;
+        final familyId = _effectiveFamilyId;
+        final hasFamily = (familyId != null && familyId.trim().isNotEmpty) ||
+            widget.helpHistoryStreamOverride != null ||
+            widget.sharedLocationsStreamOverride != null;
+        final nameMap = _combinedMemberNames();
 
         return Scaffold(
           appBar: AppBar(
@@ -319,12 +405,12 @@ class _FamilyHelperDashboardScreenState
 
                 const SizedBox(height: FamilyDesign.sectionGap),
 
-                if (familyId == null) ...[
+                if (!hasFamily) ...[
                   FamilyEmptyCard(
                     icon: Icons.group_add_outlined,
                     title: 'لم تنضم إلى دائرة عائلة بعد',
                     subtitle:
-                        'أدخل رمز الدعوة الذي أرسله لك الكفيف لتبدأ باستقبال طلبات المساعدة.',
+                        'أدخل رمز الدعوة الذي أرسله لك الكفيف لتبدأ باستقبال طلبات المساعدة والمواقع الجغرافية.',
                     action: FamilyActionButton(
                       icon: Icons.group_add_outlined,
                       label: 'الانضمام برمز الدعوة',
@@ -335,84 +421,198 @@ class _FamilyHelperDashboardScreenState
                     ),
                   ),
                 ] else ...[
-                  const FamilySectionHeader(title: 'طلبات المساعدة'),
+                  // ----------------------------------------------------------
+                  // 1) قسم الموقع الجغرافي المُشارك الحيّ (Live Proof)
+                  // ----------------------------------------------------------
+                  const FamilySectionHeader(title: 'الموقع الجغرافي المُشارك'),
                   const SizedBox(height: FamilyDesign.itemGap),
-                  StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
-                    stream: _requestsStream,
-                    builder: (context, snapshot) {
-                      if (snapshot.hasError) {
-                        final errStr = snapshot.error.toString().toLowerCase();
-                        // في حال عدم إنشاء الفهرس المركب بعد في Firestore، ننتقل تلقائياً للاستعلام البديل مع الترتيب محلياً.
-                        if (_useOrderedQuery &&
-                            (errStr.contains('failed-precondition') ||
-                                errStr.contains('index'))) {
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            if (!mounted) return;
-                            setState(() {
-                              _useOrderedQuery = false;
-                              _syncStream(familyId, force: true);
-                            });
-                          });
-                          return const FamilyLoadingCard(
-                            message: 'جارٍ تحميل طلبات المساعدة…',
-                          );
-                        }
+                  StreamBuilder<List<SharedLocationModel>>(
+                    stream: _locationsStream,
+                    builder: (context, locSnapshot) {
+                      if (locSnapshot.hasError) {
                         return FamilyErrorCard(
                           message:
-                              'تعذر تحميل طلبات المساعدة. تحقق من الاتصال بالإنترنت وحاول مرة أخرى.',
+                              'تعذر تحميل الموقع الجغرافي المُشارك حالياً. تحقق من الاتصال بالإنترنت.',
                           onRetry: () {
-                            setState(() => _syncStream(familyId, force: true));
+                            setState(
+                              () => _syncStreams(familyId, force: true),
+                            );
                           },
                         );
                       }
 
-                      if (snapshot.connectionState == ConnectionState.waiting &&
-                          !snapshot.hasData) {
+                      if (locSnapshot.connectionState ==
+                              ConnectionState.waiting &&
+                          !locSnapshot.hasData) {
                         return const FamilyLoadingCard(
-                          message: 'جارٍ تحميل طلبات المساعدة…',
+                          message: 'جارٍ متابعة الموقع الجغرافي المُشارك…',
                         );
                       }
 
-                      final docs = snapshot.data?.docs ?? const [];
-                      final requests = docs.map(_fromDoc).toList()
-                        ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+                      final locations = List<SharedLocationModel>.from(
+                        locSnapshot.data ?? const <SharedLocationModel>[],
+                      )..sort((a, b) => b.sentAt.compareTo(a.sentAt));
+
+                      _handleLocationSnapshot(locations);
+
+                      if (locations.isEmpty) {
+                        return const FamilyEmptyCard(
+                          icon: Icons.location_off_outlined,
+                          title: 'لم تتم مشاركة موقع جغرافي بعد',
+                          subtitle:
+                              'عندما يرسل أحد أفراد العائلة موقعه الجغرافي سيظهر هنا فوراً مع زر فتحه في خرائط جوجل.',
+                        );
+                      }
+
+                      final latest = locations.first;
+                      final recentOlder = locations.skip(1).take(2).toList();
+                      return Column(
+                        children: [
+                          SharedLocationCard(
+                            key: ValueKey<String>(latest.locationId),
+                            location: latest,
+                            isLatest: true,
+                            onOpenMaps: widget.onOpenMapsOverride,
+                          ),
+                          for (final older in recentOlder) ...[
+                            const SizedBox(height: FamilyDesign.itemGap),
+                            SharedLocationCard(
+                              key: ValueKey<String>(older.locationId),
+                              location: older,
+                              isLatest: false,
+                              onOpenMaps: widget.onOpenMapsOverride,
+                            ),
+                          ],
+                        ],
+                      );
+                    },
+                  ),
+
+                  const SizedBox(height: FamilyDesign.sectionGap),
+
+                  // ----------------------------------------------------------
+                  // 2) قسم سجل مكالمات العون الكامل (الأحدث أولاً، جميع الحالات)
+                  // ----------------------------------------------------------
+                  StreamBuilder<List<HelpRequestModel>>(
+                    stream: _requestsStream,
+                    builder: (context, snapshot) {
+                      final requests = List<HelpRequestModel>.from(
+                        snapshot.data ?? const <HelpRequestModel>[],
+                      )..sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
                       // فتح حوار الاستلام تلقائياً عند وجود طلب جديد قيد الانتظار وغير منتهي المهلة
                       if (available && !_isSheetOpen) {
-                        final now = DateTime.now();
+                        final now = widget.nowOverride ?? DateTime.now();
                         for (final r in requests) {
                           if (r.status == HelpRequestStatus.pending &&
                               !now.isAfter(r.expiresAt) &&
                               r.blindUserId != _service.uid &&
                               !_autoOpenedRequestIds.contains(r.requestId)) {
                             _autoOpenedRequestIds.add(r.requestId);
+                            final callerDisplayName = resolveCallPersonName(
+                              r,
+                              currentUid: _service.uid,
+                              memberNames: nameMap,
+                            );
                             WidgetsBinding.instance.addPostFrameCallback((_) {
-                              if (mounted) _openRequestSheet(r);
+                              if (mounted) {
+                                _openRequestSheet(
+                                  r,
+                                  callerDisplayName: callerDisplayName,
+                                );
+                              }
                             });
                             break;
                           }
                         }
                       }
 
-                      if (requests.isEmpty) {
-                        return const FamilyEmptyCard(
-                          icon: Icons.notifications_none_rounded,
-                          title: 'لا توجد طلبات مساعدة حالياً',
-                          subtitle:
-                              'عند إرسال طلب جديد من العائلة سيظهر هنا فوراً.',
-                        );
-                      }
-
                       return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          for (final req in requests) ...[
-                            _RequestCard(
-                              key: ValueKey<String>(req.requestId),
-                              request: req,
-                              onTap: () => _openRequestSheet(req),
+                          FamilySectionHeader(
+                            title: requests.isEmpty
+                                ? 'سجل مكالمات العون'
+                                : 'سجل مكالمات العون (${requests.length})',
+                          ),
+                          const SizedBox(height: FamilyDesign.itemGap),
+                          if (snapshot.hasError)
+                            FamilyErrorCard(
+                              message:
+                                  'تعذر تحميل سجل مكالمات العون. تحقق من الاتصال بالإنترنت وحاول مرة أخرى.',
+                              onRetry: () {
+                                setState(
+                                  () => _syncStreams(familyId, force: true),
+                                );
+                              },
+                            )
+                          else if (snapshot.connectionState ==
+                                  ConnectionState.waiting &&
+                              !snapshot.hasData)
+                            const FamilyLoadingCard(
+                              message: 'جارٍ تحميل سجل مكالمات العون…',
+                            )
+                          else if (requests.isEmpty)
+                            const FamilyEmptyCard(
+                              icon: Icons.notifications_none_rounded,
+                              title: 'لا توجد مكالمات مساعدة في السجل حالياً',
+                              subtitle:
+                                  'عند إرسال أو استقبال طلبات مساعدة ستظهر جميعها هنا مرتّبة من الأحدث إلى الأقدم.',
+                            )
+                          else
+                            Column(
+                              children: [
+                                for (final req in requests) ...[
+                                  Builder(
+                                    builder: (context) {
+                                      final presentation =
+                                          resolveHelpCallStatus(
+                                        req,
+                                        now: widget.nowOverride,
+                                      );
+                                      final personName = resolveCallPersonName(
+                                        req,
+                                        currentUid: _service.uid,
+                                        memberNames: nameMap,
+                                      );
+                                      final responder =
+                                          req.acceptedByName?.trim() ?? '';
+                                      final secondaryNote =
+                                          responder.isNotEmpty &&
+                                                  responder != personName
+                                              ? 'استجاب: $responder'
+                                              : null;
+                                      final isActionable =
+                                          presentation.effectiveStatus ==
+                                                  HelpRequestStatus.pending ||
+                                              presentation.effectiveStatus ==
+                                                  HelpRequestStatus.accepted ||
+                                              presentation.effectiveStatus ==
+                                                  HelpRequestStatus
+                                                      .blindApproved ||
+                                              presentation.effectiveStatus ==
+                                                  HelpRequestStatus.connected;
+
+                                      return HelpCallHistoryCard(
+                                        key: ValueKey<String>(req.requestId),
+                                        request: req,
+                                        personName: personName,
+                                        secondarySubtitle: secondaryNote,
+                                        isActionable: isActionable,
+                                        nowOverride: widget.nowOverride,
+                                        onActionTap: isActionable
+                                            ? () => _openRequestSheet(
+                                                  req,
+                                                  callerDisplayName: personName,
+                                                )
+                                            : null,
+                                      );
+                                    },
+                                  ),
+                                  const SizedBox(height: FamilyDesign.itemGap),
+                                ],
+                              ],
                             ),
-                            const SizedBox(height: FamilyDesign.itemGap),
-                          ],
                         ],
                       );
                     },
@@ -423,140 +623,6 @@ class _FamilyHelperDashboardScreenState
           ),
         );
       },
-    );
-  }
-}
-
-class _RequestCard extends StatelessWidget {
-  const _RequestCard({
-    super.key,
-    required this.request,
-    required this.onTap,
-  });
-
-  final HelpRequestModel request;
-  final VoidCallback onTap;
-
-  String _statusText(HelpRequestStatus status) {
-    switch (status) {
-      case HelpRequestStatus.pending:
-        return 'بانتظار الاستجابة';
-      case HelpRequestStatus.accepted:
-        return 'بانتظار الموافقة';
-      case HelpRequestStatus.blindApproved:
-      case HelpRequestStatus.connected:
-        return 'جلسة جارية';
-      case HelpRequestStatus.timeout:
-        return 'انتهت المهلة';
-      case HelpRequestStatus.ended:
-        return 'منتهية';
-      case HelpRequestStatus.cancelled:
-        return 'ملغاة';
-    }
-  }
-
-  Color _statusColor(BuildContext context, HelpRequestStatus status) {
-    final scheme = Theme.of(context).colorScheme;
-    final extras = BasiraThemeExtras.of(context);
-    switch (status) {
-      case HelpRequestStatus.pending:
-        return scheme.primary;
-      case HelpRequestStatus.accepted:
-      case HelpRequestStatus.blindApproved:
-      case HelpRequestStatus.connected:
-        return extras.success;
-      case HelpRequestStatus.timeout:
-      case HelpRequestStatus.cancelled:
-        return scheme.error;
-      case HelpRequestStatus.ended:
-        return extras.subtleText;
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final isDirect = request.targetMemberId != null;
-    final typeText = isDirect ? 'طلب مساعدة مباشر' : 'طلب مساعدة عام';
-    final effectiveStatus = (request.status == HelpRequestStatus.pending &&
-            DateTime.now().isAfter(request.expiresAt))
-        ? HelpRequestStatus.timeout
-        : request.status;
-    final statusText = _statusText(effectiveStatus);
-    final statusColor = _statusColor(context, effectiveStatus);
-    final isActionable = effectiveStatus == HelpRequestStatus.pending ||
-        effectiveStatus == HelpRequestStatus.accepted ||
-        effectiveStatus == HelpRequestStatus.blindApproved ||
-        effectiveStatus == HelpRequestStatus.connected;
-
-    return FamilyCard(
-      borderColor: effectiveStatus == HelpRequestStatus.pending
-          ? statusColor.withValues(alpha: 0.5)
-          : FamilyDesign.subtleBorder(context),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              ExcludeSemantics(
-                child: Container(
-                  width: 44,
-                  height: 44,
-                  decoration: BoxDecoration(
-                    color: BasiraThemeExtras.of(context).surfaceElevated,
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: Icon(
-                    effectiveStatus == HelpRequestStatus.pending
-                        ? Icons.notifications_active_outlined
-                        : Icons.support_agent_outlined,
-                    color: statusColor,
-                    size: 24,
-                  ),
-                ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: MergeSemantics(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        typeText,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      FamilyStatusBadge(
-                        label: statusText,
-                        color: statusColor,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ],
-          ),
-          if (isActionable) ...[
-            const SizedBox(height: 14),
-            FamilyActionButton(
-              icon: Icons.open_in_new_rounded,
-              label: effectiveStatus == HelpRequestStatus.pending
-                  ? 'عرض الطلب والرد'
-                  : 'متابعة الجلسة',
-              hint: 'يفتح نافذة تفاصيل طلب المساعدة',
-              tone: effectiveStatus == HelpRequestStatus.pending
-                  ? FamilyButtonTone.primary
-                  : FamilyButtonTone.secondary,
-              minHeight: FamilyDesign.secondaryButtonHeight,
-              onPressed: onTap,
-            ),
-          ],
-        ],
-      ),
     );
   }
 }

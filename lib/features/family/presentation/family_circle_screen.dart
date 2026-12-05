@@ -10,6 +10,7 @@ import '../../../core/widgets/voice_command_scope.dart';
 import '../../../services/voice_command_router.dart';
 import '../../../theme/app_theme.dart';
 import 'family_helper_dashboard_screen.dart';
+import 'help_call_history_screen.dart';
 import 'waiting_for_family_screen.dart';
 import 'widgets/family_ui_components.dart';
 
@@ -38,6 +39,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
   bool _sending = false;
   String _status = '';
   bool _statusIsError = false;
+  bool _statusIsSuccess = false;
 
   @override
   void initState() {
@@ -70,31 +72,32 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
 
   Future<void> _requestGeneralHelp() => _sendHelpRequest();
 
-  /// أمر "أرسل موقعي": جلب الموقع الجغرافي الحالي وإرساله للعائلة.
+  /// أمر "أرسل موقعي": جلب الموقع الجغرافي الحقيقي وانتظار حفظه في Firestore قبل إعلان النجاح.
   Future<void> _sendMyLocation() async {
     if (_sending) return;
     setState(() {
       _sending = true;
       _statusIsError = false;
-      _status = 'جارٍ تحديد وإرسال موقعك الحالي إلى العائلة…';
+      _statusIsSuccess = false;
+      _status = 'جارٍ تحديد موقعك الجغرافي وحفظه لعائلتك…';
     });
     unawaited(_tts.speak('جارٍ تحديد موقعك الحالي لإرساله إلى العائلة.'));
 
     final result = await _service.sendMyLocation();
     if (!mounted) return;
 
+    final isSuccess = result.outcome == QuickHelpOutcome.sent;
     setState(() {
       _sending = false;
       _status = result.message;
-      _statusIsError = result.outcome != QuickHelpOutcome.sent;
+      _statusIsError = !isSuccess;
+      _statusIsSuccess = isSuccess;
     });
 
-    _tts.haptic(
-      result.outcome == QuickHelpOutcome.sent
-          ? HapticKind.success
-          : HapticKind.warning,
+    await _tts.feedback(
+      result.message,
+      kind: isSuccess ? HapticKind.success : HapticKind.warning,
     );
-    await _tts.speak(result.message);
   }
 
   /// أمر صوتي "اتصال": الاتصال بأول فرد في دائرة العائلة.
@@ -125,6 +128,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
     setState(() {
       _sending = true;
       _statusIsError = false;
+      _statusIsSuccess = false;
       _status = target == null
           ? 'جارٍ إرسال طلب مساعدة عامة إلى العائلة…'
           : 'جارٍ إرسال طلب مساعدة مباشر إلى ${target.name}…';
@@ -137,6 +141,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
       _sending = false;
       _status = result.message;
       _statusIsError = result.outcome != QuickHelpOutcome.sent;
+      _statusIsSuccess = result.outcome == QuickHelpOutcome.sent;
     });
 
     final activeReq = _service.activeRequest;
@@ -154,6 +159,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
       setState(() {
         _status = '';
         _statusIsError = false;
+        _statusIsSuccess = false;
       });
       return;
     }
@@ -295,6 +301,14 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
     );
   }
 
+  void _openCallHistory() {
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const HelpCallHistoryScreen(),
+      ),
+    );
+  }
+
   static const List<VoiceGuideItem> _contextualGuideItems = <VoiceGuideItem>[
     VoiceGuideItem(
       phrase: 'مساعدة عامة / استغاثة',
@@ -319,6 +333,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
 
     return VoiceCommandScope(
       screenId: VoiceScreenId.familyCircle,
@@ -375,33 +390,50 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                 FamilyActionButton(
                   icon: Icons.my_location_rounded,
                   label: 'إرسال موقعي الحالي',
-                  subtitle: 'يشارك رابط موقعك الجغرافي مع عائلتك فوراً',
+                  subtitle: 'يشارك موقعك الجغرافي الحقيقي مع عائلتك فوراً',
                   hint: 'اضغط لإرسال موقعك الحالي إلى العائلة',
                   tone: FamilyButtonTone.secondary,
                   minHeight: FamilyDesign.secondaryButtonHeight,
                   speakOnPress: '',
                   onPressed: _sending ? null : _sendMyLocation,
                 ),
+                const SizedBox(height: FamilyDesign.itemGap),
+                // فتح سجل مكالمات العون الكامل
+                FamilyActionButton(
+                  icon: Icons.history_rounded,
+                  label: 'سجل مكالمات العون',
+                  subtitle: 'عرض جميع المكالمات السابقة بالتاريخ والحالة',
+                  hint: 'يفتح سجل مكالمات العون الكامل',
+                  tone: FamilyButtonTone.secondary,
+                  minHeight: FamilyDesign.secondaryButtonHeight,
+                  onPressed: _openCallHistory,
+                ),
 
-                // شريط الحالة أو الخطأ
+                // شريط الحالة أو الخطأ أو التأكيد
                 if (_status.isNotEmpty) ...[
                   const SizedBox(height: FamilyDesign.itemGap),
                   Semantics(
                     liveRegion: true,
                     child: FamilyCard(
                       borderColor: _statusIsError
-                          ? scheme.error.withValues(alpha: 0.55)
-                          : FamilyDesign.subtleBorder(context),
+                          ? scheme.error.withValues(alpha: 0.65)
+                          : _statusIsSuccess
+                              ? extras.success.withValues(alpha: 0.7)
+                              : FamilyDesign.subtleBorder(context),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Icon(
                             _statusIsError
                                 ? Icons.error_outline
-                                : Icons.info_outline,
+                                : _statusIsSuccess
+                                    ? Icons.check_circle_outline_rounded
+                                    : Icons.info_outline,
                             color: _statusIsError
                                 ? scheme.error
-                                : scheme.primary,
+                                : _statusIsSuccess
+                                    ? extras.success
+                                    : scheme.primary,
                             size: 22,
                           ),
                           const SizedBox(width: 12),

@@ -11,6 +11,7 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 
 import '../../../../core/app_contracts.dart';
 import '../../../../firebase_options.dart';
+import '../family_formatters.dart';
 import 'incoming_call_bridge.dart';
 
 /// حالات إشعار المكالمة في شريط الإشعارات على أندرويد.
@@ -21,6 +22,7 @@ enum CallNotificationState {
   ended,
   missed,
   acceptedByOther,
+  locationShared,
   unknown,
 }
 
@@ -131,6 +133,10 @@ class CallNotificationPayload {
       case 'help_accepted':
       case 'accepted_by_other':
         return CallNotificationState.acceptedByOther;
+      case 'location_share':
+      case 'location_shared':
+      case 'shared_location':
+        return CallNotificationState.locationShared;
       default:
         return hasChannelOrRequest
             ? CallNotificationState.incoming
@@ -261,6 +267,12 @@ class FcmCallNotificationService {
   static const String callStatusChannelDescription =
       'عرض حالة المكالمات الملغاة والمنتهية والفائتة في شريط الإشعارات';
 
+  /// معرّف قناة مشاركة الموقع الجغرافي الحيّ في شريط الإشعارات.
+  static const String locationShareChannelId = 'basira_location_share_v1';
+  static const String locationShareChannelName = 'مشاركة الموقع الجغرافي العائلي';
+  static const String locationShareChannelDescription =
+      'تنبيهات وصول موقع جغرافي جديد مُشارك من أحد أفراد العائلة';
+
   static const String actionAcceptCall = 'accept_call';
   static const String actionDeclineCall = 'decline_call';
 
@@ -293,6 +305,7 @@ class FcmCallNotificationService {
   final Map<String, CallNotificationState> _lastTerminalStateByRequest =
       <String, CallNotificationState>{};
   final Map<String, String> _callerNameByRequest = <String, String>{};
+  final Set<String> _notifiedLocationIds = <String>{};
 
   bool _localInitialized = false;
   bool _fcmListenersAttached = false;
@@ -337,7 +350,10 @@ class FcmCallNotificationService {
   static int statusNotificationIdFor(String requestId) =>
       incomingNotificationIdFor(requestId) + 200000;
 
-  /// يُنشئ عنوان ونص الإشعار العربي الواضح لكل حالة من حالات المكالمة.
+  static int locationNotificationIdFor(String locationId) =>
+      incomingNotificationIdFor(locationId) + 300000;
+
+  /// يُنشئ عنوان ونص الإشعار العربي الواضح لكل حالة من حالات المكالمة أو مشاركة الموقع.
   static ({String title, String body}) buildNotificationContent(
     CallNotificationState state, {
     required String callerName,
@@ -376,6 +392,13 @@ class FcmCallNotificationService {
           body: fallbackBody.isNotEmpty
               ? fallbackBody
               : 'تقدم أحد أفراد العائلة للاستجابة للطلب',
+        );
+      case CallNotificationState.locationShared:
+        return (
+          title: 'موقع جغرافي جديد من $cleanName',
+          body: fallbackBody.isNotEmpty
+              ? fallbackBody
+              : 'شارك $cleanName موقعه الجغرافي الحالي معك',
         );
       case CallNotificationState.unknown:
         return (
@@ -466,9 +489,20 @@ class FcmCallNotificationService {
       enableVibration: true,
     );
 
+    // 4) قناة مشاركة الموقع الجغرافي الحيّ مع أفراد العائلة
+    const locationChannel = AndroidNotificationChannel(
+      locationShareChannelId,
+      locationShareChannelName,
+      description: locationShareChannelDescription,
+      importance: Importance.high,
+      playSound: true,
+      enableVibration: true,
+    );
+
     await androidPlugin.createNotificationChannel(incomingChannel);
     await androidPlugin.createNotificationChannel(activeChannel);
     await androidPlugin.createNotificationChannel(statusChannel);
+    await androidPlugin.createNotificationChannel(locationChannel);
   }
 
   /// يطلب أذونات الإشعارات عبر FCM وأندرويد 13+ (`POST_NOTIFICATIONS`).
@@ -796,6 +830,16 @@ class FcmCallNotificationService {
           _foregroundPayloadController.add(payload);
         }
         break;
+      case CallNotificationState.locationShared:
+        await showSharedLocationNotification(
+          locationId: payload.requestId.isNotEmpty
+              ? payload.requestId
+              : 'loc_${DateTime.now().millisecondsSinceEpoch}',
+          senderName: payload.callerName,
+          fallbackBody: payload.fallbackBody,
+          familyId: payload.familyId,
+        );
+        break;
       case CallNotificationState.unknown:
         break;
     }
@@ -1045,6 +1089,75 @@ class FcmCallNotificationService {
     );
   }
 
+  /// يعرض إشعاراً محلياً واضحاً في شريط الإشعارات عند وصول موقع جغرافي مُشارك جديد.
+  ///
+  /// يتجنب التكرار لكل `locationId` حتى لا يزعج فرد العائلة بإشعارات مكررة لنفس الموقع.
+  Future<bool> showSharedLocationNotification({
+    required String locationId,
+    required String senderName,
+    double? latitude,
+    double? longitude,
+    String? mapsUrl,
+    DateTime? sentAt,
+    String familyId = '',
+    String fallbackBody = '',
+  }) async {
+    await initializeLocalNotifications();
+    final cleanId = locationId.trim();
+    if (cleanId.isNotEmpty && !_notifiedLocationIds.add(cleanId)) {
+      return false;
+    }
+
+    final cleanName = CallNotificationPayload.sanitizeCallerName(senderName);
+    final timePart = sentAt != null ? ' (${formatArabicDateTime(sentAt)})' : '';
+    final coordsPart =
+        (latitude != null && longitude != null && latitude.isFinite && longitude.isFinite)
+            ? ' · ${formatCoordinatesText(latitude, longitude)}'
+            : '';
+    final bodyText = fallbackBody.trim().isNotEmpty
+        ? fallbackBody.trim()
+        : 'شارك $cleanName موقعه الحالي$timePart$coordsPart';
+
+    final content = buildNotificationContent(
+      CallNotificationState.locationShared,
+      callerName: cleanName,
+      fallbackBody: bodyText,
+    );
+
+    final payloadJson = jsonEncode(<String, dynamic>{
+      'type': 'location_share',
+      'state': CallNotificationState.locationShared.name,
+      'requestId': cleanId,
+      'locationId': cleanId,
+      'callerName': cleanName,
+      'familyId': familyId.trim(),
+      if (mapsUrl != null && mapsUrl.trim().isNotEmpty) 'mapsUrl': mapsUrl.trim(),
+      if (latitude != null) 'latitude': latitude,
+      if (longitude != null) 'longitude': longitude,
+    });
+
+    const androidDetails = AndroidNotificationDetails(
+      locationShareChannelId,
+      locationShareChannelName,
+      channelDescription: locationShareChannelDescription,
+      importance: Importance.high,
+      priority: Priority.high,
+      category: AndroidNotificationCategory.navigation,
+      ongoing: false,
+      autoCancel: true,
+      visibility: NotificationVisibility.public,
+    );
+
+    await _showNotification(
+      id: locationNotificationIdFor(cleanId),
+      title: content.title,
+      body: content.body,
+      details: const NotificationDetails(android: androidDetails),
+      payload: payloadJson,
+    );
+    return true;
+  }
+
   /// يحوّل [HelpRequestStatus] مباشرةً إلى تحديث واضح في شريط الإشعارات.
   Future<void> syncHelpRequestStatusToNotificationBar({
     required String requestId,
@@ -1078,6 +1191,10 @@ class FcmCallNotificationService {
           state: CallNotificationState.missed,
           peerName: peerName,
         );
+        break;
+      case HelpRequestStatus.declined:
+        await dismissIncomingCallNotification(requestId);
+        await dismissActiveCallNotification(requestId);
         break;
       case HelpRequestStatus.pending:
       case HelpRequestStatus.accepted:

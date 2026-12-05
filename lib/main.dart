@@ -188,7 +188,8 @@ Future<void> _openDirectCallForChannel({
       if (current != null) {
         final isClosed = current.status == HelpRequestStatus.cancelled ||
             current.status == HelpRequestStatus.timeout ||
-            current.status == HelpRequestStatus.ended;
+            current.status == HelpRequestStatus.ended ||
+            current.status == HelpRequestStatus.declined;
         if (isClosed) {
           await TtsHapticService.instance.feedback(
             'لم يعد طلب المساعدة نشطاً.',

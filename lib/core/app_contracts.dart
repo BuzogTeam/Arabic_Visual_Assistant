@@ -98,9 +98,10 @@ enum HelpRequestStatus {
   accepted,      // استجاب أول فرد عائلة وضغط "قبول المساعدة"
   blindApproved, // الكفيف وافق على مشاركة الكاميرا
   connected,     // الجلسة الصوتية والمرئية جارية
-  timeout,       // انتهى الوقت (45 ثانية) ولم يستجب أحد
-  ended,         // انتهت الجلسة
-  cancelled,     // ألغى الكفيف الطلب قبل البدء
+  timeout,       // انتهى الوقت (45 ثانية) ولم يستجب أحد (فائتة)
+  ended,         // انتهت الجلسة (منتهية)
+  cancelled,     // ألغى الكفيف الطلب قبل البدء (ملغية)
+  declined,      // رفض/اعتذر فرد العائلة عن الطلب (مرفوضة)
 }
 
 /// نموذج طلب المساعدة المتزامن عبر Firestore.
@@ -108,12 +109,18 @@ class HelpRequestModel {
   final String requestId;
   final String blindUserId;
   final String familyId;
+  final String? callerName;
   final String? targetMemberId;
+  final String? targetMemberName;
   final HelpRequestStatus status;
+  final String? rawStatus;
   final String? acceptedByUserId;
   final String? acceptedByName;
   final String agoraChannelId;
   final bool isFaceBlurEnabled;
+  final double? latitude;
+  final double? longitude;
+  final String? locationUrl;
   final DateTime createdAt;
   final DateTime expiresAt;
 
@@ -121,13 +128,46 @@ class HelpRequestModel {
     required this.requestId,
     required this.blindUserId,
     required this.familyId,
+    this.callerName,
     this.targetMemberId,
+    this.targetMemberName,
     required this.status,
+    this.rawStatus,
     this.acceptedByUserId,
     this.acceptedByName,
     required this.agoraChannelId,
     required this.isFaceBlurEnabled,
+    this.latitude,
+    this.longitude,
+    this.locationUrl,
     required this.createdAt,
     required this.expiresAt,
+  });
+}
+
+/// نموذج سجل مشاركة الموقع الجغرافي الحيّ بين أفراد العائلة عبر Firestore.
+class SharedLocationModel {
+  final String locationId;
+  final String familyId;
+  final String senderUid;
+  final String senderName;
+  final double latitude;
+  final double longitude;
+  final double? accuracy;
+  final String? address;
+  final String mapsUrl;
+  final DateTime sentAt;
+
+  const SharedLocationModel({
+    required this.locationId,
+    required this.familyId,
+    required this.senderUid,
+    required this.senderName,
+    required this.latitude,
+    required this.longitude,
+    this.accuracy,
+    this.address,
+    required this.mapsUrl,
+    required this.sentAt,
   });
 }

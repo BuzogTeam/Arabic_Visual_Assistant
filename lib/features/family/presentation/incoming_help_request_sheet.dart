@@ -158,7 +158,8 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
   bool _isClosedStatus(HelpRequestStatus status) =>
       status == HelpRequestStatus.cancelled ||
       status == HelpRequestStatus.timeout ||
-      status == HelpRequestStatus.ended;
+      status == HelpRequestStatus.ended ||
+      status == HelpRequestStatus.declined;
 
   String _closedMessageFor(HelpRequestStatus status) {
     switch (status) {
@@ -168,6 +169,8 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
         return 'انتهت مهلة طلب المساعدة.';
       case HelpRequestStatus.ended:
         return 'انتهت جلسة المساعدة.';
+      case HelpRequestStatus.declined:
+        return 'تم رفض طلب المساعدة.';
       default:
         return 'الطلب لم يعد نشطاً.';
     }
@@ -269,6 +272,29 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
   }
 
   bool _popped = false;
+
+  void _declineAndCloseSheet() {
+    if (_popped || !mounted) return;
+    final myUid = _service.uid;
+    final isDirectToMe = myUid != null &&
+        myUid.isNotEmpty &&
+        _current.targetMemberId == myUid &&
+        _current.status == HelpRequestStatus.pending;
+    if (isDirectToMe) {
+      unawaited(
+        FamilyRemoteRepository.instance
+            .updateRequestStatus(_current.requestId, HelpRequestStatus.declined)
+            .catchError((Object e) {
+          debugPrint('decline direct request failed: $e');
+        }),
+      );
+    }
+    unawaited(
+      FcmCallNotificationService.instance
+          .dismissIncomingCallNotification(_current.requestId),
+    );
+    _safeCloseSheet();
+  }
 
   void _safeCloseSheet() {
     if (_popped || !mounted) return;
@@ -510,7 +536,7 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
                 label: 'اعتذار',
                 hint: 'يرفض الاستجابة لهذا الطلب ويغلق النافذة',
                 tone: FamilyButtonTone.secondary,
-                onPressed: _busy ? null : _safeCloseSheet,
+                onPressed: _busy ? null : _declineAndCloseSheet,
               ),
             ],
           ],

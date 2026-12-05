@@ -176,7 +176,7 @@ class FamilyStatusBadge extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[
-            Icon(icon, size: 16, color: color),
+            Icon(icon, size: 16, color: textColor),
             const SizedBox(width: 6),
           ] else ...[
             Container(
