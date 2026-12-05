@@ -6,6 +6,7 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 
+import '../../../config/api_keys.dart';
 import '../../../core/app_contracts.dart';
 import 'family_formatters.dart';
 import 'services/fcm_call_notification_service.dart';
@@ -1203,23 +1204,96 @@ class FamilyRemoteRepository {
   }
 
   // -------------------------------------------------------------------------
-  // إرسال إشعارات المكالمات العاجلة عبر FCM (نقطة خادم آمنة عند ضبطها)
+  // إرسال إشعارات المكالمات والمواقع العاجلة عبر FCM (نقطة Render `/send-push`)
   // -------------------------------------------------------------------------
 
-  /// رابط نقطة إرسال إشعارات FCM الآمنة على الخادم (يُمرَّر عبر `--dart-define=PUSH_DISPATCH_URL=...`).
-  static const String _pushDispatchUrl = String.fromEnvironment(
+  /// رابط نقطة إرسال إشعارات FCM على خادم Render (قابل للتجاوز عبر `--dart-define=PUSH_DISPATCH_URL=...`).
+  static const String defaultPushDispatchUrl = String.fromEnvironment(
     'PUSH_DISPATCH_URL',
-    defaultValue: '',
+    defaultValue: ApiKeys.pushDispatchUrl,
   );
 
-  /// هل رابط نقطة الخادم الاختيارية لإرسال إشعارات FCM مضبوط؟
-  bool get isPushDispatchConfigured => _pushDispatchUrl.trim().isNotEmpty;
+  /// هل رابط نقطة إرسال إشعارات FCM مضبوط وجاهز؟
+  bool get isPushDispatchConfigured => defaultPushDispatchUrl.trim().isNotEmpty;
 
-  /// يُرسل إشعار FCM عالي الأولوية (Wake-Up) عبر نقطة الخادم عند ضبط `PUSH_DISPATCH_URL`.
+  /// يحدد معرّف قناة إشعارات أندرويد المناسبة لكل نوع تنبيه حتى لا ترنّ الإلغاءات كنغمة مكالمة واردة.
+  static String resolveAndroidChannelIdForType(String notificationType) {
+    switch (notificationType.trim().toLowerCase()) {
+      case 'incoming_call':
+      case 'help_request':
+      case 'ringing':
+      case 'incoming':
+        return FcmCallNotificationService.incomingCallChannelId;
+      case 'location_share':
+      case 'location_shared':
+      case 'shared_location':
+        return FcmCallNotificationService.locationShareChannelId;
+      default:
+        return FcmCallNotificationService.callStatusChannelId;
+    }
+  }
+
+  /// يبني جسم طلب JSON عالي الأولوية (Data-Only) المتوافق مع نقطة Render `POST /send-push`
+  /// بدون إرسال كائن `notification` علوي يسبب ازدواج الإشعار مع المعالج الخلفي في أندرويد.
+  static Map<String, dynamic> buildPushDispatchBody({
+    required List<String> targetExternalIds,
+    required List<String> targetFcmTokens,
+    required String title,
+    required String message,
+    required String collapseId,
+    required String requestId,
+    String notificationType = 'incoming_call',
+    String? callerName,
+    String? agoraChannelId,
+    String? channelName,
+    String? familyId,
+    Map<String, String>? extraData,
+  }) {
+    final cleanTokens = targetFcmTokens
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toSet()
+        .toList();
+    final resolvedChannelName = (channelName ?? agoraChannelId)?.trim();
+    final androidChannelId = resolveAndroidChannelIdForType(notificationType);
+
+    final dataPayload = <String, String>{
+      'requestId': requestId,
+      'type': notificationType,
+      'callState': notificationType,
+      'android_channel_id': androidChannelId,
+      'title': title,
+      'body': message,
+      if (callerName != null && callerName.trim().isNotEmpty)
+        'callerName': callerName.trim(),
+      if (resolvedChannelName != null &&
+          resolvedChannelName.isNotEmpty) ...<String, String>{
+        'channelName': resolvedChannelName,
+        'agoraChannelId': resolvedChannelName,
+      },
+      if (familyId != null && familyId.trim().isNotEmpty)
+        'familyId': familyId.trim(),
+      if (extraData != null) ...extraData,
+    };
+
+    return <String, dynamic>{
+      'tokens': cleanTokens,
+      'fcmTokens': cleanTokens,
+      'targetUids': targetExternalIds,
+      'collapseId': collapseId,
+      'android_channel_id': androidChannelId,
+      'priority': 'high',
+      'ttl': 45,
+      'dataOnly': true,
+      'data': dataPayload,
+    };
+  }
+
+  /// يُرسل إشعار FCM عالي الأولوية (Data-Only Wake-Up) عبر نقطة Render `POST /send-push`.
   ///
-  /// ملاحظة: لا يحتوي هذا المستودع على خادم إرسال FCM (Cloud Function / Render endpoint)
-  /// ولا يُستخدم OneSignal؛ تُقرأ رموز `fcmToken` من `users/{uid}` وتُمرَّر مع القناة
-  /// `basira_incoming_call_v2` وأولوية `high`.
+  /// يقرأ رموز `fcmToken` من `users/{uid}` ويرسلها كرسالة بيانات عالية الأولوية حتى يتولى
+  /// `@pragma('vm:entry-point') firebaseMessagingBackgroundHandler` عرض الإشعار المحلي المخصص
+  /// دون تكرار أو ازدواج في شريط الإشعارات.
   Future<void> sendPushNotification({
     required List<String> targetExternalIds,
     List<String> targetFcmTokens = const <String>[],
@@ -1233,74 +1307,87 @@ class FamilyRemoteRepository {
     String? channelName,
     String? familyId,
     Map<String, String>? extraData,
+    http.Client? httpClient,
+    String? dispatchUrlOverride,
   }) async {
-    if (targetExternalIds.isEmpty && targetFcmTokens.isEmpty) return;
-
-    final resolvedChannelName = (channelName ?? agoraChannelId)?.trim();
-    final androidChannelId = notificationType == 'location_share'
-        ? FcmCallNotificationService.locationShareChannelId
-        : FcmCallNotificationService.incomingCallChannelId;
-
-    final dataPayload = <String, String>{
-      'requestId': requestId,
-      'type': notificationType,
-      'callState': notificationType,
-      'android_channel_id': androidChannelId,
-      if (callerName != null && callerName.trim().isNotEmpty)
-        'callerName': callerName.trim(),
-      if (resolvedChannelName != null &&
-          resolvedChannelName.isNotEmpty) ...<String, String>{
-        'channelName': resolvedChannelName,
-        'agoraChannelId': resolvedChannelName,
-      },
-      if (familyId != null && familyId.trim().isNotEmpty)
-        'familyId': familyId.trim(),
-      if (extraData != null) ...extraData,
-    };
-
-    if (_pushDispatchUrl.trim().isEmpty) {
+    final cleanTokens = targetFcmTokens
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toSet()
+        .toList();
+    if (cleanTokens.isEmpty) {
       debugPrint(
-        '[FCM] Server push dispatch skipped: no PUSH_DISPATCH_URL configured '
-        '(targetUids=${targetExternalIds.length}, fcmTokens=${targetFcmTokens.length}, '
-        'type=$notificationType).',
+        '[FCM] Server push dispatch skipped: no target fcmTokens '
+        '(targetUids=${targetExternalIds.length}, type=$notificationType).',
       );
       return;
     }
 
-    try {
-      final response = await http
-          .post(
-            Uri.parse(_pushDispatchUrl.trim()),
-            headers: const <String, String>{
-              'Content-Type': 'application/json; charset=utf-8',
-            },
-            body: jsonEncode(<String, dynamic>{
-              'targetUids': targetExternalIds,
-              'fcmTokens': targetFcmTokens,
-              'title': title,
-              'message': message,
-              'collapseId': collapseId,
-              'android_channel_id': androidChannelId,
-              'android': <String, dynamic>{
-                'priority': 'high',
-                'notification': <String, dynamic>{
-                  'channel_id': androidChannelId,
-                },
-              },
-              'data': dataPayload,
-              'ttl': 45,
-            }),
-          )
-          .timeout(const Duration(seconds: 10));
-      if (response.statusCode >= 200 && response.statusCode < 300) {
-        debugPrint('[FCM] Server push dispatch sent (${response.statusCode})');
-        return;
-      }
+    final effectiveUrl =
+        (dispatchUrlOverride ?? defaultPushDispatchUrl).trim();
+    if (effectiveUrl.isEmpty) {
       debugPrint(
-        '[FCM] Server push dispatch error (${response.statusCode}): ${response.body}',
+        '[FCM] Server push dispatch skipped: PUSH_DISPATCH_URL is empty '
+        '(fcmTokens=${cleanTokens.length}, type=$notificationType).',
       );
-    } catch (e) {
-      debugPrint('[FCM] Server push dispatch failed: $e');
+      return;
+    }
+
+    final bodyMap = buildPushDispatchBody(
+      targetExternalIds: targetExternalIds,
+      targetFcmTokens: cleanTokens,
+      title: title,
+      message: message,
+      collapseId: collapseId,
+      requestId: requestId,
+      notificationType: notificationType,
+      callerName: callerName,
+      agoraChannelId: agoraChannelId,
+      channelName: channelName,
+      familyId: familyId,
+      extraData: extraData,
+    );
+    final encodedBody = jsonEncode(bodyMap);
+    final uri = Uri.parse(effectiveUrl);
+
+    for (var attempt = 1; attempt <= 2; attempt++) {
+      try {
+        final response = await (httpClient != null
+                ? httpClient.post(
+                    uri,
+                    headers: const <String, String>{
+                      'Content-Type': 'application/json; charset=utf-8',
+                    },
+                    body: encodedBody,
+                  )
+                : http.post(
+                    uri,
+                    headers: const <String, String>{
+                      'Content-Type': 'application/json; charset=utf-8',
+                    },
+                    body: encodedBody,
+                  ))
+            .timeout(const Duration(seconds: 15));
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          debugPrint(
+            '[FCM] Server push dispatch sent (${response.statusCode}, '
+            'tokens=${cleanTokens.length}, type=$notificationType)',
+          );
+          return;
+        }
+        final isTransient = response.statusCode >= 500 ||
+            response.statusCode == 408 ||
+            response.statusCode == 429;
+        debugPrint(
+          '[FCM] Server push dispatch error (${response.statusCode}, attempt=$attempt): '
+          '${response.body}',
+        );
+        if (!isTransient || attempt >= 2) return;
+      } catch (e) {
+        debugPrint('[FCM] Server push dispatch failed (attempt=$attempt): $e');
+        if (attempt >= 2) return;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 900));
     }
   }
 

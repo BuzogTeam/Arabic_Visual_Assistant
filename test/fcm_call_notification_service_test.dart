@@ -1,4 +1,6 @@
+import 'package:arabic_visual_assistant/config/api_keys.dart';
 import 'package:arabic_visual_assistant/core/app_contracts.dart';
+import 'package:arabic_visual_assistant/features/family/data/family_remote_repository.dart';
 import 'package:arabic_visual_assistant/features/family/data/services/fcm_call_notification_service.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
@@ -291,6 +293,152 @@ void main() {
         expect(
           shown.last.details.android!.category,
           AndroidNotificationCategory.missedCall,
+        );
+
+        service.dispose();
+      },
+    );
+
+    test(
+      'default PUSH_DISPATCH_URL points to Render /send-push and builds data-only JSON payload without duplicate OS notification fields',
+      () {
+        expect(
+          ApiKeys.pushDispatchUrl,
+          'https://baseer-agora-token.onrender.com/send-push',
+        );
+        expect(
+          FamilyRemoteRepository.defaultPushDispatchUrl,
+          ApiKeys.pushDispatchUrl,
+        );
+
+        final incomingBody = FamilyRemoteRepository.buildPushDispatchBody(
+          targetExternalIds: const <String>['helper_1'],
+          targetFcmTokens: const <String>['tok_a', 'tok_a', '  ', 'tok_b'],
+          title: 'اتصال عون وارد من خالد',
+          message: 'يطلب مساعدتك المرئية المباشرة الآن',
+          collapseId: 'req_1',
+          requestId: 'req_1',
+          notificationType: 'incoming_call',
+          callerName: 'خالد',
+          agoraChannelId: 'ch_req_1',
+          familyId: 'fam_1',
+        );
+
+        expect(incomingBody['tokens'], <String>['tok_a', 'tok_b']);
+        expect(incomingBody['fcmTokens'], <String>['tok_a', 'tok_b']);
+        expect(
+          incomingBody['android_channel_id'],
+          FcmCallNotificationService.incomingCallChannelId,
+        );
+        expect(incomingBody['dataOnly'], isTrue);
+        // No top-level notification/title/body to avoid OS duplicate notification in background
+        expect(incomingBody.containsKey('notification'), isFalse);
+        expect(incomingBody.containsKey('title'), isFalse);
+        expect(incomingBody.containsKey('body'), isFalse);
+
+        final data = incomingBody['data'] as Map<String, String>;
+        expect(data['requestId'], 'req_1');
+        expect(data['type'], 'incoming_call');
+        expect(data['callerName'], 'خالد');
+        expect(data['agoraChannelId'], 'ch_req_1');
+        expect(
+          data['android_channel_id'],
+          FcmCallNotificationService.incomingCallChannelId,
+        );
+
+        // Status alerts use callStatusChannelId (never the ringing incoming channel!)
+        final cancelledBody = FamilyRemoteRepository.buildPushDispatchBody(
+          targetExternalIds: const <String>['helper_1'],
+          targetFcmTokens: const <String>['tok_a'],
+          title: 'تم إلغاء مكالمة العون',
+          message: 'تم إلغاء طلب العون',
+          collapseId: 'req_1',
+          requestId: 'req_1',
+          notificationType: 'call_cancelled',
+        );
+        expect(
+          cancelledBody['android_channel_id'],
+          FcmCallNotificationService.callStatusChannelId,
+        );
+
+        // Location alerts use locationShareChannelId
+        final locBody = FamilyRemoteRepository.buildPushDispatchBody(
+          targetExternalIds: const <String>['helper_1'],
+          targetFcmTokens: const <String>['tok_a'],
+          title: 'موقع جغرافي جديد',
+          message: 'شارك موقعه',
+          collapseId: 'loc_1',
+          requestId: 'loc_1',
+          notificationType: 'location_share',
+        );
+        expect(
+          locBody['android_channel_id'],
+          FcmCallNotificationService.locationShareChannelId,
+        );
+      },
+    );
+
+    test(
+      'background handler suppresses duplicate local notification when OS already displayed RemoteMessage.notification, while still dismissing ringing calls',
+      () async {
+        final shown = <_ShownNotification>[];
+        final cancelled = <int>[];
+
+        final service = FcmCallNotificationService(
+          showNotificationOverride: (id, title, body, details, payload) async {
+            shown.add(
+              _ShownNotification(
+                id: id,
+                title: title,
+                body: body,
+                details: details,
+                payload: payload,
+              ),
+            );
+          },
+          cancelNotificationOverride: (id) async {
+            cancelled.add(id);
+          },
+        );
+
+        // Incoming message with RemoteNotification already rendered by Android OS in background -> no duplicate!
+        await service.handleRemoteMessage(
+          const RemoteMessage(
+            notification: RemoteNotification(
+              title: 'اتصال عون وارد من خالد',
+              body: 'يطلب مساعدتك الآن',
+            ),
+            data: <String, dynamic>{
+              'type': 'incoming_call',
+              'requestId': 'req_dup_1',
+              'callerName': 'خالد',
+              'agoraChannelId': 'ch_dup_1',
+            },
+          ),
+          fromBackground: true,
+        );
+        expect(shown, isEmpty);
+
+        // Cancelled message with RemoteNotification -> dismisses incoming notification without showing duplicate status banner
+        await service.handleRemoteMessage(
+          const RemoteMessage(
+            notification: RemoteNotification(
+              title: 'تم إلغاء مكالمة العون',
+              body: 'تم إلغاء الطلب',
+            ),
+            data: <String, dynamic>{
+              'type': 'call_cancelled',
+              'requestId': 'req_dup_1',
+            },
+          ),
+          fromBackground: true,
+        );
+        expect(shown, isEmpty);
+        expect(
+          cancelled,
+          contains(
+            FcmCallNotificationService.incomingNotificationIdFor('req_dup_1'),
+          ),
         );
 
         service.dispose();

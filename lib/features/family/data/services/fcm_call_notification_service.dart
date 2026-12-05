@@ -780,22 +780,32 @@ class FcmCallNotificationService {
   }) async {
     final payload = CallNotificationPayload.fromMap(
       message.data,
-      fallbackTitle: message.notification?.title,
-      fallbackBody: message.notification?.body,
+      fallbackTitle:
+          message.notification?.title ?? message.data['title']?.toString(),
+      fallbackBody: message.notification?.body ??
+          message.data['body']?.toString() ??
+          message.data['message']?.toString(),
     );
-    await handleCallPayload(payload, fromBackground: fromBackground);
+    final osAlreadyDisplayed = fromBackground && message.notification != null;
+    await handleCallPayload(
+      payload,
+      fromBackground: fromBackground,
+      osAlreadyDisplayedNotification: osAlreadyDisplayed,
+    );
   }
 
   Future<void> handleCallPayload(
     CallNotificationPayload payload, {
     required bool fromBackground,
+    bool osAlreadyDisplayedNotification = false,
   }) async {
     await initializeLocalNotifications(forBackground: fromBackground);
 
     debugPrint(
       '[FCM][${fromBackground ? "Background" : "Foreground"}] '
       'state=${payload.state.name} requestId=${payload.requestId} '
-      'channel=${payload.channelName} caller=${payload.callerName}',
+      'channel=${payload.channelName} caller=${payload.callerName} '
+      'osDisplayed=$osAlreadyDisplayedNotification',
     );
 
     if (payload.requestId.isNotEmpty &&
@@ -805,12 +815,14 @@ class FcmCallNotificationService {
 
     switch (payload.state) {
       case CallNotificationState.incoming:
-        await showIncomingCallNotification(
-          requestId: payload.requestId,
-          callerName: payload.callerName,
-          channelId: payload.channelName,
-          familyId: payload.familyId,
-        );
+        if (!osAlreadyDisplayedNotification) {
+          await showIncomingCallNotification(
+            requestId: payload.requestId,
+            callerName: payload.callerName,
+            channelId: payload.channelName,
+            familyId: payload.familyId,
+          );
+        }
         if (!fromBackground && !_foregroundPayloadController.isClosed) {
           _foregroundPayloadController.add(payload);
         }
@@ -826,25 +838,32 @@ class FcmCallNotificationService {
       case CallNotificationState.ended:
       case CallNotificationState.missed:
       case CallNotificationState.acceptedByOther:
-        await showCallStatusNotification(
-          requestId: payload.requestId,
-          state: payload.state,
-          peerName: payload.callerName,
-          fallbackBody: payload.fallbackBody,
-        );
+        if (osAlreadyDisplayedNotification) {
+          await dismissIncomingCallNotification(payload.requestId);
+          await dismissActiveCallNotification(payload.requestId);
+        } else {
+          await showCallStatusNotification(
+            requestId: payload.requestId,
+            state: payload.state,
+            peerName: payload.callerName,
+            fallbackBody: payload.fallbackBody,
+          );
+        }
         if (!fromBackground && !_foregroundPayloadController.isClosed) {
           _foregroundPayloadController.add(payload);
         }
         break;
       case CallNotificationState.locationShared:
-        await showSharedLocationNotification(
-          locationId: payload.requestId.isNotEmpty
-              ? payload.requestId
-              : 'loc_${DateTime.now().millisecondsSinceEpoch}',
-          senderName: payload.callerName,
-          fallbackBody: payload.fallbackBody,
-          familyId: payload.familyId,
-        );
+        if (!osAlreadyDisplayedNotification) {
+          await showSharedLocationNotification(
+            locationId: payload.requestId.isNotEmpty
+                ? payload.requestId
+                : 'loc_${DateTime.now().millisecondsSinceEpoch}',
+            senderName: payload.callerName,
+            fallbackBody: payload.fallbackBody,
+            familyId: payload.familyId,
+          );
+        }
         break;
       case CallNotificationState.unknown:
         break;
