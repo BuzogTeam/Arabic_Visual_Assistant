@@ -80,16 +80,21 @@ class _FakeRtcEngine implements RtcEngine {
   _FakeRtcEngine({
     this.leaveCompleter,
     this.releaseCompleter,
+    this.switchCameraCompleter,
+    this.throwOnSwitchCamera = false,
   });
 
   final Completer<void>? leaveCompleter;
   final Completer<void>? releaseCompleter;
+  final Completer<void>? switchCameraCompleter;
+  final bool throwOnSwitchCamera;
 
   RtcEngineEventHandler? handler;
   final List<CloudProxyType> proxyCalls = <CloudProxyType>[];
   final List<String> joinedChannels = <String>[];
   int leaveCalls = 0;
   int releaseCalls = 0;
+  int switchCameraCalls = 0;
   bool emitLeaveCallbackOnLeave = true;
   String? _lastChannelId;
 
@@ -178,6 +183,17 @@ class _FakeRtcEngine implements RtcEngine {
 
   @override
   Future<void> setCameraTorchOn(bool isOn) async {}
+
+  @override
+  Future<void> switchCamera() async {
+    switchCameraCalls++;
+    if (switchCameraCompleter != null) {
+      await switchCameraCompleter!.future;
+    }
+    if (throwOnSwitchCamera) {
+      throw Exception('camera-switch-failed');
+    }
+  }
 
   @override
   Future<void> renewToken(String token) async {}
@@ -706,6 +722,226 @@ void main() {
 
         semanticsHandle.dispose();
         callService.dispose();
+      },
+    );
+  });
+
+  group('Front/Back Camera Switching during Live Video Calls', () {
+    tearDown(() {
+      FamilyHelpService.instance.setCallServiceForTesting(null);
+    });
+
+    test(
+      'switchCamera defaults to back camera, guards uninitialized/released engine & double-taps, toggles cleanly with Arabic TTS, and handles errors safely',
+      () async {
+        final switchCompleter = Completer<void>();
+        final fakeEngine = _FakeRtcEngine(
+          switchCameraCompleter: switchCompleter,
+        );
+        final fakeTts = _FakeTtsHapticService();
+        final callService = LiveHelpCallService(
+          tts: fakeTts,
+          httpClient: MockClient(
+            (_) async => http.Response(jsonEncode({'token': 'tok_cam'}), 200),
+          ),
+          engineFactory: () => fakeEngine,
+          permissionChecker: ({required bool requireCamera}) async => true,
+          beforeJoinAudioCleanup: () async {},
+          wakelockHandler: (_) async {},
+          statusUpdater: (_, __) async {},
+          tokenServerUrlOverride: 'https://example.onrender.com/token',
+        );
+
+        // 1) Guard: uninitialized engine cannot switch
+        expect(callService.isFrontCamera, isFalse);
+        expect(await callService.switchCamera(), isFalse);
+        expect(fakeEngine.switchCameraCalls, 0);
+        expect(fakeTts.feedbacks.last.kind, HapticKind.warning);
+
+        // 2) Connect blind video call
+        await callService.joinAsBlindUser(
+          channelId: 'ch_cam_1',
+          appId: 'test_app_id',
+          alreadyApproved: true,
+        );
+        fakeEngine.handler!.onJoinChannelSuccess!(
+          const RtcConnection(channelId: 'ch_cam_1', localUid: 7),
+          80,
+        );
+        expect(callService.currentState, CallConnectionState.connected);
+        expect(callService.isFrontCamera, isFalse);
+
+        // 3) Rapid double-tap guard while switch is in flight
+        final firstSwitch = callService.switchCamera();
+        final rapidSecond = await callService.switchCamera();
+        expect(rapidSecond, isFalse);
+        expect(fakeEngine.switchCameraCalls, 1);
+
+        switchCompleter.complete();
+        expect(await firstSwitch, isTrue);
+        expect(callService.isFrontCamera, isTrue);
+        expect(
+          fakeTts.feedbacks.any(
+            (f) => f.message == 'تم التبديل إلى الكاميرا الأمامية',
+          ),
+          isTrue,
+        );
+
+        // 4) Switch back to rear camera (using a fresh fast engine for second call? No, completer is already completed!)
+        expect(await callService.switchCamera(), isTrue);
+        expect(fakeEngine.switchCameraCalls, 2);
+        expect(callService.isFrontCamera, isFalse);
+        expect(
+          fakeTts.feedbacks.any(
+            (f) => f.message == 'تم التبديل إلى الكاميرا الخلفية',
+          ),
+          isTrue,
+        );
+
+        // 5) Guard after hang-up / engine release
+        callService.leaveCallInBackground(updateFirestore: false);
+        expect(await callService.switchCamera(), isFalse);
+        expect(fakeEngine.switchCameraCalls, 2);
+        callService.dispose();
+
+        // 6) Engine exception does NOT flip camera facing state and announces Arabic warning
+        final throwingEngine = _FakeRtcEngine(throwOnSwitchCamera: true);
+        final errTts = _FakeTtsHapticService();
+        final errService = LiveHelpCallService(
+          tts: errTts,
+          httpClient: MockClient(
+            (_) async => http.Response(jsonEncode({'token': 'tok_err'}), 200),
+          ),
+          engineFactory: () => throwingEngine,
+          permissionChecker: ({required bool requireCamera}) async => true,
+          beforeJoinAudioCleanup: () async {},
+          wakelockHandler: (_) async {},
+          statusUpdater: (_, __) async {},
+          tokenServerUrlOverride: 'https://example.onrender.com/token',
+        );
+        await errService.joinAsBlindUser(
+          channelId: 'ch_cam_err',
+          appId: 'test_app_id',
+          alreadyApproved: true,
+        );
+        throwingEngine.handler!.onJoinChannelSuccess!(
+          const RtcConnection(channelId: 'ch_cam_err', localUid: 8),
+          70,
+        );
+
+        expect(await errService.switchCamera(), isFalse);
+        expect(errService.isFrontCamera, isFalse);
+        expect(
+          errTts.feedbacks.any(
+            (f) =>
+                f.message == 'تعذر تبديل الكاميرا حالياً.' &&
+                f.kind == HapticKind.warning,
+          ),
+          isTrue,
+        );
+        errService.dispose();
+      },
+    );
+
+    testWidgets(
+      'BlindActiveCallScreen renders accessible "تبديل الكاميرا" button across Light, Dark, and High Contrast themes and toggles front/back live',
+      (WidgetTester tester) async {
+        for (final pref in AppThemePreference.values) {
+          final semanticsHandle = tester.ensureSemantics();
+          final fakeEngine = _FakeRtcEngine();
+          final fakeTts = _FakeTtsHapticService();
+          final callService = LiveHelpCallService(
+            tts: fakeTts,
+            httpClient: MockClient(
+              (_) async => http.Response(jsonEncode({'token': 'tok_ui'}), 200),
+            ),
+            engineFactory: () => fakeEngine,
+            permissionChecker: ({required bool requireCamera}) async => true,
+            beforeJoinAudioCleanup: () async {},
+            wakelockHandler: (_) async {},
+            statusUpdater: (_, __) async {},
+            tokenServerUrlOverride: 'https://example.onrender.com/token',
+          );
+          FamilyHelpService.instance.setCallServiceForTesting(callService);
+
+          final req = _buildTestRequest(requestId: '');
+          await tester.runAsync(() async {
+            await callService.joinAsBlindUser(
+              channelId: req.agoraChannelId,
+              appId: 'test_app_id',
+              alreadyApproved: true,
+            );
+            fakeEngine.handler!.onJoinChannelSuccess!(
+              RtcConnection(channelId: req.agoraChannelId, localUid: 11),
+              60,
+            );
+          });
+          expect(callService.currentState, CallConnectionState.connected);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              key: ValueKey<AppThemePreference>(pref),
+              theme: AppTheme.forPreference(pref),
+              home: Directionality(
+                textDirection: TextDirection.rtl,
+                child: BlindActiveCallScreen(request: req),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // Button visible with accessible Semantics
+          final switchBtn = find.text('تبديل الكاميرا');
+          expect(switchBtn, findsOneWidget);
+          expect(
+            find.text('البث المباشر نشط — الكاميرا الخلفية تعمل الآن'),
+            findsOneWidget,
+          );
+          final semantics = tester.getSemantics(
+            find.bySemanticsLabel('تبديل الكاميرا'),
+          );
+          expect(semantics.flagsCollection.isButton, isTrue);
+
+          // Tap 1 -> switches to front camera
+          await tester.ensureVisible(switchBtn);
+          await tester.tap(switchBtn);
+          await tester.pumpAndSettle();
+
+          expect(fakeEngine.switchCameraCalls, 1);
+          expect(callService.isFrontCamera, isTrue);
+          expect(
+            find.text('البث المباشر نشط — الكاميرا الأمامية تعمل الآن'),
+            findsOneWidget,
+          );
+          expect(
+            fakeTts.feedbacks.any(
+              (f) => f.message == 'تم التبديل إلى الكاميرا الأمامية',
+            ),
+            isTrue,
+          );
+
+          // Tap 2 -> switches back to rear camera
+          await tester.tap(switchBtn);
+          await tester.pumpAndSettle();
+
+          expect(fakeEngine.switchCameraCalls, 2);
+          expect(callService.isFrontCamera, isFalse);
+          expect(
+            find.text('البث المباشر نشط — الكاميرا الخلفية تعمل الآن'),
+            findsOneWidget,
+          );
+          expect(
+            fakeTts.feedbacks.any(
+              (f) => f.message == 'تم التبديل إلى الكاميرا الخلفية',
+            ),
+            isTrue,
+          );
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          semanticsHandle.dispose();
+          callService.dispose();
+        }
       },
     );
   });

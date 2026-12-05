@@ -28,7 +28,10 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
   final FamilyHelpService _service = FamilyHelpService.instance;
 
   StreamSubscription<CallConnectionState>? _connSub;
+  StreamSubscription<bool>? _cameraSub;
   CallConnectionState _connState = CallConnectionState.connecting;
+  bool _isFrontCamera = false;
+  bool _switchingCamera = false;
   bool _ending = false;
   bool _retrying = false;
   bool _switchingToAi = false;
@@ -47,6 +50,7 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
     super.initState();
     final callService = _service.callService;
     _connState = callService.currentState;
+    _isFrontCamera = callService.isFrontCamera;
     if (_connState == CallConnectionState.disconnected) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _safePop());
     } else if (_connState != CallConnectionState.connected &&
@@ -58,6 +62,12 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
         );
       });
     }
+    _cameraSub = callService.isFrontCameraStream.listen((isFront) {
+      if (!mounted || _ending) return;
+      if (_isFrontCamera != isFront) {
+        setState(() => _isFrontCamera = isFront);
+      }
+    });
     _connSub = callService.connectionStateStream.listen((state) {
       if (!mounted || _ending) return;
       setState(() {
@@ -72,6 +82,24 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
         _safePop();
       }
     });
+  }
+
+  Future<void> _switchCamera() async {
+    if (_ending || _switchingCamera || _popped) return;
+    setState(() => _switchingCamera = true);
+    try {
+      final switched = await _service.callService.switchCamera();
+      if (!mounted) return;
+      if (switched) {
+        setState(() {
+          _isFrontCamera = _service.callService.isFrontCamera;
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _switchingCamera = false);
+      }
+    }
   }
 
   void _retryCall() {
@@ -92,6 +120,8 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
     _switchingToAi = true;
     _connSub?.cancel();
     _connSub = null;
+    _cameraSub?.cancel();
+    _cameraSub = null;
     unawaited(TtsHapticService.instance.stop());
     unawaited(TtsHapticService.instance.haptic(HapticKind.tap));
     _service.endLiveCallInBackground(
@@ -121,6 +151,8 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
     _ending = true;
     _connSub?.cancel();
     _connSub = null;
+    _cameraSub?.cancel();
+    _cameraSub = null;
     final endStatus = _connState == CallConnectionState.connected
         ? HelpRequestStatus.ended
         : HelpRequestStatus.cancelled;
@@ -148,6 +180,8 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
   void dispose() {
     _connSub?.cancel();
     _connSub = null;
+    _cameraSub?.cancel();
+    _cameraSub = null;
     // تحرير موارد الكاميرا والصوت بالخلفية عند مغادرة شاشة المكالمة إذا لم تكن قد أُنهيت بعد.
     if (!_ending) {
       _ending = true;
@@ -171,7 +205,9 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
             ? 'جارٍ تأمين الاتصال الصوتي والمرئي…'
             : 'جارٍ الاتصال بالمتطوع…';
       case CallConnectionState.connected:
-        return 'البث المباشر نشط — الكاميرا الخلفية تعمل الآن';
+        return _isFrontCamera
+            ? 'البث المباشر نشط — الكاميرا الأمامية تعمل الآن'
+            : 'البث المباشر نشط — الكاميرا الخلفية تعمل الآن';
       case CallConnectionState.reconnecting:
         return _service.callService.usingCloudProxy
             ? 'جارٍ تأمين الاتصال الصوتي والمرئي…'
@@ -305,6 +341,25 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
                             isLoading: _retrying,
                             speakOnPress: 'جارٍ إعادة محاولة الاتصال',
                             onPressed: (_ending || _retrying) ? null : _retryCall,
+                          ),
+                          const SizedBox(height: FamilyDesign.itemGap),
+                        ],
+                        if (_connState == CallConnectionState.connected) ...[
+                          FamilyActionButton(
+                            icon: Icons.cameraswitch_rounded,
+                            label: 'تبديل الكاميرا',
+                            subtitle: _isFrontCamera
+                                ? 'الكاميرا الحالية: الأمامية · اضغط للتبديل للخلفية'
+                                : 'الكاميرا الحالية: الخلفية · اضغط للتبديل للأمامية',
+                            hint: _isFrontCamera
+                                ? 'يبدّل الكاميرا من الأمامية إلى الخلفية'
+                                : 'يبدّل الكاميرا من الخلفية إلى الأمامية',
+                            tone: FamilyButtonTone.secondary,
+                            minHeight: 72,
+                            isLoading: _switchingCamera,
+                            speakOnPress: '',
+                            onPressed:
+                                (_ending || _switchingCamera) ? null : _switchCamera,
                           ),
                           const SizedBox(height: FamilyDesign.itemGap),
                         ],

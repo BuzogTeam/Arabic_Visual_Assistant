@@ -114,6 +114,8 @@ class LiveHelpCallService {
 
   final StreamController<CallConnectionState> _connectionStateController =
       StreamController<CallConnectionState>.broadcast();
+  final StreamController<bool> _cameraFacingController =
+      StreamController<bool>.broadcast();
 
   RtcEngine? _engine;
   Future<void>? _pendingEngineRelease;
@@ -139,6 +141,8 @@ class LiveHelpCallService {
   bool _isBlindUser = false;
   bool _isMuted = false;
   bool _isTorchOn = false;
+  bool _isFrontCamera = false;
+  bool _isSwitchingCamera = false;
   bool _isLeaving = false;
   bool _isDisposed = false;
   bool _blindMediaStarted = false;
@@ -156,6 +160,9 @@ class LiveHelpCallService {
   Stream<CallConnectionState> get connectionStateStream =>
       _connectionStateController.stream;
 
+  /// بث تغيّرات اتجاه الكاميرا (`false` = الخلفية الافتراضية، `true` = الأمامية).
+  Stream<bool> get isFrontCameraStream => _cameraFacingController.stream;
+
   CallConnectionState get currentState => _currentState;
   CallFailureKind get lastFailureKind => _lastFailureKind;
   String? get lastErrorMessage => _lastErrorMessage;
@@ -164,6 +171,8 @@ class LiveHelpCallService {
   int? get remoteUid => _remoteUid;
   bool get isMuted => _isMuted;
   bool get isTorchOn => _isTorchOn;
+  bool get isFrontCamera => _isFrontCamera;
+  bool get isSwitchingCamera => _isSwitchingCamera;
   CloudProxyType get activeCloudProxy => _activeCloudProxy;
   bool get usingCloudProxy => _activeCloudProxy != CloudProxyType.noneProxy;
   bool get usingTcpCloudProxy => _activeCloudProxy == CloudProxyType.tcpProxy;
@@ -374,6 +383,13 @@ class LiveHelpCallService {
     }
   }
 
+  void _emitCameraFacing(bool isFront) {
+    _isFrontCamera = isFront;
+    if (!_cameraFacingController.isClosed) {
+      _cameraFacingController.add(isFront);
+    }
+  }
+
   void _resetTransportState() {
     _cancelWatchdogs();
     _activeProxyIndex = 0;
@@ -382,6 +398,8 @@ class LiveHelpCallService {
     _hasJoinedOnce = false;
     _isConnectedToChannel = false;
     _isSwitchingTransport = false;
+    _isSwitchingCamera = false;
+    _emitCameraFacing(false);
     _renewingExpiredToken = false;
     _lastAgoraState = ConnectionStateType.connectionStateDisconnected;
     _remoteUid = null;
@@ -573,6 +591,84 @@ class LiveHelpCallService {
     }
   }
 
+  /// يبدّل بأمان بين الكاميرا الخلفية (الافتراضية) والأمامية أثناء المكالمة المرئية النشطة،
+  /// مع الحماية من التبديل السريع المتكرر أو استدعاء محرك غير مهيأ/محرّر،
+  /// وإعلان التغيير صوتياً واهتزازياً عبر [TtsHapticService].
+  Future<bool> switchCamera({bool announce = true}) async {
+    if (_isDisposed || _isLeaving || _isSwitchingCamera) return false;
+    final engine = _engine;
+    if (engine == null || !_isBlindUser) {
+      if (announce && !_isDisposed && !_isLeaving) {
+        unawaited(
+          _tts.feedback(
+            'الكاميرا غير جاهزة للتبديل حالياً.',
+            kind: HapticKind.warning,
+          ),
+        );
+      }
+      return false;
+    }
+    if (_currentState != CallConnectionState.connected &&
+        _currentState != CallConnectionState.reconnecting) {
+      if (announce && !_isDisposed && !_isLeaving) {
+        unawaited(
+          _tts.feedback(
+            'انتظر حتى يتم الاتصال قبل تبديل الكاميرا.',
+            kind: HapticKind.warning,
+          ),
+        );
+      }
+      return false;
+    }
+
+    final sessionEpoch = _sessionEpoch;
+    _isSwitchingCamera = true;
+    try {
+      await engine.switchCamera();
+      if (_isDisposed ||
+          _isLeaving ||
+          sessionEpoch != _sessionEpoch ||
+          !identical(_engine, engine)) {
+        return false;
+      }
+
+      final nextIsFront = !_isFrontCamera;
+      _emitCameraFacing(nextIsFront);
+
+      // الكاميرا الأمامية لا تدعم الفلاش الخلفي؛ نعيد ضبط حالة الكشاف بهدوء.
+      if (nextIsFront && _isTorchOn) {
+        _isTorchOn = false;
+      }
+
+      if (announce) {
+        unawaited(
+          _tts.feedback(
+            nextIsFront
+                ? 'تم التبديل إلى الكاميرا الأمامية'
+                : 'تم التبديل إلى الكاميرا الخلفية',
+            kind: HapticKind.tap,
+          ),
+        );
+      }
+      return true;
+    } catch (e) {
+      debugPrint('LiveHelpCallService.switchCamera failed: $e');
+      if (announce && !_isDisposed && !_isLeaving) {
+        unawaited(
+          _tts.feedback(
+            'تعذر تبديل الكاميرا حالياً.',
+            kind: HapticKind.warning,
+          ),
+        );
+      }
+      return false;
+    } finally {
+      if (sessionEpoch == _sessionEpoch) {
+        _isSwitchingCamera = false;
+      }
+    }
+  }
+
   /// إنهاء فوري غير حاجب للواجهة: يوقف الصوت ويحرّر الحالة فوراً،
   /// ويجري `leaveChannel()` و `release()` وتحديث Firestore في الخلفية بأمان.
   void leaveCallInBackground({
@@ -621,6 +717,8 @@ class LiveHelpCallService {
     _hasJoinedOnce = false;
     _isConnectedToChannel = false;
     _isSwitchingTransport = false;
+    _isSwitchingCamera = false;
+    _emitCameraFacing(false);
     _renewingExpiredToken = false;
     _expectedLeaveEvents = 0;
     _activeProxyIndex = 0;
@@ -753,6 +851,9 @@ class LiveHelpCallService {
 
     if (!_connectionStateController.isClosed) {
       _connectionStateController.close();
+    }
+    if (!_cameraFacingController.isClosed) {
+      _cameraFacingController.close();
     }
   }
 
