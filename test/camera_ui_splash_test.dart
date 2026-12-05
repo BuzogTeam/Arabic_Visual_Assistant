@@ -5,6 +5,7 @@ import 'package:arabic_visual_assistant/features/cloud_ai/presentation/cloud_ask
 import 'package:arabic_visual_assistant/features/splash/presentation/splash_screen.dart';
 import 'package:arabic_visual_assistant/features/vision/presentation/live_vision_screen.dart';
 import 'package:arabic_visual_assistant/main.dart';
+import 'package:arabic_visual_assistant/services/voice_command_router.dart';
 import 'package:arabic_visual_assistant/theme/app_theme.dart';
 import 'package:camera/camera.dart';
 import 'package:flutter/material.dart';
@@ -43,6 +44,9 @@ class _FakeCameraController implements CameraController {
   }
 
   @override
+  Future<void> resumePreview() async {}
+
+  @override
   Future<void> dispose() async {}
 
   @override
@@ -66,9 +70,9 @@ void main() {
     }
   });
 
-  group('CloudAskViewModel flash defaults (Auto-Flash disabled)', () {
+  group('CloudAskViewModel flash defaults (FlashMode.auto enabled)', () {
     test(
-      'sets FlashMode.off on init and before takePicture unless user enables flash explicitly',
+      'sets FlashMode.auto on init, returnToCamera, and before takePicture unless user manually forces torch or off',
       () async {
         final fakeCam = _FakeCameraController();
         final flashCalls = <FlashMode>[];
@@ -84,29 +88,68 @@ void main() {
         );
 
         await vm.init();
+        expect(vm.flashMode, FlashMode.auto);
+        expect(vm.isAutoFlash, isTrue);
         expect(vm.torchEnabled, isFalse);
-        expect(flashCalls, <FlashMode>[FlashMode.off]);
+        expect(flashCalls, <FlashMode>[FlashMode.auto]);
 
-        // Capturing without manual flash keeps FlashMode.off right before takePicture()
+        // Capturing without manual override applies FlashMode.auto right before takePicture()
         final captured1 = await vm.captureCurrentImage();
         expect(captured1, isNotNull);
         expect(fakeCam.takePictureCalls, 1);
-        expect(flashCalls, <FlashMode>[FlashMode.off, FlashMode.off]);
+        expect(flashCalls, <FlashMode>[FlashMode.auto, FlashMode.auto]);
 
-        // User explicitly turns flash ON -> FlashMode.torch, and capture does NOT force off
+        // Returning from gallery preview restores FlashMode.auto by default
+        vm.setSelectedImageForTesting(_kSamplePngBytes);
+        await vm.returnToCamera();
+        expect(vm.flashMode, FlashMode.auto);
+        expect(flashCalls.last, FlashMode.auto);
+
+        // User explicitly turns flash ON ("شغل الفلاش") -> FlashMode.torch, capture preserves torch
         await vm.setFlashEnabled(true);
+        expect(vm.flashMode, FlashMode.torch);
         expect(vm.torchEnabled, isTrue);
         expect(flashCalls.last, FlashMode.torch);
 
+        final callsBeforeTorchCapture = flashCalls.length;
         final captured2 = await vm.captureCurrentImage();
         expect(captured2, isNotNull);
         expect(fakeCam.takePictureCalls, 2);
+        expect(flashCalls.length, callsBeforeTorchCapture);
         expect(flashCalls.last, FlashMode.torch);
 
-        // User explicitly turns flash OFF -> FlashMode.off
+        // User explicitly turns flash OFF ("طف الفلاش") -> FlashMode.off, capture preserves off
         await vm.setFlashEnabled(false);
+        expect(vm.flashMode, FlashMode.off);
         expect(vm.torchEnabled, isFalse);
         expect(flashCalls.last, FlashMode.off);
+
+        final callsBeforeOffCapture = flashCalls.length;
+        final captured3 = await vm.captureCurrentImage();
+        expect(captured3, isNotNull);
+        expect(fakeCam.takePictureCalls, 3);
+        expect(flashCalls.length, callsBeforeOffCapture);
+        expect(flashCalls.last, FlashMode.off);
+
+        // User explicitly restores auto flash ("فلاش تلقائي") -> FlashMode.auto
+        await vm.setFlashMode(FlashMode.auto);
+        expect(vm.flashMode, FlashMode.auto);
+        expect(vm.isAutoFlash, isTrue);
+        expect(flashCalls.last, FlashMode.auto);
+
+        // AppBar toggle cycles cleanly: auto -> torch -> off -> auto
+        await vm.toggleFlash();
+        expect(vm.flashMode, FlashMode.torch);
+        await vm.toggleFlash();
+        expect(vm.flashMode, FlashMode.off);
+        await vm.toggleFlash();
+        expect(vm.flashMode, FlashMode.auto);
+
+        // Voice router parses "فلاش تلقائي"
+        expect(
+          VoiceCommandRouter.instance.parse('فلاش تلقائي'),
+          VoiceCommandIntent.exploreFlashAuto,
+        );
 
         vm.dispose();
       },

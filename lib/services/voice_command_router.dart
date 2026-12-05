@@ -46,7 +46,8 @@ enum VoiceCommandIntent {
   // --- 4) الدليل الصوتي السياقي ---
   voiceGuide,
 
-  // --- 5) أوامر سياقية: شاشة استكشاف المحيط ---
+  // --- 5) أوامر سياقية: شاشة استكشاف المحيط / الكاميرا ---
+  exploreFlashAuto,
   exploreFlashOn,
   exploreFlashOff,
   exploreStart,
@@ -430,7 +431,14 @@ class VoiceCommandRouter extends ChangeNotifier {
       'فاتح',
     ],
 
-    // 4) أوامر شاشة استكشاف المحيط (Contextual)
+    // 4) أوامر شاشة استكشاف المحيط والكاميرا (Contextual)
+    VoiceCommandIntent.exploreFlashAuto: <String>[
+      'فلاش تلقائي',
+      'الفلاش التلقائي',
+      'شغل الفلاش التلقائي',
+      'فعل الفلاش التلقائي',
+      'فلاش اوتوماتيك',
+    ],
     VoiceCommandIntent.exploreFlashOn: <String>[
       'شغل الفلاش',
       'افتح الفلاش',
@@ -685,6 +693,7 @@ class VoiceCommandRouter extends ChangeNotifier {
     VoiceCommandIntent.themeDark,
     VoiceCommandIntent.themeLight,
     VoiceCommandIntent.voiceGuide,
+    VoiceCommandIntent.exploreFlashAuto,
     VoiceCommandIntent.exploreFlashOff,
     VoiceCommandIntent.exploreFlashOn,
     VoiceCommandIntent.exploreMute,
@@ -773,6 +782,7 @@ class VoiceCommandRouter extends ChangeNotifier {
         return VoiceCommandCategory.settings;
       case VoiceCommandIntent.voiceGuide:
         return VoiceCommandCategory.guide;
+      case VoiceCommandIntent.exploreFlashAuto:
       case VoiceCommandIntent.exploreFlashOn:
       case VoiceCommandIntent.exploreFlashOff:
       case VoiceCommandIntent.exploreStart:
@@ -1259,6 +1269,7 @@ class VoiceCommandRouter extends ChangeNotifier {
 
   String _contextualUnavailableHint(VoiceCommandIntent intent) {
     switch (intent) {
+      case VoiceCommandIntent.exploreFlashAuto:
       case VoiceCommandIntent.exploreFlashOn:
       case VoiceCommandIntent.exploreFlashOff:
       case VoiceCommandIntent.exploreStart:

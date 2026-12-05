@@ -45,7 +45,8 @@ class CloudAskViewModel extends ChangeNotifier {
   Uint8List? _selectedImageBytes;
   bool busy = false;
   bool listening = false;
-  bool torchEnabled = false;
+  FlashMode flashMode = FlashMode.auto;
+  bool _hasManualFlashOverride = false;
   bool _disposed = false;
   String _spokenWords = '';
 
@@ -56,6 +57,8 @@ class CloudAskViewModel extends ChangeNotifier {
   String? lastError;
 
   bool get cameraReady => camera != null && camera!.value.isInitialized;
+  bool get torchEnabled => flashMode == FlashMode.torch;
+  bool get isAutoFlash => flashMode == FlashMode.auto;
   Uint8List? get selectedImageBytes => _selectedImageBytes;
   bool get hasSelectedImage => _selectedImageBytes != null;
 
@@ -98,9 +101,10 @@ class CloudAskViewModel extends ChangeNotifier {
     if (camera == null) {
       status = 'الكاميرا غير متاحة حالياً. يمكنك اختيار صورة من المعرض.';
     } else {
-      // تعطيل الفلاش التلقائي افتراضياً فور تهيئة الكاميرا حتى لا يعمل بدون رغبة المستخدم.
-      torchEnabled = false;
-      await _applyFlashMode(camera, FlashMode.off);
+      // تفعيل وضع الفلاش التلقائي (FlashMode.auto) افتراضياً عند تهيئة الكاميرا.
+      flashMode = FlashMode.auto;
+      _hasManualFlashOverride = false;
+      await _applyFlashMode(camera, FlashMode.auto);
     }
     _notify();
   }
@@ -116,7 +120,7 @@ class CloudAskViewModel extends ChangeNotifier {
       final Uint8List bytes = await picked.readAsBytes();
       if (_disposed || bytes.isEmpty) return;
 
-      await _turnTorchOff();
+      await _pauseHardwareTorch();
       await CameraHelper.pausePreviewSafe(camera);
       if (_disposed) return;
 
@@ -139,8 +143,11 @@ class CloudAskViewModel extends ChangeNotifier {
     _selectedImageBytes = null;
     status = 'تمت العودة إلى الكاميرا المباشرة.';
     await CameraHelper.resumePreviewSafe(camera);
-    if (!torchEnabled) {
-      await _applyFlashMode(camera, FlashMode.off);
+    if (!_hasManualFlashOverride) {
+      flashMode = FlashMode.auto;
+      await _applyFlashMode(camera, FlashMode.auto);
+    } else {
+      await _applyFlashMode(camera, flashMode);
     }
     if (_disposed) return;
     _notify();
@@ -148,46 +155,66 @@ class CloudAskViewModel extends ChangeNotifier {
     unawaited(_tts.speak('تمت العودة إلى الكاميرا المباشرة', interrupt: true));
   }
 
-  /// تشغيل أو إطفاء فلاش الكاميرا يدوياً لحالة محددة.
-  Future<void> setFlashEnabled(bool enabled) async {
+  /// ضبط وضع فلاش الكاميرا (`FlashMode.auto` أو `FlashMode.torch` أو `FlashMode.off`).
+  Future<void> setFlashMode(FlashMode mode) async {
     if (_disposed || hasSelectedImage) return;
     if (kIsWeb || !cameraReady) {
       _tts.feedback('الفلاش غير متاح على هذا الجهاز.', kind: HapticKind.warning);
       return;
     }
-    if (torchEnabled == enabled) {
+
+    final bool isManualOverride = mode != FlashMode.auto;
+    if (flashMode == mode && _hasManualFlashOverride == isManualOverride) {
       _tts.haptic(HapticKind.tap);
-      unawaited(
-        _tts.speak(
-          enabled ? 'الفلاش يعمل بالفعل' : 'الفلاش متوقف بالفعل',
-          interrupt: true,
-        ),
+      final alreadyMsg = switch (mode) {
+        FlashMode.torch => 'الفلاش يعمل بالفعل',
+        FlashMode.off => 'الفلاش متوقف بالفعل',
+        FlashMode.auto => 'الفلاش التلقائي مفعّل بالفعل',
+        FlashMode.always => 'الفلاش يعمل بالفعل',
+      };
+      unawaited(_tts.speak(alreadyMsg, interrupt: true));
+      return;
+    }
+
+    final bool ok = await _applyFlashMode(camera, mode);
+    if (_disposed) return;
+    if (!ok) {
+      _tts.feedback(
+        'تعذر التحكم في الفلاش على هذا الجهاز.',
+        kind: HapticKind.warning,
       );
       return;
     }
-    final bool ok = await _applyFlashMode(
-      camera,
-      enabled ? FlashMode.torch : FlashMode.off,
-    );
-    if (_disposed) return;
-    if (!ok) {
-      _tts.feedback('تعذر التحكم في الفلاش على هذا الجهاز.',
-          kind: HapticKind.warning);
-      return;
-    }
-    torchEnabled = enabled;
+
+    flashMode = mode;
+    _hasManualFlashOverride = isManualOverride;
     _tts.haptic(HapticKind.tap);
-    unawaited(
-      _tts.speak(
-        enabled ? 'تم تشغيل الفلاش يدوياً' : 'تم إيقاف الفلاش يدوياً',
-        interrupt: true,
-      ),
-    );
+    final spokenMsg = switch (mode) {
+      FlashMode.torch => 'تم تشغيل الفلاش يدوياً',
+      FlashMode.off => 'تم إيقاف الفلاش يدوياً',
+      FlashMode.auto => 'تم تفعيل الفلاش التلقائي',
+      FlashMode.always => 'تم تشغيل الفلاش يدوياً',
+    };
+    unawaited(_tts.speak(spokenMsg, interrupt: true));
     _notify();
   }
 
-  /// تشغيل/إيقاف فلاش الكاميرا يدوياً للجلسة الحالية.
-  Future<void> toggleFlash() => setFlashEnabled(!torchEnabled);
+  /// تشغيل أو إطفاء فلاش الكاميرا يدوياً لحالة محددة (`torch` أو `off`).
+  Future<void> setFlashEnabled(bool enabled) =>
+      setFlashMode(enabled ? FlashMode.torch : FlashMode.off);
+
+  /// يبدّل وضع الفلاش يدوياً بالترتيب: تلقائي ← تشغيل ← إيقاف ← تلقائي.
+  Future<void> toggleFlash() {
+    switch (flashMode) {
+      case FlashMode.auto:
+        return setFlashMode(FlashMode.torch);
+      case FlashMode.torch:
+      case FlashMode.always:
+        return setFlashMode(FlashMode.off);
+      case FlashMode.off:
+        return setFlashMode(FlashMode.auto);
+    }
+  }
 
   /// تكرار آخر إجابة للمساعد الذكي أو آخر جملة نُطقت.
   Future<void> repeatAnswer() async {
@@ -212,13 +239,16 @@ class CloudAskViewModel extends ChangeNotifier {
 
   Future<void> onAppPaused() async {
     if (_disposed) return;
-    await _turnTorchOff();
+    await _pauseHardwareTorch();
     _notify();
   }
 
-  Future<void> _turnTorchOff() async {
+  Future<void> _pauseHardwareTorch() async {
     await _applyFlashMode(camera, FlashMode.off);
-    torchEnabled = false;
+    if (flashMode == FlashMode.torch) {
+      flashMode = FlashMode.auto;
+      _hasManualFlashOverride = false;
+    }
   }
 
   Future<void> describeScene() => _executeAnalysis(
@@ -378,7 +408,7 @@ class CloudAskViewModel extends ChangeNotifier {
     await _tts.speak(result);
   }
 
-  /// يلتقط صورة من الكاميرا مع ضمان إبقاء الفلاش مطفأً إذا لم يفعّله المستخدم صراحةً.
+  /// يلتقط صورة من الكاميرا مع ضمان استخدام `FlashMode.auto` افتراضياً ما لم يفرض المستخدم `torch` أو `off`.
   @visibleForTesting
   Future<Uint8List?> captureCurrentImage() => _captureOrFallback();
 
@@ -389,9 +419,9 @@ class CloudAskViewModel extends ChangeNotifier {
     }
     if (cameraReady) {
       try {
-        // ضمان عدم انطلاق الفلاش تلقائياً أثناء الالتقاط ما لم يفعّله المستخدم يدوياً أو صوتياً.
-        if (!torchEnabled) {
-          await _applyFlashMode(camera, FlashMode.off);
+        // ضمان تفعيل الفلاش التلقائي أثناء الالتقاط ما لم يفرض المستخدم تشغيله أو إطفاءه يدوياً/صوتياً.
+        if (!_hasManualFlashOverride) {
+          await _applyFlashMode(camera, FlashMode.auto);
         }
         final XFile file = await camera!.takePicture();
         final Uint8List bytes = await file.readAsBytes();
@@ -430,7 +460,8 @@ class CloudAskViewModel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
-    torchEnabled = false;
+    flashMode = FlashMode.off;
+    _hasManualFlashOverride = false;
     unawaited(_stt.stopListening());
     unawaited(_audioAlert.dispose());
     final cam = camera;
@@ -553,15 +584,44 @@ class _CloudAskScreenState extends State<CloudAskScreen>
     ),
     VoiceGuideItem(
       phrase: 'شغل الفلاش',
-      description: 'تشغيل فلاش الكاميرا قبل التصوير',
+      description: 'تشغيل فلاش الكاميرا يدوياً قبل التصوير',
       intent: VoiceCommandIntent.exploreFlashOn,
     ),
     VoiceGuideItem(
       phrase: 'طف الفلاش',
-      description: 'إطفاء فلاش الكاميرا',
+      description: 'إطفاء فلاش الكاميرا يدوياً',
       intent: VoiceCommandIntent.exploreFlashOff,
     ),
+    VoiceGuideItem(
+      phrase: 'فلاش تلقائي',
+      description: 'إعادة الفلاش إلى الوضع التلقائي',
+      intent: VoiceCommandIntent.exploreFlashAuto,
+    ),
   ];
+
+  String _flashSemanticLabel() {
+    switch (_vm.flashMode) {
+      case FlashMode.auto:
+        return 'الفلاش تلقائي، اضغط لتشغيل الفلاش';
+      case FlashMode.torch:
+      case FlashMode.always:
+        return 'الفلاش يعمل، اضغط لإيقاف الفلاش';
+      case FlashMode.off:
+        return 'الفلاش متوقف، اضغط لتفعيل الفلاش التلقائي';
+    }
+  }
+
+  IconData _flashIcon() {
+    switch (_vm.flashMode) {
+      case FlashMode.auto:
+        return Icons.flash_auto_rounded;
+      case FlashMode.torch:
+      case FlashMode.always:
+        return Icons.flash_on_rounded;
+      case FlashMode.off:
+        return Icons.flash_off_rounded;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -579,6 +639,8 @@ class _CloudAskScreenState extends State<CloudAskScreen>
         VoiceCommandIntent.aiDescribeScene: () => _vm.describeScene(),
         VoiceCommandIntent.aiReadText: () => _vm.readText(),
         VoiceCommandIntent.aiRepeat: () => _vm.repeatAnswer(),
+        VoiceCommandIntent.exploreFlashAuto: () =>
+            _vm.setFlashMode(FlashMode.auto),
         VoiceCommandIntent.exploreFlashOn: () => _vm.setFlashEnabled(true),
         VoiceCommandIntent.exploreFlashOff: () => _vm.setFlashEnabled(false),
       },
@@ -587,7 +649,7 @@ class _CloudAskScreenState extends State<CloudAskScreen>
       onInterrupt: () => _vm.stopListeningIfActive(),
       helpText:
           'أنت في المساعد الذكي. يمكنك الضغط مطولاً وقول: صف المشهد، اقرأ النص، '
-          'أعد أو كرر، شغل الفلاش، أو أوامر التنقل مثل استكشاف المحيط، العائلة، الإعدادات، رجوع، وتوقف لإيقاف الصوت فوراً.',
+          'أعد أو كرر، شغل الفلاش، طف الفلاش، فلاش تلقائي، أو أوامر التنقل مثل استكشاف المحيط، العائلة، الإعدادات، رجوع، وتوقف لإيقاف الصوت فوراً.',
       child: ListenableBuilder(
       listenable: _vm,
       builder: (context, _) {
@@ -637,6 +699,10 @@ class _CloudAskScreenState extends State<CloudAskScreen>
           );
         }
 
+        final flashLabel = _flashSemanticLabel();
+        final flashActiveHighlight =
+            _vm.flashMode == FlashMode.torch || _vm.flashMode == FlashMode.auto;
+
         return Scaffold(
           appBar: AppBar(
             title: const Text('اسأل المساعد الذكي'),
@@ -657,16 +723,14 @@ class _CloudAskScreenState extends State<CloudAskScreen>
             actions: [
               Semantics(
                 button: true,
-                label: _vm.torchEnabled ? 'إيقاف الفلاش' : 'تشغيل الفلاش',
-                hint: 'يتحكم في فلاش الكاميرا',
+                label: flashLabel,
+                hint: 'يبدّل وضع فلاش الكاميرا بين تلقائي وتشغيل وإيقاف',
                 excludeSemantics: true,
                 child: IconButton(
-                  tooltip: _vm.torchEnabled ? 'إيقاف الفلاش' : 'تشغيل الفلاش',
+                  tooltip: flashLabel,
                   icon: Icon(
-                    _vm.torchEnabled
-                        ? Icons.flash_on_rounded
-                        : Icons.flash_off_rounded,
-                    color: _vm.torchEnabled
+                    _flashIcon(),
+                    color: flashActiveHighlight
                         ? scheme.primary
                         : scheme.onSurface,
                   ),
