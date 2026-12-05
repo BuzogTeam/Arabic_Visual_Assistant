@@ -1,4 +1,4 @@
-name: Build Basira Lightweight Release APK
+name: Bassera
  
 on:
   push:
@@ -50,7 +50,7 @@ jobs:
           GRADLE_OPTS: "-Dorg.gradle.vfs.watch=false -Dorg.gradle.daemon=false -Dorg.gradle.workers.max=2 -Xmx2560m -XX:MaxMetaspaceSize=768m"
           JAVA_TOOL_OPTIONS: "-Xmx2560m"
         run: |
-          flutter build apk --release --split-per-abi --target-platform android-arm64 --no-pub -v
+          flutter build apk --release --split-per-abi --target-platform android-arm64 --no-pub 
 
       - name: 7. Upload Lightweight APK Artifact
         uses: actions/upload-artifact@v4
