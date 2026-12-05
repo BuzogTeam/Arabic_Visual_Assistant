@@ -541,7 +541,8 @@ class LiveHelpCallService {
         if (_isDisposed || _isLeaving || model == null) return;
         if (model.status == HelpRequestStatus.ended ||
             model.status == HelpRequestStatus.cancelled ||
-            model.status == HelpRequestStatus.timeout) {
+            model.status == HelpRequestStatus.timeout ||
+            model.status == HelpRequestStatus.declined) {
           unawaited(
             FcmCallNotificationService.instance
                 .syncHelpRequestStatusToNotificationBar(
@@ -900,7 +901,8 @@ class LiveHelpCallService {
 
         if (model.status == HelpRequestStatus.ended ||
             model.status == HelpRequestStatus.cancelled ||
-            model.status == HelpRequestStatus.timeout) {
+            model.status == HelpRequestStatus.timeout ||
+            model.status == HelpRequestStatus.declined) {
           unawaited(
             FcmCallNotificationService.instance
                 .syncHelpRequestStatusToNotificationBar(
@@ -934,7 +936,8 @@ class LiveHelpCallService {
         }
         if (model.status == HelpRequestStatus.ended ||
             model.status == HelpRequestStatus.cancelled ||
-            model.status == HelpRequestStatus.timeout) {
+            model.status == HelpRequestStatus.timeout ||
+            model.status == HelpRequestStatus.declined) {
           unawaited(
             FcmCallNotificationService.instance
                 .syncHelpRequestStatusToNotificationBar(

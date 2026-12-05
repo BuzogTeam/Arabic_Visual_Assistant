@@ -660,6 +660,12 @@ class FcmCallNotificationService {
           fallbackTitle: initialMessage.notification?.title,
           fallbackBody: initialMessage.notification?.body,
         );
+        if (payload.state == CallNotificationState.locationShared) {
+          return CallNotificationInteraction(
+            action: 'open_location',
+            payload: payload,
+          );
+        }
         if (payload.requestId.isNotEmpty || payload.channelName.isNotEmpty) {
           return CallNotificationInteraction(
             action: 'accept',
@@ -851,11 +857,24 @@ class FcmCallNotificationService {
       fallbackTitle: message.notification?.title,
       fallbackBody: message.notification?.body,
     );
+    if (payload.state == CallNotificationState.locationShared) {
+      _emitInteraction(
+        CallNotificationInteraction(action: 'open_location', payload: payload),
+      );
+      return;
+    }
     if (payload.requestId.isEmpty && payload.channelName.isEmpty) return;
     _emitInteraction(
       CallNotificationInteraction(action: 'accept', payload: payload),
     );
   }
+
+  /// يعالج نقر المستخدم على إشعار محلي (مكالمة واردة/جارية أو موقع جغرافي مُشارك).
+  @visibleForTesting
+  void handleLocalNotificationResponseForTesting(
+    NotificationResponse response,
+  ) =>
+      _handleLocalNotificationResponse(response);
 
   void _handleLocalNotificationResponse(NotificationResponse response) {
     final payload = CallNotificationPayload.fromPayloadJson(response.payload);
@@ -865,6 +884,13 @@ class FcmCallNotificationService {
       unawaited(dismissIncomingCallNotification(payload.requestId));
       _emitInteraction(
         CallNotificationInteraction(action: 'decline', payload: payload),
+      );
+      return;
+    }
+
+    if (payload.state == CallNotificationState.locationShared) {
+      _emitInteraction(
+        CallNotificationInteraction(action: 'open_location', payload: payload),
       );
       return;
     }

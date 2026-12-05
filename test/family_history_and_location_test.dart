@@ -420,14 +420,17 @@ void main() {
   });
 
   group('Shared location notification bar alert (FcmCallNotificationService)', () {
-    test('displays high-priority Arabic location notification and deduplicates by locationId', () async {
-      final shown = <({int id, String title, String body, NotificationDetails details})>[];
+    test('displays high-priority Arabic location notification, deduplicates by locationId, and routes tap to open_location', () async {
+      final shown = <({int id, String title, String body, NotificationDetails details, String? payload})>[];
       final notificationService = FcmCallNotificationService(
         showNotificationOverride: (id, title, body, details, payload) async {
-          shown.add((id: id, title: title, body: body, details: details));
+          shown.add((id: id, title: title, body: body, details: details, payload: payload));
         },
         cancelNotificationOverride: (id) async {},
       );
+
+      final interactions = <CallNotificationInteraction>[];
+      final sub = notificationService.interactions.listen(interactions.add);
 
       final first = await notificationService.showSharedLocationNotification(
         locationId: 'loc_unique_7',
@@ -460,6 +463,19 @@ void main() {
       );
       expect(shown.first.details.android?.importance, Importance.high);
 
+      // Tapping the shared-location notification emits 'open_location' (not 'accept')
+      notificationService.handleLocalNotificationResponseForTesting(
+        NotificationResponse(
+          notificationResponseType: NotificationResponseType.selectedNotification,
+          payload: shown.first.payload,
+        ),
+      );
+      await Future<void>.delayed(Duration.zero);
+      expect(interactions.length, 1);
+      expect(interactions.first.action, 'open_location');
+      expect(interactions.first.payload.state, CallNotificationState.locationShared);
+
+      await sub.cancel();
       notificationService.dispose();
     });
   });

@@ -374,6 +374,20 @@ Future<void> _handleFcmCallInteraction(
         .dismissIncomingCallNotification(payload.requestId);
     return;
   }
+  if (interaction.action == 'open_location' ||
+      payload.state == CallNotificationState.locationShared) {
+    final nav = ShiraaApp.navigatorKey.currentState;
+    if (nav == null) {
+      _pendingHelpRequestId = '';
+      return;
+    }
+    await nav.push(
+      MaterialPageRoute<void>(
+        builder: (_) => const FamilyHelperDashboardScreen(),
+      ),
+    );
+    return;
+  }
   await _handleNativeIncomingCallEvent(
     IncomingCallEvent(
       action: interaction.action,
