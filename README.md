@@ -6,6 +6,41 @@
 
 ---
 
+## 📸 واجهات التطبيق (App Screenshots)
+
+<p align="center">
+  <table>
+    <tr>
+      <td align="center" width="25%">
+        <img src="docs/screenshots/01_home.png" alt="الشاشة الرئيسية - بصيرة" width="210" />
+        <br />
+        <strong>الشاشة الرئيسية</strong><br />
+        <sub>Home & Voice-First Hub</sub>
+      </td>
+      <td align="center" width="25%">
+        <img src="docs/screenshots/02_live_vision.png" alt="استكشاف المحيط بدون إنترنت" width="210" />
+        <br />
+        <strong>استكشاف المحيط (أوفلاين)</strong><br />
+        <sub>Offline Edge AI (YOLO11n)</sub>
+      </td>
+      <td align="center" width="25%">
+        <img src="docs/screenshots/03_cloud_ai.png" alt="اسأل المساعد الذكي" width="210" />
+        <br />
+        <strong>المساعد الذكي السحابي</strong><br />
+        <sub>Cloud AI & Auto-Flash</sub>
+      </td>
+      <td align="center" width="25%">
+        <img src="docs/screenshots/04_family_circle.png" alt="دائرة العون العائلي" width="210" />
+        <br />
+        <strong>دائرة العون العائلي</strong><br />
+        <sub>Live SOS, GPS & History</sub>
+      </td>
+    </tr>
+  </table>
+</p>
+
+---
+
 ## 1) نظرة عامة والمعمارية الهجينة (Overview & Hybrid AI Architecture)
 
 يجمع تطبيق **بصيرة (Bassera)** بين ثلاث ركائز مترابطة تعمل بتكامل سلس باللمس والأوامر الصوتية العربية:
