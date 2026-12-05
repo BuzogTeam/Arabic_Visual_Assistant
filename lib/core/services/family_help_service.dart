@@ -78,7 +78,13 @@ class FamilyHelpService extends ChangeNotifier {
   FamilyHelpService._();
   static final FamilyHelpService instance = FamilyHelpService._();
 
-  final FamilyRemoteRepository _repo = FamilyRemoteRepository.instance;
+  FamilyRemoteRepository get _repo => FamilyRemoteRepository.instance;
+
+  /// يتيح حقن خدمة مكالمة مخصصة أثناء اختبارات الوحدات والواجهات فقط.
+  @visibleForTesting
+  void setCallServiceForTesting(LiveHelpCallService? service) {
+    _callService = service;
+  }
 
   // ---------------------------------------------------------------------------
   // تطبيع رمز الدعوة (إزالة المسافات + أحرف كبيرة + تحويل الأرقام العربية ٠-٩ إلى 0-9)
@@ -638,6 +644,9 @@ class FamilyHelpService extends ChangeNotifier {
         _activeRequest = request;
         notifyListeners();
 
+        // إرفاق الموقع الجغرافي في الخلفية دون تعطيل بدء الطلب أو المكالمة.
+        unawaited(_attachRequestLocationInBackground(request.requestId));
+
         final customMsg = AppSettings.instance.helpMessage;
         await _repo.sendPushNotification(
           targetExternalIds: targets.uids,
@@ -824,9 +833,76 @@ class FamilyHelpService extends ChangeNotifier {
     );
   }
 
-  Future<void> endLiveCall() async {
-    unawaited(IncomingCallBridge.instance.dismissIncomingCall(null));
-    await _callService?.leaveCall();
+  /// إعادة محاولة بدء المكالمة المرئية للكفيف بعد الموافقة المسبقة على الكاميرا.
+  Future<void> retryBlindLiveCall(HelpRequestModel request) async {
+    await callService.joinAsBlindUser(
+      channelId: request.agoraChannelId,
+      appId: ApiKeys.agoraAppId,
+      requestId: request.requestId,
+      helperName: request.acceptedByName,
+      alreadyApproved: true,
+    );
+  }
+
+  /// إنهاء المكالمة فوراً دون حجب واجهة المستخدم؛ يُنفَّذ تحرير Agora وتحديث Firestore بالخلفية.
+  void endLiveCallInBackground({
+    String? requestId,
+    HelpRequestStatus status = HelpRequestStatus.ended,
+    bool notifyFamilyCancelled = false,
+  }) {
+    final targetId = (requestId != null && requestId.trim().isNotEmpty)
+        ? requestId.trim()
+        : _activeRequest?.requestId;
+    final targetFamilyId = _activeRequest?.familyId ?? _familyId;
+
+    // إيقاف أي رنين أو إشعار مكالمة وارد فوراً.
+    unawaited(IncomingCallBridge.instance.dismissIncomingCall(targetId));
+
+    // إلغاء مؤقتات واستماعات الطلب محلياً لمنع إعلانات مكررة بعد الإغلاق.
+    if (targetId != null && _activeRequest?.requestId == targetId) {
+      _cleanup();
+      notifyListeners();
+    }
+
+    if (_callService != null) {
+      _callService!.leaveCallInBackground(
+        requestIdOverride: targetId,
+        status: status,
+        updateFirestore: true,
+        stopAudioImmediately: true,
+        announceEnded: false,
+      );
+    } else if (targetId != null && targetId.isNotEmpty) {
+      try {
+        unawaited(
+          _repo.updateRequestStatus(targetId, status).catchError((Object e) {
+            debugPrint('endLiveCallInBackground status update failed: $e');
+          }),
+        );
+      } catch (e) {
+        debugPrint('endLiveCallInBackground status update skipped: $e');
+      }
+    }
+
+    if (notifyFamilyCancelled &&
+        targetId != null &&
+        targetId.isNotEmpty &&
+        targetFamilyId != null &&
+        targetFamilyId.isNotEmpty) {
+      unawaited(
+        _notifyFamilyRequestCancelledInBackground(
+          requestId: targetId,
+          familyId: targetFamilyId,
+        ),
+      );
+    }
+  }
+
+  Future<void> endLiveCall({
+    String? requestId,
+    HelpRequestStatus status = HelpRequestStatus.ended,
+  }) async {
+    endLiveCallInBackground(requestId: requestId, status: status);
   }
 
   /// إلغاء الطلب الحالي فوراً وإبلاغ الخادم/أفراد العائلة لإيقاف الرنين وتحرير موارد الوسائط.
@@ -835,7 +911,14 @@ class FamilyHelpService extends ChangeNotifier {
     final targetFamilyId = _activeRequest?.familyId ?? _familyId;
     _timeoutTimer?.cancel();
     _requestSub?.cancel();
-    await _callService?.leaveCall();
+    unawaited(IncomingCallBridge.instance.dismissIncomingCall(targetId));
+    _callService?.leaveCallInBackground(
+      requestIdOverride: targetId,
+      status: HelpRequestStatus.cancelled,
+      updateFirestore: false,
+      stopAudioImmediately: true,
+      announceEnded: false,
+    );
     if (targetId != null && targetId.isNotEmpty) {
       try {
         await _repo.updateRequestStatus(
@@ -846,29 +929,74 @@ class FamilyHelpService extends ChangeNotifier {
         debugPrint('cancelCurrentRequest status update failed: $e');
       }
       if (targetFamilyId != null && targetFamilyId.isNotEmpty) {
-        try {
-          final targets = await _repo.getAvailableFamilyMemberTargets(
-            targetFamilyId,
-            excludeUid: _uid,
-          );
-          if (targets.uids.isNotEmpty || targets.subscriptionIds.isNotEmpty) {
-            await _repo.sendPushNotification(
-              targetExternalIds: targets.uids,
-              targetSubscriptionIds: targets.subscriptionIds,
-              title: 'تم إلغاء طلب المساعدة',
-              message: 'انتقل المستخدم إلى المساعد الذكي أو ألغى الطلب.',
-              collapseId: targetId,
-              requestId: targetId,
-              notificationType: 'call_cancelled',
-            );
-          }
-        } catch (e) {
-          debugPrint('cancelCurrentRequest notify skipped: $e');
-        }
+        await _notifyFamilyRequestCancelledInBackground(
+          requestId: targetId,
+          familyId: targetFamilyId,
+        );
       }
     }
     _activeRequest = null;
     notifyListeners();
+  }
+
+  Future<void> _notifyFamilyRequestCancelledInBackground({
+    required String requestId,
+    required String familyId,
+  }) async {
+    try {
+      final targets = await _repo.getAvailableFamilyMemberTargets(
+        familyId,
+        excludeUid: _uid,
+      );
+      if (targets.uids.isNotEmpty || targets.subscriptionIds.isNotEmpty) {
+        await _repo.sendPushNotification(
+          targetExternalIds: targets.uids,
+          targetSubscriptionIds: targets.subscriptionIds,
+          title: 'تم إلغاء طلب المساعدة',
+          message: 'انتقل المستخدم إلى المساعد الذكي أو ألغى الطلب.',
+          collapseId: requestId,
+          requestId: requestId,
+          notificationType: 'call_cancelled',
+        );
+      }
+    } catch (e) {
+      debugPrint('cancelCurrentRequest notify skipped: $e');
+    }
+  }
+
+  /// يجلب الموقع الحالي في الخلفية فقط إذا كان الإذن ممنوحاً مسبقاً، ويرفقه بمستند الطلب
+  /// في Firestore دون أن يعطّل بدء المكالمة أو يفتح حوارات أذونات مزعجة.
+  Future<void> _attachRequestLocationInBackground(String requestId) async {
+    if (requestId.trim().isEmpty) return;
+    try {
+      if (!await Geolocator.isLocationServiceEnabled()) return;
+      final permission = await Geolocator.checkPermission();
+      if (permission != LocationPermission.whileInUse &&
+          permission != LocationPermission.always) {
+        return;
+      }
+
+      Position? pos;
+      try {
+        pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.medium,
+            timeLimit: Duration(seconds: 6),
+          ),
+        );
+      } catch (_) {
+        pos = await Geolocator.getLastKnownPosition();
+      }
+      if (pos == null) return;
+
+      await _repo.attachRequestLocation(
+        requestId: requestId,
+        latitude: pos.latitude,
+        longitude: pos.longitude,
+      );
+    } catch (e) {
+      debugPrint('Background geolocation attach skipped: $e');
+    }
   }
 
   // ---------------------------------------------------------------------------

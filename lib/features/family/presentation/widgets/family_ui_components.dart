@@ -495,10 +495,16 @@ class FamilyErrorCard extends StatelessWidget {
     super.key,
     required this.message,
     this.onRetry,
+    this.retryLabel = 'إعادة المحاولة',
+    this.retryHint,
+    this.isRetrying = false,
   });
 
   final String message;
   final VoidCallback? onRetry;
+  final String retryLabel;
+  final String? retryHint;
+  final bool isRetrying;
 
   @override
   Widget build(BuildContext context) {
@@ -512,29 +518,39 @@ class FamilyErrorCard extends StatelessWidget {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Icon(Icons.error_outline, color: errorColor, size: 26),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Text(
-                    message,
-                    style: theme.textTheme.bodyLarge?.copyWith(
-                      color: theme.colorScheme.onSurface,
+            MergeSemantics(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  ExcludeSemantics(
+                    child: Icon(
+                      Icons.error_outline,
+                      color: errorColor,
+                      size: 26,
                     ),
                   ),
-                ),
-              ],
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      message,
+                      style: theme.textTheme.bodyLarge?.copyWith(
+                        color: theme.colorScheme.onSurface,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
             if (onRetry != null) ...[
               const SizedBox(height: 14),
               FamilyActionButton(
-                label: 'إعادة المحاولة',
-                icon: Icons.refresh,
-                tone: FamilyButtonTone.secondary,
+                label: retryLabel,
+                hint: retryHint ?? 'يعيد المحاولة الآن',
+                icon: Icons.refresh_rounded,
+                tone: FamilyButtonTone.primary,
                 minHeight: FamilyDesign.secondaryButtonHeight,
-                onPressed: onRetry,
+                isLoading: isRetrying,
+                onPressed: isRetrying ? null : onRetry,
               ),
             ],
           ],

@@ -73,7 +73,7 @@ Future<void> _pushHelperLiveCallScreen({
 }) async {
   final channel = request.agoraChannelId.trim();
   IncomingCallBridge.instance.markCallScreenOpened(channel);
-  // تبدأ الخدمة جلب التوكن من خادم Render وتفعيل Cloud Proxy TCP 443 والانضمام فوراً.
+  // تبدأ الخدمة جلب التوكن من خادم Render ثم الاتصال المباشر مع التحويل التلقائي للوسيط السحابي.
   unawaited(FamilyHelpService.instance.joinAsHelperLiveCall(request));
   try {
     await nav.push(
@@ -310,7 +310,9 @@ Future<void> _handleNativeIncomingCallEvent(IncomingCallEvent event) async {
       'Incoming call ended for requestId=${event.requestId} channel=${event.channelId}',
     );
     IncomingCallBridge.instance.releaseCallNavigation(event.channelId);
-    await FamilyHelpService.instance.endLiveCall();
+    FamilyHelpService.instance.endLiveCallInBackground(
+      requestId: event.requestId,
+    );
     return;
   }
 

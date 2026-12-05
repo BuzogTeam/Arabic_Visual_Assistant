@@ -162,6 +162,7 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
 
   Future<void> _acceptRequest() async {
     if (_busy) return;
+    unawaited(_audioAlert.stop());
     setState(() {
       _busy = true;
       _errorMessage = null;
@@ -258,6 +259,7 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
   void _safeCloseSheet() {
     if (_popped || !mounted) return;
     _popped = true;
+    unawaited(_audioAlert.stop());
     final navigator = Navigator.of(context, rootNavigator: true);
     if (navigator.canPop()) {
       navigator.pop();

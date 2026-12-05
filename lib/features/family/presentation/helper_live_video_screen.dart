@@ -35,6 +35,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
   bool _isMuted = false;
   bool _isTorchOn = false;
   bool _ending = false;
+  bool _retrying = false;
   bool _popped = false;
 
   VideoViewController? _remoteVideoController;
@@ -84,8 +85,13 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
     }
 
     _connSub = callService.connectionStateStream.listen((state) {
-      if (!mounted) return;
-      setState(() => _connState = state);
+      if (!mounted || _ending) return;
+      setState(() {
+        _connState = state;
+        if (state != CallConnectionState.failed) {
+          _retrying = false;
+        }
+      });
       if (state == CallConnectionState.disconnected && !_ending) {
         _safePop();
       }
@@ -93,39 +99,74 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
   }
 
   Future<void> _toggleMute() async {
+    if (_ending) return;
     final next = !_isMuted;
     await _service.callService.toggleMute(next);
-    if (!mounted) return;
+    if (!mounted || _ending) return;
     setState(() => _isMuted = next);
-    _tts.haptic(HapticKind.tap);
+    unawaited(_tts.haptic(HapticKind.tap));
   }
 
   Future<void> _toggleTorch() async {
+    if (_ending) return;
     final next = !_isTorchOn;
     await _service.callService.setTorchEnabled(next);
-    if (!mounted) return;
+    if (!mounted || _ending) return;
     setState(() => _isTorchOn = next);
-    _tts.haptic(HapticKind.tap);
+    unawaited(_tts.haptic(HapticKind.tap));
   }
 
-  Future<void> _endCall() async {
-    if (_ending) return;
-    setState(() => _ending = true);
-    await _service.endLiveCall();
+  void _retryCall() {
+    if (_ending || _retrying) return;
+    setState(() {
+      _retrying = true;
+      _connState = CallConnectionState.connecting;
+    });
+    unawaited(_service.joinAsHelperLiveCall(widget.request));
+    if (mounted) {
+      setState(() => _retrying = false);
+    }
+  }
+
+  void _endCall() {
+    if (_ending || _popped) return;
+    _ending = true;
+    _connSub?.cancel();
+    _connSub = null;
+
+    // إيقاف أي نطق أو رنين نشط وإغلاق الشاشة فوراً دون حجب الواجهة.
+    unawaited(_tts.stop());
+    unawaited(_tts.haptic(HapticKind.tap));
+    unawaited(
+      IncomingCallBridge.instance.dismissIncomingCall(
+        widget.request.requestId,
+      ),
+    );
     _safePop();
+
+    // تحرير Agora وتحديث حالة الطلب في Firestore في الخلفية بأمان ومعزل عن الواجهة.
+    _service.endLiveCallInBackground(
+      requestId: widget.request.requestId,
+      status: HelpRequestStatus.ended,
+    );
   }
 
   @override
   void dispose() {
     _connSub?.cancel();
+    _connSub = null;
     _remoteVideoController?.dispose();
     _remoteVideoController = null;
     IncomingCallBridge.instance.releaseCallNavigation(
       widget.request.agoraChannelId,
     );
-    // تحرير موارد الكاميرا والصوت عند مغادرة شاشة المكالمة إذا لم تكن قد أُنهيت بعد.
+    // تحرير موارد الكاميرا والصوت بالخلفية عند مغادرة شاشة المكالمة إذا لم تكن قد أُنهيت بعد.
     if (!_ending) {
-      unawaited(_service.endLiveCall());
+      _ending = true;
+      _service.endLiveCallInBackground(
+        requestId: widget.request.requestId,
+        status: HelpRequestStatus.ended,
+      );
     }
     super.dispose();
   }
@@ -138,164 +179,177 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
     final callService = _service.callService;
     final engine = callService.engine;
     final remoteUid = callService.remoteUid;
-    final hasVideo = engine != null && remoteUid != null;
+    final hasVideo = !_ending && engine != null && remoteUid != null;
 
     return PopScope(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
-          unawaited(_endCall());
+          _endCall();
         }
       },
       child: Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-      body: Stack(
-        fit: StackFit.expand,
-        children: [
-          // عرض فيديو كاميرا الكفيف بملء الشاشة أو حالة التحميل/الخطأ
-          if (hasVideo)
-            AgoraVideoView(
-              controller: _getOrCreateVideoController(engine, remoteUid),
-            )
-          else
-            Center(
-              child: Padding(
-                padding: const EdgeInsets.all(FamilyDesign.pagePadding),
-                child: _connState == CallConnectionState.failed
-                    ? FamilyErrorCard(
-                        message: callService.lastErrorMessage ??
-                            'تعذر الاتصال ببث الكاميرا. تأكد من الاتصال بالإنترنت وإعدادات الخدمة.',
-                      )
-                    : FamilyLoadingCard(
-                        message: callService.usingTcpCloudProxy
-                            ? 'جارٍ تأمين الاتصال لاستقبال بث ${widget.blindUserName}…'
-                            : 'جارٍ استقبال بث كاميرا ${widget.blindUserName}…',
-                      ),
-              ),
-            ),
-
-          // شريط علوي هادئ لحالة الاتصال
-          Positioned(
-            top: 0,
-            left: 0,
-            right: 0,
-            child: SafeArea(
-              child: Container(
-                margin: const EdgeInsets.all(12),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 10,
-                ),
-                decoration: BoxDecoration(
-                  color: scheme.surface.withValues(alpha: 0.90),
-                  borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
-                  border: Border.all(
-                    color: FamilyDesign.subtleBorder(context),
-                    width: extras.interactiveBorderWidth,
+        backgroundColor: theme.scaffoldBackgroundColor,
+        body: Stack(
+          fit: StackFit.expand,
+          children: [
+            // عرض فيديو كاميرا الكفيف بملء الشاشة أو حالة التحميل/الخطأ
+            if (hasVideo)
+              AgoraVideoView(
+                controller: _getOrCreateVideoController(engine, remoteUid),
+              )
+            else
+              SafeArea(
+                child: Center(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(
+                      FamilyDesign.pagePadding,
+                      88,
+                      FamilyDesign.pagePadding,
+                      112,
+                    ),
+                    child: _connState == CallConnectionState.failed
+                        ? FamilyErrorCard(
+                            message: callService.lastErrorMessage ??
+                                LiveHelpCallService.genericCallFailureMessage,
+                            retryLabel: 'إعادة المحاولة',
+                            retryHint: 'يعيد محاولة بدء المكالمة المرئية',
+                            isRetrying: _retrying,
+                            onRetry:
+                                (_ending || _retrying) ? null : _retryCall,
+                          )
+                        : FamilyLoadingCard(
+                            message: callService.usingCloudProxy
+                                ? 'جارٍ تأمين الاتصال لاستقبال بث ${widget.blindUserName}…'
+                                : 'جارٍ استقبال بث كاميرا ${widget.blindUserName}…',
+                          ),
                   ),
                 ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        'مساعدة ${widget.blindUserName}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontSize: 18,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    FamilyStatusBadge(
-                      label: hasVideo
-                          ? 'متصل'
-                          : _connState == CallConnectionState.failed
-                              ? 'فشل'
-                              : 'جارٍ الاتصال',
-                      color: hasVideo
-                          ? extras.success
-                          : _connState == CallConnectionState.failed
-                              ? scheme.error
-                              : scheme.primary,
-                    ),
-                  ],
-                ),
               ),
-            ),
-          ),
 
-          // شريط تحكم سفلي موحّد (ارتفاع ≥ 64px)
-          Positioned(
-            bottom: 0,
-            left: 0,
-            right: 0,
-            child: SafeArea(
-              child: Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: scheme.surface.withValues(alpha: 0.92),
-                  border: Border(
-                    top: BorderSide(
+            // شريط علوي هادئ لحالة الاتصال
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: SafeArea(
+                child: Container(
+                  margin: const EdgeInsets.all(12),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: scheme.surface.withValues(alpha: 0.90),
+                    borderRadius: BorderRadius.circular(FamilyDesign.cardRadius),
+                    border: Border.all(
                       color: FamilyDesign.subtleBorder(context),
                       width: extras.interactiveBorderWidth,
                     ),
                   ),
-                ),
-                child: Row(
-                  children: [
-                    Expanded(
-                      child: _ControlButton(
-                        icon: _isMuted
-                            ? Icons.mic_off_rounded
-                            : Icons.mic_rounded,
-                        label: _isMuted ? 'تشغيل الصوت' : 'كتم الصوت',
-                        hint: 'يكتم أو يشغّل الميكروفون',
-                        toggled: _isMuted,
-                        background:
-                            _isMuted ? scheme.primary : extras.surfaceElevated,
-                        foreground:
-                            _isMuted ? scheme.onPrimary : scheme.onSurface,
-                        onPressed: _toggleMute,
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'مساعدة ${widget.blindUserName}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontSize: 18,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _ControlButton(
-                        icon: _isTorchOn
-                            ? Icons.flashlight_on_rounded
-                            : Icons.flashlight_off_rounded,
-                        label: _isTorchOn ? 'إطفاء الفلاش' : 'تشغيل الفلاش',
-                        hint: 'يتحكم في فلاش كاميرا الكفيف',
-                        toggled: _isTorchOn,
-                        background: _isTorchOn
-                            ? scheme.primary
-                            : extras.surfaceElevated,
-                        foreground:
-                            _isTorchOn ? scheme.onPrimary : scheme.onSurface,
-                        onPressed: _toggleTorch,
+                      const SizedBox(width: 8),
+                      FamilyStatusBadge(
+                        label: hasVideo
+                            ? 'متصل'
+                            : _connState == CallConnectionState.failed
+                                ? 'تعذّر الاتصال'
+                                : 'جارٍ الاتصال',
+                        color: hasVideo
+                            ? extras.success
+                            : _connState == CallConnectionState.failed
+                                ? scheme.error
+                                : scheme.primary,
                       ),
-                    ),
-                    const SizedBox(width: 10),
-                    Expanded(
-                      child: _ControlButton(
-                        icon: Icons.call_end_rounded,
-                        label: 'إنهاء',
-                        hint: 'ينهي المكالمة المرئية',
-                        background: scheme.error,
-                        foreground: scheme.onError,
-                        onPressed: _ending ? null : _endCall,
-                      ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
               ),
             ),
-          ),
-        ],
+
+            // شريط تحكم سفلي موحّد (ارتفاع ≥ 64px)
+            Positioned(
+              bottom: 0,
+              left: 0,
+              right: 0,
+              child: SafeArea(
+                child: Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: scheme.surface.withValues(alpha: 0.92),
+                    border: Border(
+                      top: BorderSide(
+                        color: FamilyDesign.subtleBorder(context),
+                        width: extras.interactiveBorderWidth,
+                      ),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: _ControlButton(
+                          icon: _isMuted
+                              ? Icons.mic_off_rounded
+                              : Icons.mic_rounded,
+                          label: _isMuted ? 'تشغيل الصوت' : 'كتم الصوت',
+                          hint: 'يكتم أو يشغّل الميكروفون',
+                          toggled: _isMuted,
+                          background: _isMuted
+                              ? scheme.primary
+                              : extras.surfaceElevated,
+                          foreground:
+                              _isMuted ? scheme.onPrimary : scheme.onSurface,
+                          onPressed: _ending ? null : _toggleMute,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _ControlButton(
+                          icon: _isTorchOn
+                              ? Icons.flashlight_on_rounded
+                              : Icons.flashlight_off_rounded,
+                          label: _isTorchOn ? 'إطفاء الفلاش' : 'تشغيل الفلاش',
+                          hint: 'يتحكم في فلاش كاميرا الكفيف',
+                          toggled: _isTorchOn,
+                          background: _isTorchOn
+                              ? scheme.primary
+                              : extras.surfaceElevated,
+                          foreground:
+                              _isTorchOn ? scheme.onPrimary : scheme.onSurface,
+                          onPressed: _ending ? null : _toggleTorch,
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: _ControlButton(
+                          icon: Icons.call_end_rounded,
+                          label: 'إنهاء',
+                          hint: 'ينهي المكالمة المرئية',
+                          background: scheme.error,
+                          foreground: scheme.onError,
+                          onPressed: _ending ? null : _endCall,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
       ),
-    ),
     );
   }
 }

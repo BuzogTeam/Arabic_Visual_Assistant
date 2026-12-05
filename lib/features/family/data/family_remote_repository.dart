@@ -712,6 +712,24 @@ class FamilyRemoteRepository {
     );
   }
 
+  /// إرفاق الإحداثيات الجغرافية بالطلب في الخلفية بشكل غير حاجب لبدء المكالمة.
+  Future<void> attachRequestLocation({
+    required String requestId,
+    required double latitude,
+    required double longitude,
+    String? locationUrl,
+  }) async {
+    await _db.collection('help_requests').doc(requestId).update(
+      <String, dynamic>{
+        'latitude': latitude,
+        'longitude': longitude,
+        'locationUrl':
+            locationUrl ?? 'https://maps.google.com/?q=$latitude,$longitude',
+        'locationUpdatedAt': FieldValue.serverTimestamp(),
+      },
+    );
+  }
+
   /// تحديث حالة الكشاف (`isTorchOn`) في مستند الطلب.
   Future<void> setTorchEnabled(String requestId, bool enabled) async {
     await _db.collection('help_requests').doc(requestId).update(
