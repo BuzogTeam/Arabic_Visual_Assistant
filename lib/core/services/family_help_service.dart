@@ -35,6 +35,25 @@ class QuickHelpResult {
   final SharedLocationModel? sharedLocation;
 }
 
+/// نتيجة حذف سجل واحد أو مسح سجل مكالمات العون بالكامل.
+enum HistoryDeleteOutcome { deleted, protectedActive, empty, failed }
+
+class HistoryDeleteResult {
+  const HistoryDeleteResult(
+    this.outcome,
+    this.message, {
+    this.deletedCount = 0,
+    this.skippedActiveCount = 0,
+  });
+
+  final HistoryDeleteOutcome outcome;
+  final String message;
+  final int deletedCount;
+  final int skippedActiveCount;
+
+  bool get isSuccess => outcome == HistoryDeleteOutcome.deleted;
+}
+
 /// حالة الحصول على الموقع الجغرافي الحقيقي من الجهاز (GPS + الأذونات).
 enum LocationAcquisitionStatus {
   success,
@@ -167,6 +186,167 @@ class FamilyHelpService extends ChangeNotifier {
     _locationAcquisitionOverride = null;
     _shareLocationOverride = null;
     _locationPushOverride = null;
+  }
+
+  Future<void> Function(String requestId)? _deleteHistoryEntryOverride;
+  Future<ClearHistoryResult> Function({
+    required List<String> deletableIds,
+    required int skippedActiveCount,
+  })? _clearHistoryOverride;
+
+  /// يتيح حقن دوال حذف السجل للاختبارات دون الحاجة لاتصال Firestore مباشر.
+  @visibleForTesting
+  void configureHistoryDeletionTesting({
+    String? uid,
+    String? familyId,
+    Future<void> Function(String requestId)? deleteEntryHandler,
+    Future<ClearHistoryResult> Function({
+      required List<String> deletableIds,
+      required int skippedActiveCount,
+    })? clearHistoryHandler,
+  }) {
+    if (uid != null) _uid = uid;
+    if (familyId != null) _familyId = familyId;
+    _deleteHistoryEntryOverride = deleteEntryHandler;
+    _clearHistoryOverride = clearHistoryHandler;
+  }
+
+  @visibleForTesting
+  void resetHistoryDeletionTesting() {
+    _deleteHistoryEntryOverride = null;
+    _clearHistoryOverride = null;
+  }
+
+  /// يحذف سجل مكالمة عون واحد من Firestore مع منع حذف المكالمات الجارية أو قيد الانتظار.
+  Future<HistoryDeleteResult> deleteHelpCallHistoryEntry(
+    HelpRequestModel request, {
+    DateTime? nowOverride,
+  }) async {
+    if (isHelpRequestActiveOrRinging(request, now: nowOverride)) {
+      return const HistoryDeleteResult(
+        HistoryDeleteOutcome.protectedActive,
+        'لا يمكن حذف مكالمة جارية أو قيد الانتظار.',
+        skippedActiveCount: 1,
+      );
+    }
+
+    try {
+      if (_deleteHistoryEntryOverride != null) {
+        await _deleteHistoryEntryOverride!(request.requestId);
+      } else {
+        await _repo.deleteHelpCallHistoryEntry(
+          request.requestId,
+          nowOverride: nowOverride,
+        );
+      }
+      if (_activeRequest?.requestId == request.requestId &&
+          !isHelpRequestActiveOrRinging(_activeRequest!, now: nowOverride)) {
+        _activeRequest = null;
+        notifyListeners();
+      }
+      return const HistoryDeleteResult(
+        HistoryDeleteOutcome.deleted,
+        'تم حذف سجل المكالمة بنجاح.',
+        deletedCount: 1,
+      );
+    } on ActiveCallDeletionException catch (e) {
+      return HistoryDeleteResult(
+        HistoryDeleteOutcome.protectedActive,
+        e.message,
+        skippedActiveCount: 1,
+      );
+    } catch (e) {
+      debugPrint('deleteHelpCallHistoryEntry failed: $e');
+      return const HistoryDeleteResult(
+        HistoryDeleteOutcome.failed,
+        'تعذر حذف سجل المكالمة حالياً. تحقق من الاتصال بالإنترنت وحاول مرة أخرى.',
+      );
+    }
+  }
+
+  /// يمسح جميع سجلات مكالمات العون المنتهية/الملغية/الفائتة/المرفوضة من Firestore
+  /// دون المساس بأي مكالمة جارية أو قيد الانتظار.
+  Future<HistoryDeleteResult> clearHelpCallHistory(
+    List<HelpRequestModel> records, {
+    String? familyIdOverride,
+    String? uidOverride,
+    DateTime? nowOverride,
+  }) async {
+    final deletable = records
+        .where((r) => canDeleteHelpCallHistoryEntry(r, now: nowOverride))
+        .toList();
+    final protectedCount = records.length - deletable.length;
+
+    if (records.isEmpty) {
+      return const HistoryDeleteResult(
+        HistoryDeleteOutcome.empty,
+        'لا توجد سجلات لحذفها.',
+      );
+    }
+
+    if (deletable.isEmpty && protectedCount > 0) {
+      return HistoryDeleteResult(
+        HistoryDeleteOutcome.protectedActive,
+        'لا يمكن مسح المكالمات الجارية أو قيد الانتظار.',
+        skippedActiveCount: protectedCount,
+      );
+    }
+
+    final effectiveFamilyId = (familyIdOverride ?? _familyId)?.trim() ?? '';
+    final effectiveUid = (uidOverride ?? _uid)?.trim() ?? '';
+
+    try {
+      final ClearHistoryResult res;
+      if (_clearHistoryOverride != null) {
+        res = await _clearHistoryOverride!(
+          deletableIds: deletable.map((r) => r.requestId).toList(),
+          skippedActiveCount: protectedCount,
+        );
+      } else {
+        if (effectiveFamilyId.isEmpty && effectiveUid.isEmpty) {
+          return const HistoryDeleteResult(
+            HistoryDeleteOutcome.failed,
+            'تعذر مسح السجل لعدم توفر معرّف الحساب أو العائلة.',
+          );
+        }
+        res = await _repo.clearHelpCallHistory(
+          familyId: effectiveFamilyId.isNotEmpty ? effectiveFamilyId : null,
+          uid: effectiveUid.isNotEmpty ? effectiveUid : null,
+          nowOverride: nowOverride,
+        );
+      }
+
+      if (res.deletedCount == 0 && res.skippedActiveCount > 0) {
+        return HistoryDeleteResult(
+          HistoryDeleteOutcome.protectedActive,
+          'لا يمكن مسح المكالمات الجارية أو قيد الانتظار.',
+          skippedActiveCount: res.skippedActiveCount,
+        );
+      }
+
+      if (_activeRequest != null &&
+          !isHelpRequestActiveOrRinging(_activeRequest!, now: nowOverride)) {
+        _activeRequest = null;
+        notifyListeners();
+      }
+
+      final msg = res.skippedActiveCount > 0
+          ? 'تم مسح سجلات مكالمات العون السابقة بنجاح، مع الإبقاء على المكالمات الجارية.'
+          : 'تم مسح جميع سجلات مكالمات العون بنجاح.';
+
+      return HistoryDeleteResult(
+        HistoryDeleteOutcome.deleted,
+        msg,
+        deletedCount: res.deletedCount,
+        skippedActiveCount: res.skippedActiveCount,
+      );
+    } catch (e) {
+      debugPrint('clearHelpCallHistory failed: $e');
+      return const HistoryDeleteResult(
+        HistoryDeleteOutcome.failed,
+        'تعذر مسح سجل مكالمات العون حالياً. تحقق من الاتصال بالإنترنت وحاول مرة أخرى.',
+      );
+    }
   }
 
   // ---------------------------------------------------------------------------

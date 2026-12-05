@@ -224,6 +224,25 @@ HelpCallStatusPresentation resolveHelpCallStatus(
   }
 }
 
+/// يعيد `true` إذا كانت المكالمة ما تزال جارية أو قيد الانتظار/الرنين ولا يجوز حذفها.
+bool isHelpRequestActiveOrRinging(
+  HelpRequestModel request, {
+  DateTime? now,
+}) {
+  final effective = resolveHelpCallStatus(request, now: now).effectiveStatus;
+  return effective == HelpRequestStatus.pending ||
+      effective == HelpRequestStatus.accepted ||
+      effective == HelpRequestStatus.blindApproved ||
+      effective == HelpRequestStatus.connected;
+}
+
+/// يعيد `true` فقط للسجلات المنتهية أو الملغية أو الفائتة أو المرفوضة القابلة للحذف.
+bool canDeleteHelpCallHistoryEntry(
+  HelpRequestModel request, {
+  DateTime? now,
+}) =>
+    !isHelpRequestActiveOrRinging(request, now: now);
+
 /// يحدّد اسم الشخص الظاهر في بطاقة السجل مع بديل عربي واضح عند غياب الاسم.
 String resolveCallPersonName(
   HelpRequestModel request, {

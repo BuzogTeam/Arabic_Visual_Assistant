@@ -42,10 +42,87 @@ class _HelpCallHistoryScreenState extends State<HelpCallHistoryScreen> {
   StreamSubscription<Map<String, String>>? _memberNamesSub;
   Map<String, String> _memberNames = const <String, String>{};
   String? _streamKey;
+  final Set<String> _deletingIds = <String>{};
+  bool _clearingAll = false;
 
   String? get _effectiveUid => widget.currentUidOverride ?? _service.uid;
   String? get _effectiveFamilyId =>
       widget.familyIdOverride ?? _service.familyId;
+
+  Future<void> _confirmAndDeleteEntry(HelpRequestModel request) async {
+    if (_clearingAll || _deletingIds.contains(request.requestId)) return;
+    if (isHelpRequestActiveOrRinging(request, now: widget.nowOverride)) {
+      _tts.feedback(
+        'لا يمكن حذف مكالمة جارية أو قيد الانتظار.',
+        kind: HapticKind.warning,
+      );
+      return;
+    }
+
+    final confirmed = await showDeleteHelpHistoryConfirmDialog(
+      context,
+      isBulk: false,
+    );
+    if (!mounted || !confirmed) return;
+
+    setState(() => _deletingIds.add(request.requestId));
+    final result = await _service.deleteHelpCallHistoryEntry(
+      request,
+      nowOverride: widget.nowOverride,
+    );
+    if (!mounted) return;
+
+    setState(() => _deletingIds.remove(request.requestId));
+    _tts.feedback(
+      result.message,
+      kind: result.isSuccess ? HapticKind.success : HapticKind.warning,
+    );
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(result.message)),
+    );
+  }
+
+  Future<void> _confirmAndClearAll(List<HelpRequestModel> records) async {
+    if (_clearingAll || records.isEmpty) return;
+    final hasActive = records.any(
+      (r) => isHelpRequestActiveOrRinging(r, now: widget.nowOverride),
+    );
+    final hasDeletable = records.any(
+      (r) => canDeleteHelpCallHistoryEntry(r, now: widget.nowOverride),
+    );
+    if (!hasDeletable) {
+      _tts.feedback(
+        'لا يمكن مسح المكالمات الجارية أو قيد الانتظار.',
+        kind: HapticKind.warning,
+      );
+      return;
+    }
+
+    final confirmed = await showDeleteHelpHistoryConfirmDialog(
+      context,
+      isBulk: true,
+      hasProtectedActiveCalls: hasActive,
+    );
+    if (!mounted || !confirmed) return;
+
+    setState(() => _clearingAll = true);
+    final result = await _service.clearHelpCallHistory(
+      records,
+      familyIdOverride: _effectiveFamilyId,
+      uidOverride: _effectiveUid,
+      nowOverride: widget.nowOverride,
+    );
+    if (!mounted) return;
+
+    setState(() => _clearingAll = false);
+    _tts.feedback(
+      result.message,
+      kind: result.isSuccess ? HapticKind.success : HapticKind.warning,
+    );
+    ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+      SnackBar(content: Text(result.message)),
+    );
+  }
 
   @override
   void initState() {
@@ -199,6 +276,12 @@ class _HelpCallHistoryScreenState extends State<HelpCallHistoryScreen> {
                   }
 
                   final nameMap = _combinedMemberNames();
+                  final hasDeletable = requests.any(
+                    (r) => canDeleteHelpCallHistoryEntry(
+                      r,
+                      now: widget.nowOverride,
+                    ),
+                  );
                   return ListView.separated(
                     padding: const EdgeInsets.all(FamilyDesign.pagePadding),
                     itemCount: requests.length + 1,
@@ -206,8 +289,22 @@ class _HelpCallHistoryScreenState extends State<HelpCallHistoryScreen> {
                         const SizedBox(height: FamilyDesign.itemGap),
                     itemBuilder: (context, index) {
                       if (index == 0) {
-                        return FamilySectionHeader(
-                          title: 'جميع المكالمات (${requests.length})',
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            FamilySectionHeader(
+                              title: 'جميع المكالمات (${requests.length})',
+                            ),
+                            if (hasDeletable) ...[
+                              const SizedBox(height: FamilyDesign.itemGap),
+                              ClearHistoryHeaderButton(
+                                isBusy: _clearingAll,
+                                onPressed: _clearingAll
+                                    ? null
+                                    : () => _confirmAndClearAll(requests),
+                              ),
+                            ],
+                          ],
                         );
                       }
                       final req = requests[index - 1];
@@ -216,10 +313,18 @@ class _HelpCallHistoryScreenState extends State<HelpCallHistoryScreen> {
                         currentUid: uid.isNotEmpty ? uid : null,
                         memberNames: nameMap,
                       );
+                      final canDelete = canDeleteHelpCallHistoryEntry(
+                        req,
+                        now: widget.nowOverride,
+                      );
                       return HelpCallHistoryCard(
                         key: ValueKey<String>(req.requestId),
                         request: req,
                         personName: personName,
+                        isDeleting: _deletingIds.contains(req.requestId),
+                        onDeleteTap: canDelete && !_clearingAll
+                            ? () => _confirmAndDeleteEntry(req)
+                            : null,
                         nowOverride: widget.nowOverride,
                       );
                     },

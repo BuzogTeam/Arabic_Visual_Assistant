@@ -58,6 +58,28 @@ class JoinFamilyResult {
   bool get isSuccess => outcome == JoinFamilyOutcome.success;
 }
 
+/// استثناء يُرمى عند محاولة حذف مكالمة عون جارية أو قيد الانتظار/الرنين.
+class ActiveCallDeletionException implements Exception {
+  const ActiveCallDeletionException([
+    this.message = 'لا يمكن حذف مكالمة جارية أو قيد الانتظار.',
+  ]);
+  final String message;
+
+  @override
+  String toString() => 'ActiveCallDeletionException: $message';
+}
+
+/// نتيجة مسح سجلات مكالمات العون من Firestore.
+class ClearHistoryResult {
+  const ClearHistoryResult({
+    required this.deletedCount,
+    this.skippedActiveCount = 0,
+  });
+
+  final int deletedCount;
+  final int skippedActiveCount;
+}
+
 /// طبقة البيانات السحابية (Firestore + إشعارات FCM عبر الخادم).
 ///
 /// تفصل منطق الشبكة عن حالة الواجهة ([FamilyHelpService] / [ChangeNotifier]).
@@ -727,6 +749,95 @@ class FamilyRemoteRepository {
       }
       return names;
     });
+  }
+
+  /// يحذف سجل مكالمة عون واحد نهائياً من Firestore (`help_requests/{requestId}`)
+  /// مع التحقق الصارم من أنها ليست مكالمة جارية أو قيد الانتظار/الرنين.
+  Future<void> deleteHelpCallHistoryEntry(
+    String requestId, {
+    DateTime? nowOverride,
+  }) async {
+    final cleanId = requestId.trim();
+    if (cleanId.isEmpty) {
+      throw ArgumentError('requestId must not be empty.');
+    }
+
+    final docRef = _db.collection('help_requests').doc(cleanId);
+    final snap = await docRef.get().timeout(const Duration(seconds: 12));
+    if (!snap.exists || snap.data() == null) {
+      return;
+    }
+
+    final model = helpRequestFromMap(snap.id, snap.data()!);
+    if (isHelpRequestActiveOrRinging(model, now: nowOverride)) {
+      throw const ActiveCallDeletionException();
+    }
+
+    await docRef.delete().timeout(const Duration(seconds: 12));
+  }
+
+  /// يمسح جميع سجلات مكالمات العون المنتهية/الملغية/الفائتة/المرفوضة للعائلة أو المستخدم
+  /// نهائياً من Firestore مع حماية أي مكالمة جارية أو قيد الانتظار من الحذف.
+  Future<ClearHistoryResult> clearHelpCallHistory({
+    String? familyId,
+    String? uid,
+    DateTime? nowOverride,
+  }) async {
+    final cleanFamilyId = familyId?.trim() ?? '';
+    final cleanUid = uid?.trim() ?? '';
+    if (cleanFamilyId.isEmpty && cleanUid.isEmpty) {
+      throw StateError('Missing familyId and uid for clearing call history.');
+    }
+
+    final Query<Map<String, dynamic>> query = cleanFamilyId.isNotEmpty
+        ? _db
+            .collection('help_requests')
+            .where('familyId', isEqualTo: cleanFamilyId)
+        : _db
+            .collection('help_requests')
+            .where('blindUserId', isEqualTo: cleanUid);
+
+    final snap = await query.get().timeout(const Duration(seconds: 15));
+    if (snap.docs.isEmpty) {
+      return const ClearHistoryResult(deletedCount: 0, skippedActiveCount: 0);
+    }
+
+    final deletableRefs = <DocumentReference<Map<String, dynamic>>>[];
+    var skippedActive = 0;
+
+    for (final doc in snap.docs) {
+      final model = helpRequestFromMap(doc.id, doc.data());
+      if (isHelpRequestActiveOrRinging(model, now: nowOverride)) {
+        skippedActive++;
+      } else {
+        deletableRefs.add(doc.reference);
+      }
+    }
+
+    if (deletableRefs.isEmpty) {
+      return ClearHistoryResult(
+        deletedCount: 0,
+        skippedActiveCount: skippedActive,
+      );
+    }
+
+    // Firestore WriteBatch limit is 500 operations per batch; commit safely in chunks of 400.
+    const chunkSize = 400;
+    for (var i = 0; i < deletableRefs.length; i += chunkSize) {
+      final end = (i + chunkSize > deletableRefs.length)
+          ? deletableRefs.length
+          : i + chunkSize;
+      final batch = _db.batch();
+      for (final ref in deletableRefs.sublist(i, end)) {
+        batch.delete(ref);
+      }
+      await batch.commit().timeout(const Duration(seconds: 15));
+    }
+
+    return ClearHistoryResult(
+      deletedCount: deletableRefs.length,
+      skippedActiveCount: skippedActive,
+    );
   }
 
   // -------------------------------------------------------------------------
