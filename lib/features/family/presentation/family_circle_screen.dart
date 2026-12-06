@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/offline_voice_command_service.dart';
@@ -254,6 +255,40 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen>
     }
   }
 
+  Future<void> _sendSmsToMember(FamilyMember member) async {
+    final phone = member.phone.trim();
+    if (phone.isEmpty) {
+      const msg = 'لا يوجد رقم هاتف محفوظ لإرسال رسالة نصية.';
+      _showFeedbackSnackBar(msg, isError: true);
+      _tts.feedback(msg, kind: HapticKind.warning);
+      return;
+    }
+
+    _tts.haptic(HapticKind.tap);
+    unawaited(_tts.speak('جارٍ فتح رسالة نصية إلى ${member.name}'));
+
+    final uri = Uri(
+      scheme: 'sms',
+      path: phone,
+      queryParameters: <String, String>{
+        'body': 'أحتاج إلى مساعدتك الآن عبر تطبيق بصيرة.',
+      },
+    );
+
+    var ok = false;
+    try {
+      ok = await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {
+      ok = false;
+    }
+
+    if (!ok && mounted) {
+      const msg = 'تعذّر فتح تطبيق الرسائل النصية.';
+      _showFeedbackSnackBar(msg, isError: true);
+      _tts.feedback(msg, kind: HapticKind.warning);
+    }
+  }
+
   Future<void> _requestDirectHelp(FamilyMember member) =>
       _sendHelpRequest(target: member);
 
@@ -475,306 +510,309 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen>
           'أنت في دائرة العون العائلي. يمكنك أن تقول: مساعدة عامة أو استغاثة، '
           'أرسل موقعي، اتصل بالعائلة، أو أوامر التنقل مثل استكشاف المحيط، المساعد الذكي، الإعدادات، رجوع، وتوقف لإيقاف الصوت فوراً.',
       child: ListenableBuilder(
-      listenable: _service,
-      builder: (context, _) {
-        final members = _service.members;
-        final isLoading = _service.isLoading;
+        listenable: _service,
+        builder: (context, _) {
+          final members = _service.members;
+          final isLoading = _service.isLoading;
 
-        return Scaffold(
-          appBar: AppBar(
-            title: const Text('دائرة العون العائلي'),
-            leading: FamilyBackButton(
-              label: 'رجوع إلى الشاشة الرئيسية',
-              hint: 'العودة إلى القائمة الرئيسية',
-              onPressed: () => Navigator.of(context).pop(),
+          return Scaffold(
+            appBar: AppBar(
+              title: const Text('دائرة العون العائلي'),
+              leading: FamilyBackButton(
+                label: 'رجوع إلى الشاشة الرئيسية',
+                hint: 'العودة إلى القائمة الرئيسية',
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+              actions: [
+                Semantics(
+                  button: true,
+                  label: 'سجل مكالمات العون',
+                  hint: 'يفتح سجل مكالمات العون الكامل',
+                  excludeSemantics: true,
+                  child: IconButton(
+                    constraints: const BoxConstraints(
+                      minWidth: FamilyDesign.minTapTarget,
+                      minHeight: FamilyDesign.minTapTarget,
+                    ),
+                    icon: Icon(
+                      Icons.history_rounded,
+                      color: scheme.onSurface,
+                      size: 26,
+                    ),
+                    tooltip: 'سجل مكالمات العون',
+                    onPressed: () {
+                      _tts.haptic(HapticKind.tap);
+                      _openCallHistory();
+                    },
+                  ),
+                ),
+              ],
             ),
-            actions: [
-              Semantics(
-                button: true,
-                label: 'سجل مكالمات العون',
-                hint: 'يفتح سجل مكالمات العون الكامل',
-                excludeSemantics: true,
-                child: IconButton(
-                  constraints: const BoxConstraints(
-                    minWidth: FamilyDesign.minTapTarget,
-                    minHeight: FamilyDesign.minTapTarget,
+            body: SafeArea(
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(
+                  FamilyDesign.pagePadding,
+                  FamilyDesign.pagePadding,
+                  FamilyDesign.pagePadding,
+                  176,
+                ),
+                children: [
+                  // الإجراء الأساسي: طلب مساعدة عامة
+                  FamilyActionButton(
+                    icon: Icons.sos_rounded,
+                    label: 'طلب مساعدة عامة من العائلة',
+                    subtitle: 'يرسل نداءً فورياً لجميع أفراد العائلة المتاحين',
+                    hint: 'اضغط لإرسال طلب مساعدة عامة لجميع أفراد العائلة',
+                    tone: FamilyButtonTone.primary,
+                    isLoading: _sending,
+                    speakOnPress: '',
+                    haptic: HapticKind.danger,
+                    onPressed: _sending ? null : _requestGeneralHelp,
                   ),
-                  icon: Icon(
-                    Icons.history_rounded,
-                    color: scheme.onSurface,
-                    size: 26,
-                  ),
-                  tooltip: 'سجل مكالمات العون',
-                  onPressed: () {
-                    _tts.haptic(HapticKind.tap);
-                    _openCallHistory();
-                  },
-                ),
-              ),
-            ],
-          ),
-          body: SafeArea(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(
-                FamilyDesign.pagePadding,
-                FamilyDesign.pagePadding,
-                FamilyDesign.pagePadding,
-                176,
-              ),
-              children: [
-                // الإجراء الأساسي: طلب مساعدة عامة
-                FamilyActionButton(
-                  icon: Icons.sos_rounded,
-                  label: 'طلب مساعدة عامة من العائلة',
-                  subtitle: 'يرسل نداءً فورياً لجميع أفراد العائلة المتاحين',
-                  hint: 'اضغط لإرسال طلب مساعدة عامة لجميع أفراد العائلة',
-                  tone: FamilyButtonTone.primary,
-                  isLoading: _sending,
-                  speakOnPress: '',
-                  haptic: HapticKind.danger,
-                  onPressed: _sending ? null : _requestGeneralHelp,
-                ),
-                const SizedBox(height: FamilyDesign.itemGap),
-                // إجراء إرسال الموقع الحالي للعائلة (يعمل باللمس أو بأمر "أرسل موقعي")
-                FamilyActionButton(
-                  icon: Icons.my_location_rounded,
-                  label: 'إرسال موقعي الحالي',
-                  subtitle: 'يشارك موقعك الجغرافي الحقيقي مع عائلتك فوراً',
-                  hint: 'اضغط لإرسال موقعك الحالي إلى العائلة',
-                  tone: FamilyButtonTone.secondary,
-                  minHeight: FamilyDesign.secondaryButtonHeight,
-                  speakOnPress: '',
-                  onPressed: _sending ? null : _sendMyLocation,
-                ),
-                if (_locationIssueStatus != null) ...[
                   const SizedBox(height: FamilyDesign.itemGap),
-                  PermissionWarningBanner(
-                    icon: _locationIssueStatus ==
-                            LocationAcquisitionStatus.serviceDisabled
-                        ? Icons.location_off_rounded
-                        : Icons.location_disabled_rounded,
-                    title: _locationIssueStatus ==
-                            LocationAcquisitionStatus.serviceDisabled
-                        ? 'خدمة الموقع (GPS) غير مفعّلة'
-                        : 'إذن الموقع غير مفعّل',
-                    subtitle: _locationIssueMessage,
-                    actionLabel: _locationIssueStatus ==
-                            LocationAcquisitionStatus.serviceDisabled
-                        ? 'تفعيل خدمة الموقع'
-                        : 'تفعيل إذن الموقع',
-                    actionHint: _locationIssueStatus ==
-                            LocationAcquisitionStatus.serviceDisabled
-                        ? 'يفتح إعدادات الموقع في الجهاز لتفعيل GPS'
-                        : 'يطلب تفعيل إذن الموقع أو يفتح إعدادات التطبيق',
-                    onAction: _resolveLocationIssue,
+                  // إجراء إرسال الموقع الحالي للعائلة (يعمل باللمس أو بأمر "أرسل موقعي")
+                  FamilyActionButton(
+                    icon: Icons.my_location_rounded,
+                    label: 'إرسال موقعي الحالي',
+                    subtitle: 'يشارك موقعك الجغرافي الحقيقي مع عائلتك فوراً',
+                    hint: 'اضغط لإرسال موقعك الحالي إلى العائلة',
+                    tone: FamilyButtonTone.secondary,
+                    minHeight: FamilyDesign.secondaryButtonHeight,
+                    speakOnPress: '',
+                    onPressed: _sending ? null : _sendMyLocation,
                   ),
-                ],
-
-                const SizedBox(height: FamilyDesign.sectionGap),
-
-                // قسم أفراد العائلة
-                FamilySectionHeader(
-                  title: 'أفراد العائلة (${members.length})',
-                  trailing: Semantics(
-                    button: true,
-                    label: 'إضافة فرد من العائلة',
-                    excludeSemantics: true,
-                    child: TextButton.icon(
-                      style: TextButton.styleFrom(
-                        foregroundColor: scheme.primary,
-                        minimumSize:
-                            const Size(48, FamilyDesign.minTapTarget),
-                        padding: const EdgeInsets.symmetric(horizontal: 12),
-                      ),
-                      onPressed: _addMemberDialog,
-                      icon: const Icon(Icons.person_add_alt_1, size: 20),
-                      label: const Text('إضافة'),
-                    ),
-                  ),
-                ),
-                const SizedBox(height: FamilyDesign.itemGap),
-
-                if (isLoading)
-                  const FamilyLoadingCard(
-                    message: 'جارٍ تحميل قائمة أفراد العائلة…',
-                  )
-                else if (members.isEmpty)
-                  FamilyEmptyCard(
-                    icon: Icons.group_outlined,
-                    title: 'لا يوجد أفراد في دائرة العائلة بعد',
-                    subtitle:
-                        'أضف أحد أفراد عائلتك للتواصل السريع، أو شارك رمز الدعوة للانضمام.',
-                    action: FamilyActionButton(
-                      icon: Icons.person_add_alt_1,
-                      label: 'إضافة فرد من العائلة',
-                      hint: 'يفتح نافذة لإضافة اسم ورقم هاتف فرد من العائلة',
-                      tone: FamilyButtonTone.secondary,
-                      minHeight: FamilyDesign.secondaryButtonHeight,
-                      onPressed: _addMemberDialog,
-                    ),
-                  )
-                else
-                  for (final m in members) ...[
-                    _MemberCard(
-                      key: ValueKey<String>(m.id),
-                      member: m,
-                      busy: _sending,
-                      onDirectHelp: () => _requestDirectHelp(m),
-                      onCall: () async {
-                        final ok = await _service.callMember(m);
-                        if (!mounted) return;
-                        if (!ok) {
-                          const msg = 'تعذر إجراء الاتصال.';
-                          _showFeedbackSnackBar(msg, isError: true);
-                          _tts.feedback(msg, kind: HapticKind.warning);
-                        }
-                      },
-                      onRemove: () => _confirmRemove(m),
-                    ),
+                  if (_locationIssueStatus != null) ...[
                     const SizedBox(height: FamilyDesign.itemGap),
+                    PermissionWarningBanner(
+                      icon: _locationIssueStatus ==
+                              LocationAcquisitionStatus.serviceDisabled
+                          ? Icons.location_off_rounded
+                          : Icons.location_disabled_rounded,
+                      title: _locationIssueStatus ==
+                              LocationAcquisitionStatus.serviceDisabled
+                          ? 'خدمة الموقع (GPS) غير مفعّلة'
+                          : 'إذن الموقع غير مفعّل',
+                      subtitle: _locationIssueMessage,
+                      actionLabel: _locationIssueStatus ==
+                              LocationAcquisitionStatus.serviceDisabled
+                          ? 'تفعيل خدمة الموقع'
+                          : 'تفعيل إذن الموقع',
+                      actionHint: _locationIssueStatus ==
+                              LocationAcquisitionStatus.serviceDisabled
+                          ? 'يفتح إعدادات الموقع في الجهاز لتفعيل GPS'
+                          : 'يطلب تفعيل إذن الموقع أو يفتح إعدادات التطبيق',
+                      onAction: _resolveLocationIssue,
+                    ),
                   ],
 
-                const SizedBox(height: FamilyDesign.sectionGap),
+                  const SizedBox(height: FamilyDesign.sectionGap),
 
-                // قسم رمز الدعوة والانضمام
-                const FamilySectionHeader(title: 'رمز الدعوة العائلي'),
-                const SizedBox(height: FamilyDesign.itemGap),
-                FamilyCard(
-                  borderColor: BasiraThemeExtras.of(context).isHighContrast
-                      ? scheme.primary
-                      : scheme.secondary.withValues(alpha: 0.6),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Semantics(
-                        label:
-                            'رمز الدعوة العائلي ${_service.inviteCode.split("").join(" ")}',
-                        excludeSemantics: true,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 16,
-                          ),
-                          decoration: BoxDecoration(
-                            color: BasiraThemeExtras.of(context).surfaceElevated,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: BasiraThemeExtras.of(context).isHighContrast
-                                  ? scheme.primary
-                                  : scheme.outline,
-                              width: BasiraThemeExtras.of(context)
-                                  .interactiveBorderWidth,
+                  // قسم أفراد العائلة
+                  FamilySectionHeader(
+                    title: 'أفراد العائلة (${members.length})',
+                    trailing: Semantics(
+                      button: true,
+                      label: 'إضافة فرد من العائلة',
+                      excludeSemantics: true,
+                      child: TextButton.icon(
+                        style: TextButton.styleFrom(
+                          foregroundColor: scheme.primary,
+                          minimumSize:
+                              const Size(48, FamilyDesign.minTapTarget),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                        ),
+                        onPressed: _addMemberDialog,
+                        icon: const Icon(Icons.person_add_alt_1, size: 20),
+                        label: const Text('إضافة'),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: FamilyDesign.itemGap),
+
+                  if (isLoading)
+                    const FamilyLoadingCard(
+                      message: 'جارٍ تحميل قائمة أفراد العائلة…',
+                    )
+                  else if (members.isEmpty)
+                    FamilyEmptyCard(
+                      icon: Icons.group_outlined,
+                      title: 'لا يوجد أفراد في دائرة العائلة بعد',
+                      subtitle:
+                          'أضف أحد أفراد عائلتك للتواصل السريع، أو شارك رمز الدعوة للانضمام.',
+                      action: FamilyActionButton(
+                        icon: Icons.person_add_alt_1,
+                        label: 'إضافة فرد من العائلة',
+                        hint: 'يفتح نافذة لإضافة اسم ورقم هاتف فرد من العائلة',
+                        tone: FamilyButtonTone.secondary,
+                        minHeight: FamilyDesign.secondaryButtonHeight,
+                        onPressed: _addMemberDialog,
+                      ),
+                    )
+                  else
+                    for (final m in members) ...[
+                      _MemberCard(
+                        key: ValueKey<String>(m.id),
+                        member: m,
+                        busy: _sending,
+                        onDirectHelp: () => _requestDirectHelp(m),
+                        onSms: () => _sendSmsToMember(m),
+                        onCall: () async {
+                          final ok = await _service.callMember(m);
+                          if (!mounted) return;
+                          if (!ok) {
+                            const msg = 'تعذر إجراء الاتصال.';
+                            _showFeedbackSnackBar(msg, isError: true);
+                            _tts.feedback(msg, kind: HapticKind.warning);
+                          }
+                        },
+                        onRemove: () => _confirmRemove(m),
+                      ),
+                      const SizedBox(height: FamilyDesign.itemGap),
+                    ],
+
+                  const SizedBox(height: FamilyDesign.sectionGap),
+
+                  // قسم رمز الدعوة والانضمام
+                  const FamilySectionHeader(title: 'رمز الدعوة العائلي'),
+                  const SizedBox(height: FamilyDesign.itemGap),
+                  FamilyCard(
+                    borderColor: BasiraThemeExtras.of(context).isHighContrast
+                        ? scheme.primary
+                        : scheme.secondary.withValues(alpha: 0.6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Semantics(
+                          label:
+                              'رمز الدعوة العائلي ${_service.inviteCode.split("").join(" ")}',
+                          excludeSemantics: true,
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 16,
+                              vertical: 16,
                             ),
-                          ),
-                          child: FittedBox(
-                            fit: BoxFit.scaleDown,
-                            child: Text(
-                              _service.inviteCode.isEmpty
-                                  ? '------'
-                                  : _service.inviteCode,
-                              textDirection: TextDirection.ltr,
-                              style: TextStyle(
-                                fontSize: 34,
-                                fontWeight: FontWeight.w900,
-                                letterSpacing: 7,
-                                color: scheme.primary,
+                            decoration: BoxDecoration(
+                              color:
+                                  BasiraThemeExtras.of(context).surfaceElevated,
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color:
+                                    BasiraThemeExtras.of(context).isHighContrast
+                                        ? scheme.primary
+                                        : scheme.outline,
+                                width: BasiraThemeExtras.of(context)
+                                    .interactiveBorderWidth,
+                              ),
+                            ),
+                            child: FittedBox(
+                              fit: BoxFit.scaleDown,
+                              child: Text(
+                                _service.inviteCode.isEmpty
+                                    ? '------'
+                                    : _service.inviteCode,
+                                textDirection: TextDirection.ltr,
+                                style: TextStyle(
+                                  fontSize: 34,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 7,
+                                  color: scheme.primary,
+                                ),
                               ),
                             ),
                           ),
                         ),
-                      ),
-                      const SizedBox(height: 10),
-                      Text(
-                        'شارك هذا الرمز مع أحد أفراد عائلتك ليتمكن من الانضمام ومساعدتك عند الحاجة.',
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontSize: 15,
+                        const SizedBox(height: 10),
+                        Text(
+                          'شارك هذا الرمز مع أحد أفراد عائلتك ليتمكن من الانضمام ومساعدتك عند الحاجة.',
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            fontSize: 15,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: FamilyDesign.itemGap),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: FamilyActionButton(
-                              icon: Icons.copy_rounded,
-                              label: 'نسخ الرمز',
-                              hint: 'ينسخ رمز الدعوة إلى الحافظة',
-                              tone: FamilyButtonTone.primary,
-                              minHeight: FamilyDesign.secondaryButtonHeight,
-                              speakOnPress: '',
-                              onPressed: _copyInviteCode,
+                        const SizedBox(height: FamilyDesign.itemGap),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: FamilyActionButton(
+                                icon: Icons.copy_rounded,
+                                label: 'نسخ الرمز',
+                                hint: 'ينسخ رمز الدعوة إلى الحافظة',
+                                tone: FamilyButtonTone.primary,
+                                minHeight: FamilyDesign.secondaryButtonHeight,
+                                speakOnPress: '',
+                                onPressed: _copyInviteCode,
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: FamilyActionButton(
-                              icon: Icons.share_outlined,
-                              label: 'مشاركة الرمز',
-                              hint: 'يشارك رابط ورمز الدعوة مع أفراد العائلة',
-                              tone: FamilyButtonTone.secondary,
-                              minHeight: FamilyDesign.secondaryButtonHeight,
-                              speakOnPress: '',
-                              onPressed: _shareInviteCode,
+                            const SizedBox(width: 10),
+                            Expanded(
+                              child: FamilyActionButton(
+                                icon: Icons.share_outlined,
+                                label: 'مشاركة الرمز',
+                                hint: 'يشارك رابط ورمز الدعوة مع أفراد العائلة',
+                                tone: FamilyButtonTone.secondary,
+                                minHeight: FamilyDesign.secondaryButtonHeight,
+                                speakOnPress: '',
+                                onPressed: _shareInviteCode,
+                              ),
                             ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 10),
-                      FamilyActionButton(
-                        icon: Icons.group_add_outlined,
-                        label: 'الانضمام برمز عائلي',
-                        hint: 'للانضمام إلى دائرة عائلة باستخدام رمز الدعوة',
-                        tone: FamilyButtonTone.secondary,
-                        minHeight: FamilyDesign.secondaryButtonHeight,
-                        onPressed: _joinDialog,
-                      ),
-                    ],
-                  ),
-                ),
-
-                const SizedBox(height: FamilyDesign.sectionGap),
-
-                // قسم وضع فرد العائلة (المتطوع)
-                const FamilySectionHeader(title: 'وضع فرد العائلة'),
-                const SizedBox(height: FamilyDesign.itemGap),
-                FamilyActionButton(
-                  icon: Icons.volunteer_activism_outlined,
-                  label: 'فتح لوحة فرد العائلة',
-                  subtitle: 'استقبال طلبات المساعدة وتقديم الدعم المرئي',
-                  hint: 'يفتح لوحة تحكم فرد العائلة لاستقبال الطلبات',
-                  tone: FamilyButtonTone.secondary,
-                  onPressed: _openHelperDashboard,
-                ),
-
-                if (!_service.isBackendConfigured) ...[
-                  const SizedBox(height: FamilyDesign.itemGap),
-                  FamilyCard(
-                    padding: const EdgeInsets.all(14),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Icon(
-                          Icons.cloud_off_outlined,
-                          size: 20,
-                          color: BasiraThemeExtras.of(context).subtleText,
+                          ],
                         ),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            'الوضع المحلي مفعّل حالياً: يتم إرسال طلبات المساعدة عبر الرسائل النصية والاتصال المباشر.',
-                            style: theme.textTheme.bodyMedium?.copyWith(
-                              fontSize: 15,
-                            ),
-                          ),
+                        const SizedBox(height: 10),
+                        FamilyActionButton(
+                          icon: Icons.group_add_outlined,
+                          label: 'الانضمام برمز عائلي',
+                          hint: 'للانضمام إلى دائرة عائلة باستخدام رمز الدعوة',
+                          tone: FamilyButtonTone.secondary,
+                          minHeight: FamilyDesign.secondaryButtonHeight,
+                          onPressed: _joinDialog,
                         ),
                       ],
                     ),
                   ),
+
+                  const SizedBox(height: FamilyDesign.sectionGap),
+
+                  // قسم وضع فرد العائلة (المتطوع)
+                  const FamilySectionHeader(title: 'وضع فرد العائلة'),
+                  const SizedBox(height: FamilyDesign.itemGap),
+                  FamilyActionButton(
+                    icon: Icons.volunteer_activism_outlined,
+                    label: 'فتح لوحة فرد العائلة',
+                    subtitle: 'استقبال طلبات المساعدة وتقديم الدعم المرئي',
+                    hint: 'يفتح لوحة تحكم فرد العائلة لاستقبال الطلبات',
+                    tone: FamilyButtonTone.secondary,
+                    onPressed: _openHelperDashboard,
+                  ),
+
+                  if (!_service.isBackendConfigured) ...[
+                    const SizedBox(height: FamilyDesign.itemGap),
+                    FamilyCard(
+                      padding: const EdgeInsets.all(14),
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            Icons.cloud_off_outlined,
+                            size: 20,
+                            color: BasiraThemeExtras.of(context).subtleText,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: Text(
+                              'الوضع المحلي مفعّل حالياً: يتم إرسال طلبات المساعدة عبر الرسائل النصية والاتصال المباشر.',
+                              style: theme.textTheme.bodyMedium?.copyWith(
+                                fontSize: 15,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
-          ),
-        );
-      },
+          );
+        },
       ),
     );
   }
@@ -786,6 +824,7 @@ class _MemberCard extends StatelessWidget {
     required this.member,
     required this.busy,
     required this.onDirectHelp,
+    required this.onSms,
     required this.onCall,
     required this.onRemove,
   });
@@ -793,6 +832,7 @@ class _MemberCard extends StatelessWidget {
   final FamilyMember member;
   final bool busy;
   final VoidCallback onDirectHelp;
+  final VoidCallback onSms;
   final VoidCallback onCall;
   final VoidCallback onRemove;
 
@@ -929,13 +969,33 @@ class _MemberCard extends StatelessWidget {
             ),
           ] else if (member.phone.trim().isNotEmpty) ...[
             const SizedBox(height: 14),
-            FamilyActionButton(
-              icon: Icons.call_outlined,
-              label: 'اتصال',
-              hint: 'يتصل هاتفياً بـ ${member.name}',
-              tone: FamilyButtonTone.secondary,
-              minHeight: FamilyDesign.secondaryButtonHeight,
-              onPressed: onCall,
+            Row(
+              children: [
+                Expanded(
+                  flex: 3,
+                  child: FamilyActionButton(
+                    icon: Icons.sms_outlined,
+                    label: 'رسالة نصية',
+                    hint: 'يفتح رسالة نصية استغاثة إلى ${member.name}',
+                    tone: FamilyButtonTone.primary,
+                    minHeight: FamilyDesign.secondaryButtonHeight,
+                    speakOnPress: '',
+                    onPressed: onSms,
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  flex: 2,
+                  child: FamilyActionButton(
+                    icon: Icons.call_outlined,
+                    label: 'اتصال',
+                    hint: 'يتصل هاتفياً بـ ${member.name}',
+                    tone: FamilyButtonTone.secondary,
+                    minHeight: FamilyDesign.secondaryButtonHeight,
+                    onPressed: onCall,
+                  ),
+                ),
+              ],
             ),
           ],
         ],
