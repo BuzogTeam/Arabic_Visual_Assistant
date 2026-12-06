@@ -63,25 +63,27 @@
 - استدلال محلي فوري على الجهاز باستخدام نموذج **YOLO11n** عبر `tflite_flutter` / LiteRT (`assets/models/model.tflite` و`assets/models/labels.txt`).
 - **بوابة النطق الذكي (`SmartSpeechGate`):** تنطق أقرب 3 أجسام فقط بعد ثباتها في إطارين متتاليين مع فترة تهدئة (`3.5s`) وتحديد الاتجاه (`أمامك` / `على يمينك` / `على يسارك`) وتنبيه اهتزازي قوي عند القرب الشديد.
 - **معاينة كاميرا نظيفة 100%:** إزالة جميع العناصر العائمة فوق الكاميرا ووضع شارة الحالة خارج إطار المعاينة.
+- **حماية صارمة لإذن الكاميرا ودورة الحياة:** عند رفض إذن الكاميرا يتوقف النموذج المحلي تماماً بلا أي اكتشافات وهمية مع شارة واضحة (`إذن الكاميرا مطلوب`) وزر **«تفعيل إذن الكاميرا»**، كما يتوقف الفحص والنطق تلقائياً فور انتقال التطبيق للخلفية.
 - تحكم ذكي تلقائي ويدوي بالفلاش (`AutoTorchController`) حسب سطوع المشهد.
 
 ### ب) المساعد الذكي السحابي — Cloud AI Assistant (`CloudAskScreen`)
 - **تحليل متعدد الأنماط:** وصف المشهد، قراءة النصوص العربية والإنجليزية، قراءة علب الأدوية وتواريخ الصلاحية، قراءة الفواتير، والأسئلة الصوتية الحرة بالعربية عبر `Groq Vision` مع تحوّل تلقائي إلى `Gemini Flash`.
 - **فلاش تلقائي افتراضياً (`FlashMode.auto`):** يضبط الفلاش تلقائياً عند تهيئة الكاميرا والعودة من المعرض وقبل الالتقاط، مع دعم كامل للتجاوز اليدوي والصوتي (`شغل الفلاش` ← `FlashMode.torch`، `طف الفلاش` ← `FlashMode.off`، `فلاش تلقائي` ← `FlashMode.auto`).
-- **معاينة نظيفة واستيراد صور بملء الصندوق:** لا توجد أي أزرار أو شارات فوق الكاميرا/الصورة، وتُعرض الصورة المستوردة من المعرض بملء صندوق المعاينة بالكامل (`BoxFit.cover`) دون هوامش أو قصّ مشوّه.
+- **معاينة نظيفة، حارس أذونات، واستيراد صور بملء الصندوق:** لا توجد أي أزرار أو شارات فوق الكاميرا/الصورة، وتُعرض الصورة المستوردة من المعرض بملء صندوق المعاينة بالكامل (`BoxFit.cover`)، مع حارس صارم لأذونات الكاميرا والميكروفون وإيقاف تلقائي للنطق/الاستماع في الخلفية.
 
 ### ج) مكالمات العون العائلي المرئية — Emergency Video Calls (`Agora RTC` + `Render`)
 - **اتصال موثوق (Direct-First + Auto-Fallback):** محاولة مباشرة (`11s`) تليها محاولات تلقائية عبر `CloudProxyType.udpProxy` ثم `CloudProxyType.tcpProxy` (`15s`) بدون قطع الاتصال أثناء حالتي `connecting` و`reconnecting`.
-- **جلب توكن مرن (Resilient Token Fetch):** مهلة `18s` مع إعادة محاولة تلقائية حتى مرتين عند إيقاظ خادم Render.
-- **تبديل الكاميرا الأمامية/الخلفية («تبديل الكاميرا»):** تبديل آمن عبر `engine.switchCamera()` أثناء المكالمة النشطة (الافتراضي: الكاميرا الخلفية) مع حماية ضد الضغط المتكرر وإعلان صوتي فوري (`"تم التبديل إلى الكاميرا الأمامية"` / `"تم التبديل إلى الكاميرا الخلفية"`).
-- **إنهاء فوري غير حاجب للواجهة (Instant Non-Blocking Hang-Up):** يغلق شاشة المكالمة ويوقف الصوت فوراً عند الضغط على «إنهاء» بينما يتم تحرير Agora وتحديث Firestore بالخلفية بأمان.
+- **جودة بث عالية 720p HD وصوت محسّن للحديث:** ترميز `1280×720 @ 20fps` مع تفضيل الحفاظ على الجودة (`DegradationPreference.maintainQuality`) والتوجيه التكيّفي، وتقليل ضوضاء الفيديو السريع (`VideoDenoiserLevel.videoDenoiserLevelFast`)، وملف صوت الحديث (`audioProfileSpeechStandard` / `audioScenarioMeeting`) مع مكبّر الصوت، وعرض فيديو غير ممطوط (`RenderModeType.renderModeFit`) في شاشة فرد العائلة.
+- **معاينة كاميرا محلية حية على خلفية داكنة وتبديل الكاميرا:** تعرض شاشة الكفيف (`BlindActiveCallScreen`) بث الكاميرا المحلي مباشرةً فوق خلفية داكنة مريحة (`#06111D`) مع زر **«تبديل الكاميرا»** (`engine.switchCamera()`، الافتراضي الكاميرا الخلفية) وحماية ضد الضغط المتكرر وإعلان صوتي فوري.
+- **تصغير المكالمة النشطة + زر عائم للعودة + إنهاء صوتي عالمي:** مغادرة شاشة المكالمة بالرجوع تُبقي جلسة Agora نشطة وتُظهر زراً عائماً نابضاً أعلى الشاشة (**«مكالمة عون جارية • اضغط للعودة»**) يعيد المستخدم مباشرة للمكالمة، مع إمكانية إنهاء المكالمة صوتياً من أي شاشة (`«انهي المكالمة»` / `«أغلق المكالمة»` / `«ألغِ المكالمة»`).
+- **إنهاء فوري غير حاجب للواجهة وجلب توكن مرن:** مهلة جلب توكن Render (`18s`) مع حتى محاولتي إعادة، وإغلاق فوري للواجهة عند الضغط على «إنهاء» بينما يتم تحرير Agora وتحديث Firestore بالخلفية بأمان.
 - **موافقة الخصوصية ورسالة خطأ عربية هادئة:** شاشة موافقة صريحة قبل فتح كاميرا الكفيف (`BlindCameraConsentScreen`)، ورسالة خطأ عربية واضحة خالية من المصطلحات التقنية مع زر **«إعادة المحاولة»** عالي الوصولية.
 
-### د) إشعارات المكالمات في الخلفية والإغلاق التام (`Firebase Cloud Messaging`)
-- اعتماد **FCM** حصراً مع `flutter_local_notifications` وقنوات أندرويد عالية الأولوية (`Importance.max`, `Priority.max`, `fullScreenIntent`, نغمة رنين مخصصة، واهتزاز).
-- مزامنة وحفظ `fcmToken` تلقائياً في `users/{uid}` عبر `SetOptions(merge: true)` عند التشغيل وتسجيل الدخول و`onTokenRefresh`.
-- معالج خلفية مسجّل بـ `@pragma('vm:entry-point')` لاستقبال رسائل **Data-Only FCM** من نقطة **Render `POST /send-push`** ومنع ازدواج الإشعارات.
-- **عرض حالات المكالمة بوضوح في شريط إشعارات Android:** مكالمة واردة (مع أزرار **قبول المساعدة / اعتذار**)، مكالمة جارية، ملغاة، منتهية، وفائتة.
+### د) الاستماع العالمي للمكالمات الواردة وإشعارات شاشة القفل (`FCM` + Kotlin Native)
+- **استماع لحظي عالمي عبر جميع الشاشات (`main.dart` + `FamilyHelpService`):** يعمل المستمع اللحظي لطلبات `help_requests` على مستوى التطبيق بالكامل ما دام فرد العائلة متاحاً، وينفصل تلقائياً عند إيقاف «متاح للمساعدة» أو تسجيل الخروج، مع إزالة التكرار الصارمة بـ `requestId` وإيقاف الرنين وإغلاق النافذة تلقائياً عند الإلغاء أو استجابة فرد آخر.
+- **تنبيه مكالمة أصلي فوق شاشة القفل حتى عند الإغلاق التام (`BasiraFirebaseMessagingService.kt`):** معالج Kotlin عالي الأولوية يعترض رسائل **Data-Only FCM** من `POST /send-push` على Render ويوقظ الشاشة فوراً عبر `IncomingCallActivity.kt` و`IncomingCallNotificationHelper.kt` و`IncomingCallActionReceiver.kt` مع زرّين واضحين (**«قبول / رد»** و**«رفض»**).
+- مزامنة وحفظ `fcmToken` تلقائياً في `users/{uid}` عبر `SetOptions(merge: true)` عند التشغيل وتسجيل الدخول وتفعيل التوفر و`onTokenRefresh`.
+- **عرض حالات المكالمة بوضوح في شريط إشعارات Android:** مكالمة واردة (بأزرار قبول/رفض)، مكالمة جارية، ملغاة، منتهية، وفائتة.
 
 ### هـ) مشاركة الموقع الجغرافي الحيّة مع إثبات مباشر (Real-Time Family Location Sharing)
 - التقاط حقيقي لإحداثيات GPS (`latitude`, `longitude`, `accuracy`) وانتظار تأكيد الكتابة الفعلية في **Firestore** (`shared_locations` و`families/{familyId}.latestSharedLocation`) قبل إعلان أي نجاح.
@@ -95,11 +97,13 @@
   - **شارات حالة عربية مميّزة بلون وأيقونة و`Semantics`:** `منتهية` · `ملغية` · `فائتة` · `مرفوضة` · `جارية` / `قيد الانتظار`.
 - **حذف آمن وسهل الوصول:** زر حذف فردي (`حذف السجل`) على كل سجل منتهٍ/ملغى/فائت/مرفوض وزر **«مسح السجل بالكامل»** مع حوارات تأكيد عربية، حفظ دائم للحذف في Firestore، وحماية صارمة تمنع حذف أي مكالمة جارية أو قيد الانتظار.
 
-### ز) الوصولية أولاً وتجربة الاستخدام (Accessibility First)
-- **الموجه الصوتي المركزي (`VoiceCommandRouter`):** تطبيع عربي ذكي (`normalizeArabic`) يدعم الفصحى واللهجات، مع دليل صوتي سياقي (`VoiceGuideSheet`) وأمر إيقاف فوري (`توقف` / `اسكت`) من أي شاشة.
+### ز) الوصولية أولاً وحراس الأذونات ودورة الحياة (Accessibility, Permissions & Lifecycle)
+- **الموجه الصوتي المركزي (`VoiceCommandRouter`):** تطبيع عربي ذكي (`normalizeArabic`) يدعم الفصحى واللهجات، مع دليل صوتي سياقي (`VoiceGuideSheet`)، أمر إيقاف فوري (`توقف` / `اسكت`)، وأمر إنهاء المكالمة الجارية (`انهي المكالمة` / `أغلق المكالمة` / `ألغِ المكالمة`) من أي شاشة.
+- **حارس أذونات شامل على مستوى التطبيق:** إيقاف فوري لأي نموذج أو خدمة (Edge AI، Cloud AI، الميكروفون، مكالمات Agora، الموقع، الإشعارات) عند رفض الإذن بلا أي محاكاة أو بيانات وهمية، مع واجهة عربية واضحة وإجراء مباشر لتفعيل الإذن أو فتح إعدادات التطبيق.
+- **حارس دورة الحياة في الخلفية (`ShiraaApp.handleAppLifecycleChange`):** إيقاف فوري للنطق (TTS) والميكروفون (STT) وفحص Edge AI عند انتقال التطبيق للخلفية (`paused`/`hidden`/`detached`) مع استثناء صارم يحمي مكالمات الطوارئ النشطة ورنين المكالمات الواردة دون انقطاع.
 - **تغذية راجعة صوتية واهتزازية (`TtsHapticService`):** نطق عربي أوفلاين بسرعة قابلة للتخصيص وبصمات اهتزاز مميّزة (`tap` / `success` / `warning` / `danger`).
 - **دعم كامل لـ TalkBack و`Semantics`:** أزرار كبيرة متوافقة مع قانون فيتس، ومناطق حية (`liveRegion`)، وتسميات عربية واضحة.
-- **شاشة بداية سريعة وسلسة (`SplashScreen`):** مدة عرض مختصرة (`550ms` + تلاشي `200ms`) متطابقة لونياً مع خلفية الإقلاع الأصلية في Android (`#091929`) لمنع أي وميض أبيض.
+- **شاشة بداية سريعة وسلسة (`SplashScreen`):** مدة عرض مختصرة (`550ms` + تلاشي `200ms`) متطابقة لونياً مع خلفية الإقلاع الأصلية في Android (`LaunchTheme` و`NormalTheme` عبر `values/` و`values-v31/` بلون `#091929`) لمنع أي وميض عند التشغيل.
 - **ثلاث سمات عالية التباين (WCAG AAA):** الوضع الداكن (الافتراضي)، الوضع الفاتح، ووضع التباين العالي لضعاف البصر (`#121212` + `#FFD600` + `#FFFFFF` وحدود `2px`).
 
 ---
@@ -109,67 +113,78 @@
 | الطبقة | التقنية / الحزمة | الدور |
 | --- | --- | --- |
 | **الإطار واللغة** | Flutter (`>= 3.22.0`) · Dart (`>= 3.3.0`) | واجهة Android عربية RTL بالكامل، معمارية Feature-First + MVVM |
-| **الذكاء المحلي (Edge AI)** | `tflite_flutter` (LiteRT) · YOLO11n | كشف العوائق والأجسام أوفلاين على الجهاز |
+| **الذكاء المحلي (Edge AI)** | `tflite_flutter` (LiteRT) · YOLO11n | كشف العوائق والأجسام أوفلاين على الجهاز مع حارس إذن الكاميرا والخلفية |
 | **الذكاء السحابي (Cloud AI)** | Groq Vision API · Gemini Flash API · `http` · `flutter_image_compress` | وصف المشهد وقراءة النصوص والأدوية والفواتير والإجابة عن الأسئلة |
 | **الصوت والوصولية** | `flutter_tts` · `speech_to_text` · `audioplayers` | الأوامر الصوتية العربية، النطق الفوري، والاهتزاز اللمسي |
 | **البيانات والمصادقة** | `firebase_core` · `firebase_auth` · `cloud_firestore` | مصادقة مجهولة ومزامنة لحظية لمجموعات `users` و`families` و`help_requests` و`shared_locations` |
-| **الإشعارات الفورية** | `firebase_messaging` (FCM) · `flutter_local_notifications` | إشعارات المكالمات بالخلفية/الإغلاق التام وحالات شريط الإشعارات والمواقع |
-| **البث المرئي والصوتي** | `agora_rtc_engine` (`^6.3.2`) · `wakelock_plus` | مكالمات الفيديو المباشرة مع Direct-First + Cloud Proxy Fallback وتبديل الكاميرا |
+| **الإشعارات الفورية وشاشة القفل** | `firebase_messaging` (FCM) · `flutter_local_notifications` · Kotlin Native (`BasiraFirebaseMessagingService.kt`) | إشعارات مكالمات عالية الأولوية فوق شاشة القفل حتى عند الإغلاق التام بأزرار قبول/رفض |
+| **البث المرئي والصوتي** | `agora_rtc_engine` (`^6.3.2`) · `wakelock_plus` | بث 720p HD مع Direct-First + Cloud Proxy Fallback، مقلل الضوضاء، معاينة محلية حية، تصغير المكالمة، وتبديل الكاميرا |
 | **الموقع والوسائط** | `geolocator` · `camera` · `image_picker` · `url_launcher` · `share_plus` | تحديد الموقع الحقيقي، فتح خرائط Google، الكاميرا والفلاش التلقائي، وروابط الدعوة |
-| **الخادم الوسيط (Backend)** | Node.js على **Render** (`/api/token` · `/send-push`) | توليد رموز Agora الديناميكية وإرسال إشعارات FCM عبر Firebase Admin SDK |
+| **الخادم الوسيط (Backend)** | Node.js على **Render** (`/api/token` · `/send-push`) | توليد رموز Agora الديناميكية وإرسال إشعارات Data-Only FCM عبر Firebase Admin SDK |
 | **التكامل والبناء (CI/CD)** | GitHub Actions (`.github/workflows/build_apk.yml`) | بناء تلقائي لحزمة Release APK خفيفة (`arm64-v8a`) |
 
-### هيكل المشروع المختصر (`lib/` & `test/`)
+### هيكل المشروع المختصر (`lib/`, `android/` & `test/`)
 
 ```text
 lib/
-├── main.dart                                      # تهيئة Firebase/FCM/Services، Cold Start، والتنقل الصوتي
+├── main.dart                                      # المستمع العالمي للمكالمات، الزر العائم، حارس الخلفية، والتنقل الصوتي
 ├── config/
 │   └── api_keys.example.dart                      # قالب المفاتيح وروابط Render (يُنسخ محلياً إلى api_keys.dart)
 ├── theme/app_theme.dart                           # السمات الثلاث (داكن / فاتح / تباين عالٍ)
 ├── services/
-│   ├── voice_command_router.dart                  # الموجه الصوتي المركزي وnormalizeArabic
+│   ├── voice_command_router.dart                  # الموجه الصوتي المركزي، normalizeArabic، وإنهاء المكالمة صوتياً
 │   ├── cloud_assistant_service.dart               # Groq Vision + Gemini Fallback
-│   ├── stt_service.dart                           # الإدخال الصوتي العربي
+│   ├── stt_service.dart                           # الإدخال الصوتي العربي وإيقافه الآمن بالخلفية
 │   └── local_audio_alert_service.dart             # التنبيهات الصوتية المحلية
 ├── core/
 │   ├── app_contracts.dart                         # النماذج المشتركة (HelpRequestModel, SharedLocationModel...)
-│   ├── widgets/                                   # عناصر الوصولية، VoiceCommandScope، VoiceGuideSheet
+│   ├── widgets/                                   # عناصر الوصولية، حراس الأذونات، VoiceCommandScope، VoiceGuideSheet
 │   └── services/                                  # EdgeVisionService, TtsHapticService, FamilyHelpService, CameraHelper...
 └── features/
     ├── splash/presentation/splash_screen.dart     # شاشة بداية سريعة متطابقة مع Android launch background
     ├── home/presentation/home_screen.dart         # الشاشة الرئيسية
-    ├── vision/presentation/live_vision_screen.dart # استكشاف المحيط (Offline Edge AI)
-    ├── cloud_ai/presentation/cloud_ask_screen.dart # المساعد الذكي (FlashMode.auto + Full-Box Gallery)
+    ├── vision/presentation/live_vision_screen.dart # استكشاف المحيط (Offline Edge AI + حارس الأذونات والخلفية)
+    ├── cloud_ai/presentation/cloud_ask_screen.dart # المساعد الذكي (FlashMode.auto + Full-Box Gallery + حراس الأذونات)
     ├── settings/presentation/settings_screen.dart # المظهر، سرعة النطق، رسالة العون
     └── family/
         ├── data/
         │   ├── family_formatters.dart             # تنسيق التاريخ العربي، الحالات، حماية المكالمات النشطة
         │   ├── family_remote_repository.dart      # استعلامات Firestore، الحذف، الموقع الحي، وRender /send-push
         │   └── services/
-        │       ├── live_help_call_service.dart    # Agora Direct-First + Cloud Proxy + switchCamera
+        │       ├── live_help_call_service.dart    # Agora 720p HD، Direct-First + Proxy، Denoiser، switchCamera، والتصغير
         │       ├── fcm_call_notification_service.dart # FCM background handler، fcmToken، وقنوات Android
         │       └── incoming_call_bridge.dart      # جسر شاشة المكالمة الواردة الأصلية (Kotlin)
         └── presentation/
             ├── family_circle_screen.dart          # شاشة الكفيف (نداء عاجل، إرسال الموقع، سجل المكالمات)
             ├── family_helper_dashboard_screen.dart # لوحة فرد العائلة (الموقع الحي + سجل المكالمات + الحذف)
             ├── help_call_history_screen.dart      # شاشة سجل مكالمات العون الكامل والحذف الآمن
-            ├── blind_active_call_screen.dart      # المكالمة النشطة للكفيف (تبديل الكاميرا + إنهاء فوري)
-            ├── helper_live_video_screen.dart      # شاشة الفيديو المباشر لفرد العائلة
+            ├── incoming_help_request_sheet.dart   # نافذة الاستلام العالمية مع الإغلاق التلقائي عند الإلغاء/الاستجابة
+            ├── blind_active_call_screen.dart      # مكالمة الكفيف (معاينة كاميرا حية على خلفية داكنة + تصغير + تبديل الكاميرا)
+            ├── helper_live_video_screen.dart      # شاشة الفيديو المباشر لفرد العائلة (renderModeFit + تصغير)
             └── widgets/                           # HelpCallHistoryCard, SharedLocationCard, FamilyUiComponents
 
-test/                                              # 61 اختباراً آلياً (وحدات + واجهات + وصولية)
-├── live_help_call_service_test.dart               # Agora fallback، توكن Render، الإنهاء الفوري، وتبديل الكاميرا
+android/app/src/main/kotlin/com/example/arabic_visual_assistant/
+├── BasiraFirebaseMessagingService.kt              # استقبال Data-Only FCM أصلي فوق شاشة القفل عند الإغلاق التام
+├── IncomingCallNotificationHelper.kt              # إشعار مكالمة عالي الأولوية مع أزرار قبول/رفض وإيقاظ الشاشة
+├── IncomingCallActivity.kt                        # شاشة مكالمة واردة أصلية فوق شاشة القفل
+└── IncomingCallActionReceiver.kt                  # معالجة فورية لأزرار قبول/رفض المكالمة من الإشعار
+
+test/                                              # 104 اختبارات آلية (وحدات + واجهات + وصولية)
+├── global_call_floating_and_hd_test.dart          # المستمع العالمي، تصغير المكالمة والزر العائم، الإنهاء الصوتي، وبث 720p HD
+├── background_lifecycle_guard_test.dart           # حارس دورة الحياة في الخلفية واستثناء مكالمات الطوارئ
+├── permission_guards_test.dart                    # حراس الأذونات الشاملة (الكاميرا، الميكروفون، Agora، الموقع، الإشعارات)
+├── family_polish_and_global_calls_test.dart       # الاستماع العالمي، إزالة التكرار، وتحسينات واجهة العائلة
+├── live_help_call_service_test.dart               # Agora fallback، توكن Render، المعاينة المحلية، وتبديل الكاميرا
 ├── fcm_call_notification_service_test.dart        # fcmToken، إشعارات الخلفية، /send-push، ومنع التكرار
 ├── camera_ui_splash_test.dart                     # FlashMode.auto، نظافة المعاينة، امتلاء الصورة، وSplash
 ├── family_history_and_location_test.dart          # سجل المكالمات الكامل، التاريخ العربي، والموقع الحقيقي
 ├── help_call_history_deletion_test.dart           # الحذف الفردي والجماعي وحماية المكالمات النشطة
 ├── voice_command_router_test.dart                 # الموجه الصوتي العربي والسمات والدليل السياقي
-└── widget_test.dart                               # اختبارات SmartSpeechGate وAutoTorchController
+└── widget_test.dart                               # اختبارات SmartSpeechGate وAutoTorchController والواجهات الأساسية
 ```
 
 ### أبرز الأوامر الصوتية العربية (`VoiceCommandRouter`)
-- **عالمية من أي شاشة:** `توقف` / `اسكت` (إيقاف النطق فوراً) · `دليل الأوامر` · `استكشاف المحيط` · `المساعد الذكي` · `العائلة` / `نجدة` · `الإعدادات` · `رجوع` / `الرئيسية` · `وضع ليلي` / `وضع نهاري` / `تباين عالي`.
+- **عالمية من أي شاشة:** `توقف` / `اسكت` (إيقاف النطق فوراً) · `انهي المكالمة` / `أنهِ المكالمة` / `اغلق المكالمة` / `الغي المكالمة` / `اقفل المكالمة` (إنهاء المكالمة الجارية مفتوحةً أو مصغّرة) · `دليل الأوامر` · `استكشاف المحيط` · `المساعد الذكي` · `العائلة` / `نجدة` · `الإعدادات` · `رجوع` / `الرئيسية` · `وضع ليلي` / `وضع نهاري` / `تباين عالي`.
 - **استكشاف المحيط والمساعد الذكي:** `ابدأ` / `أوقف` · `صف المشهد` · `اقرأ النص` · `أعد` / `كرر` · `شغل الفلاش` · `طف الفلاش` · `فلاش تلقائي` · `كتم` / `شغل الصوت`.
 - **دائرة العائلة:** `مساعدة عامة` / `استغاثة` · `أرسل موقعي` / `شارك موقعي` · `اتصل بالعائلة`.
 
@@ -214,7 +229,7 @@ flutter pub get
 # 2) التحليل الساكن (0 أخطاء / 0 تحذيرات)
 flutter analyze
 
-# 3) تشغيل جميع الاختبارات الآلية (61 اختباراً)
+# 3) تشغيل جميع الاختبارات الآلية (104 اختبارات)
 flutter test
 
 # 4) التشغيل على هاتف Android متصل
