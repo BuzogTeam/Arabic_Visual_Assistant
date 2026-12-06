@@ -69,6 +69,8 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
       LocalAudioAlertService(isEmergencyCallAlert: true);
 
   StreamSubscription<HelpRequestModel?>? _sub;
+  StreamSubscription<HelpRequestModel>? _globalUpdateSub;
+  Timer? _autoDismissTimer;
   late HelpRequestModel _current;
   bool _busy = false;
   bool _acceptedByMe = false;
@@ -118,43 +120,17 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
       });
     }
 
+    _globalUpdateSub = _service.incomingRequestUpdates
+        .where((m) => m.requestId == widget.request.requestId)
+        .listen(_handleIncomingModelUpdate);
+
     try {
       _sub = FamilyRemoteRepository.instance
           .streamHelpRequest(widget.request.requestId)
           .listen(
         (model) {
-          if (!mounted || model == null) return;
-          setState(() {
-            _current = model;
-            _errorMessage = null;
-            if (_isClosedStatus(model.status)) {
-              _closedMessage = _closedMessageFor(model.status);
-              unawaited(_audioAlert.stop());
-              unawaited(
-                FcmCallNotificationService.instance
-                    .syncHelpRequestStatusToNotificationBar(
-                  requestId: model.requestId,
-                  status: model.status,
-                  peerName: widget.blindUserName,
-                ),
-              );
-            } else if (model.status == HelpRequestStatus.accepted &&
-                model.acceptedByUserId != _service.uid) {
-              _acceptedByMe = false;
-              _takenByOtherName = model.acceptedByName ?? 'فرد آخر';
-              unawaited(_audioAlert.stop());
-              unawaited(
-                FcmCallNotificationService.instance
-                    .dismissIncomingCallNotification(model.requestId),
-              );
-            }
-          });
-
-          if (_acceptedByMe &&
-              (model.status == HelpRequestStatus.blindApproved ||
-                  model.status == HelpRequestStatus.connected) &&
-              !_navigatedToVideo) {
-            _openLiveVideo(model);
+          if (model != null) {
+            _handleIncomingModelUpdate(model);
           }
         },
         onError: (Object _) {
@@ -169,6 +145,78 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
     } catch (e) {
       debugPrint('IncomingHelpRequestSheet streamHelpRequest skipped: $e');
     }
+  }
+
+  void _handleIncomingModelUpdate(HelpRequestModel model) {
+    if (!mounted) return;
+    final wasAlreadyDismissing =
+        _closedMessage != null || _takenByOtherName != null;
+    final isClosed = _isClosedStatus(model.status);
+    final takenByOther = (model.status == HelpRequestStatus.accepted ||
+            model.status == HelpRequestStatus.blindApproved ||
+            model.status == HelpRequestStatus.connected) &&
+        model.acceptedByUserId != null &&
+        model.acceptedByUserId!.trim().isNotEmpty &&
+        model.acceptedByUserId != _service.uid;
+
+    setState(() {
+      _current = model;
+      _errorMessage = null;
+      if (isClosed) {
+        _closedMessage = _closedMessageFor(model.status);
+      } else if (takenByOther) {
+        _acceptedByMe = false;
+        _takenByOtherName = model.acceptedByName ?? 'فرد آخر';
+      }
+    });
+
+    if (isClosed) {
+      unawaited(_audioAlert.stop());
+      unawaited(_tts.stop());
+      unawaited(
+        IncomingCallBridge.instance.dismissIncomingCall(model.requestId),
+      );
+      unawaited(
+        FcmCallNotificationService.instance
+            .syncHelpRequestStatusToNotificationBar(
+          requestId: model.requestId,
+          status: model.status,
+          peerName: widget.blindUserName,
+        ),
+      );
+      if (!wasAlreadyDismissing) {
+        _scheduleAutoDismiss();
+      }
+    } else if (takenByOther) {
+      unawaited(_audioAlert.stop());
+      unawaited(_tts.stop());
+      unawaited(
+        IncomingCallBridge.instance.dismissIncomingCall(model.requestId),
+      );
+      unawaited(
+        FcmCallNotificationService.instance
+            .dismissIncomingCallNotification(model.requestId),
+      );
+      if (!wasAlreadyDismissing) {
+        _scheduleAutoDismiss();
+      }
+    }
+
+    if (_acceptedByMe &&
+        (model.status == HelpRequestStatus.blindApproved ||
+            model.status == HelpRequestStatus.connected) &&
+        !_navigatedToVideo) {
+      _openLiveVideo(model);
+    }
+  }
+
+  void _scheduleAutoDismiss() {
+    _autoDismissTimer?.cancel();
+    _autoDismissTimer = Timer(const Duration(milliseconds: 900), () {
+      if (mounted) {
+        _safeCloseSheet();
+      }
+    });
   }
 
   bool _isClosedStatus(HelpRequestStatus status) =>
@@ -283,7 +331,9 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
         ),
       );
     } finally {
-      IncomingCallBridge.instance.releaseCallNavigation(channel);
+      if (!_service.hasActiveCall) {
+        IncomingCallBridge.instance.releaseCallNavigation(channel);
+      }
     }
   }
 
@@ -315,6 +365,8 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
   void _safeCloseSheet() {
     if (_popped || !mounted) return;
     _popped = true;
+    _autoDismissTimer?.cancel();
+    _autoDismissTimer = null;
     unawaited(_audioAlert.stop());
     final navigator = Navigator.of(context, rootNavigator: true);
     if (navigator.canPop()) {
@@ -345,6 +397,10 @@ class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
 
   @override
   void dispose() {
+    _autoDismissTimer?.cancel();
+    _autoDismissTimer = null;
+    _globalUpdateSub?.cancel();
+    _globalUpdateSub = null;
     _sub?.cancel();
     unawaited(_audioAlert.dispose());
     super.dispose();

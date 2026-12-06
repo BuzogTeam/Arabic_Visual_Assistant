@@ -15,6 +15,20 @@ import '../../../../core/services/offline_voice_command_service.dart';
 import '../../../../core/services/tts_haptic_service.dart';
 import '../family_remote_repository.dart';
 import 'fcm_call_notification_service.dart';
+import 'incoming_call_bridge.dart';
+
+/// بيانات المكالمة الجارية للعودة إليها بسلاسة عند تصغير شاشة المكالمة.
+class ActiveCallMetadata {
+  const ActiveCallMetadata({
+    required this.request,
+    required this.isBlindUser,
+    required this.peerName,
+  });
+
+  final HelpRequestModel request;
+  final bool isBlindUser;
+  final String peerName;
+}
 
 /// حالات الاتصال في جلسة المساعدة المرئية المباشرة.
 enum CallConnectionState {
@@ -95,6 +109,38 @@ class LiveHelpCallService {
   static const int defaultTokenFetchMaxRetries = 2;
   static const Duration defaultTokenRetryBackoff = Duration(milliseconds: 900);
 
+  /// إعدادات البث عالي الدقة (720p HD) للكفيف مع الحفاظ على وضوح الصورة وتقليل الضوضاء.
+  static const VideoDimensions hdVideoDimensions = VideoDimensions(
+    width: 1280,
+    height: 720,
+  );
+  static const int hdVideoFrameRate = 20;
+
+  static const VideoEncoderConfiguration blindHdVideoEncoderConfig =
+      VideoEncoderConfiguration(
+    dimensions: hdVideoDimensions,
+    frameRate: hdVideoFrameRate,
+    bitrate: standardBitrate,
+    degradationPreference: DegradationPreference.maintainQuality,
+    orientationMode: OrientationMode.orientationModeAdaptive,
+  );
+
+  static const CameraCapturerConfiguration blindHdCameraCapturerConfig =
+      CameraCapturerConfiguration(
+    cameraDirection: CameraDirection.cameraRear,
+    format: VideoFormat(
+      width: 1280,
+      height: 720,
+      fps: hdVideoFrameRate,
+    ),
+  );
+
+  static const VideoDenoiserOptions fastVideoDenoiserOptions =
+      VideoDenoiserOptions(
+    mode: VideoDenoiserMode.videoDenoiserAuto,
+    level: VideoDenoiserLevel.videoDenoiserLevelFast,
+  );
+
   /// ترتيب محاولات النقل: اتصال مباشر أولاً -> وسيط UDP -> وسيط TCP.
   static const List<CloudProxyType> _transportFallbackOrder = <CloudProxyType>[
     CloudProxyType.noneProxy,
@@ -127,8 +173,11 @@ class LiveHelpCallService {
       StreamController<bool>.broadcast();
   final StreamController<bool> _localPreviewReadyController =
       StreamController<bool>.broadcast();
+  final ValueNotifier<int> _uiRevision = ValueNotifier<int>(0);
 
   RtcEngine? _engine;
+  ActiveCallMetadata? _activeCallMetadata;
+  bool _isCallScreenVisible = false;
   Future<void>? _pendingEngineRelease;
   StreamSubscription<HelpRequestModel?>? _requestSub;
   StreamSubscription<DocumentSnapshot<Map<String, dynamic>>>? _torchSub;
@@ -180,6 +229,9 @@ class LiveHelpCallService {
   Stream<bool> get localPreviewReadyStream =>
       _localPreviewReadyController.stream;
 
+  /// إشعار خفيف يبث تغيّرات حالة المكالمة أو ظهور شاشة المكالمة للزر العائم العام.
+  ValueListenable<int> get uiRevision => _uiRevision;
+
   CallConnectionState get currentState => _currentState;
   CallFailureKind get lastFailureKind => _lastFailureKind;
   bool get isPermissionDenied =>
@@ -188,6 +240,44 @@ class LiveHelpCallService {
       isPermissionDenied && _permissionPermanentlyDenied;
   String? get lastErrorMessage => _lastErrorMessage;
   String? get lastTokenFetchError => _lastTokenFetchError;
+  String? get activeRequestId => _activeRequestId;
+  String? get activeChannelId => _activeChannelId;
+  String get peerDisplayName => _helperDisplayName;
+  bool get isBlindUser => _isBlindUser;
+  ActiveCallMetadata? get activeCallMetadata => _activeCallMetadata;
+  bool get isCallScreenVisible => _isCallScreenVisible;
+
+  /// هل توجد مكالمة Agora جارية أو قيد الاتصال حالياً؟
+  bool get hasActiveCall =>
+      !_isDisposed &&
+      !_isLeaving &&
+      (_currentState == CallConnectionState.waitingApproval ||
+          _currentState == CallConnectionState.connecting ||
+          _currentState == CallConnectionState.connected ||
+          _currentState == CallConnectionState.reconnecting);
+
+  /// هل يجب عرض الزر العائم «مكالمة عون جارية • اضغط للعودة» فوق التطبيق؟
+  bool get shouldShowFloatingReturnButton =>
+      hasActiveCall && !_isCallScreenVisible && _activeCallMetadata != null;
+
+  void _bumpUiRevision() {
+    if (!_isDisposed) {
+      _uiRevision.value++;
+    }
+  }
+
+  /// يوثّق بيانات المكالمة الجارية لتسهيل العودة إلى شاشتها بعد التصغير.
+  void registerActiveCallMetadata(ActiveCallMetadata metadata) {
+    _activeCallMetadata = metadata;
+    _bumpUiRevision();
+  }
+
+  /// يحدّث حالة ظهور شاشة المكالمة (مفتوحة أم مصغّرة في الخلفية).
+  void setCallScreenVisible(bool visible) {
+    if (_isCallScreenVisible == visible) return;
+    _isCallScreenVisible = visible;
+    _bumpUiRevision();
+  }
 
   /// مثيل محرك Agora النشط للقراءة فقط دون تسريب الحالة الداخلية القابلة للتعديل.
   RtcEngine? get engine => (_isDisposed || _isLeaving) ? null : _engine;
@@ -372,9 +462,15 @@ class LiveHelpCallService {
 
   void _emitState(CallConnectionState state) {
     _currentState = state;
+    if (state == CallConnectionState.disconnected ||
+        state == CallConnectionState.idle) {
+      _activeCallMetadata = null;
+      _isCallScreenVisible = false;
+    }
     if (!_isDisposed && !_connectionStateController.isClosed) {
       _connectionStateController.add(state);
     }
+    _bumpUiRevision();
   }
 
   void _cancelWatchdogs() {
@@ -578,31 +674,35 @@ class LiveHelpCallService {
 
   void _listenForHelperSessionEnd(String requestId) {
     _requestSub?.cancel();
-    _requestSub = _effectiveRepo.streamHelpRequest(requestId).listen(
-      (model) {
-        if (_isDisposed || _isLeaving || model == null) return;
-        if (model.status == HelpRequestStatus.ended ||
-            model.status == HelpRequestStatus.cancelled ||
-            model.status == HelpRequestStatus.timeout ||
-            model.status == HelpRequestStatus.declined) {
-          unawaited(
-            FcmCallNotificationService.instance
-                .syncHelpRequestStatusToNotificationBar(
-              requestId: model.requestId,
-              status: model.status,
-              peerName: _helperDisplayName,
-            ),
-          );
-          leaveCallInBackground(
-            updateFirestore: false,
-            announceEnded: true,
-          );
-        }
-      },
-      onError: (Object e) {
-        debugPrint('LiveHelpCallService helper request stream error: $e');
-      },
-    );
+    try {
+      _requestSub = _effectiveRepo.streamHelpRequest(requestId).listen(
+        (model) {
+          if (_isDisposed || _isLeaving || model == null) return;
+          if (model.status == HelpRequestStatus.ended ||
+              model.status == HelpRequestStatus.cancelled ||
+              model.status == HelpRequestStatus.timeout ||
+              model.status == HelpRequestStatus.declined) {
+            unawaited(
+              FcmCallNotificationService.instance
+                  .syncHelpRequestStatusToNotificationBar(
+                requestId: model.requestId,
+                status: model.status,
+                peerName: _helperDisplayName,
+              ),
+            );
+            leaveCallInBackground(
+              updateFirestore: false,
+              announceEnded: true,
+            );
+          }
+        },
+        onError: (Object e) {
+          debugPrint('LiveHelpCallService helper request stream error: $e');
+        },
+      );
+    } catch (e) {
+      debugPrint('LiveHelpCallService helper request stream skipped: $e');
+    }
   }
 
   Future<void> toggleMute(bool mute) async {
@@ -749,7 +849,10 @@ class LiveHelpCallService {
     final torchSub = _torchSub;
     _torchSub = null;
 
+    final releasedChannel = _activeChannelId;
     _engine = null;
+    _activeCallMetadata = null;
+    _isCallScreenVisible = false;
     _activeRequestId = null;
     _activeChannelId = null;
     _activeToken = '';
@@ -770,6 +873,10 @@ class LiveHelpCallService {
     _lastAgoraState = ConnectionStateType.connectionStateDisconnected;
     _isTorchOn = false;
     _isMuted = false;
+
+    if (releasedChannel != null && releasedChannel.isNotEmpty) {
+      IncomingCallBridge.instance.releaseCallNavigation(releasedChannel);
+    }
 
     if (stopAudioImmediately) {
       unawaited(_tts.stop());
@@ -903,6 +1010,9 @@ class LiveHelpCallService {
     if (!_localPreviewReadyController.isClosed) {
       _localPreviewReadyController.close();
     }
+    _activeCallMetadata = null;
+    _isCallScreenVisible = false;
+    _uiRevision.dispose();
   }
 
   // ---------------------------------------------------------------------------
@@ -913,96 +1023,104 @@ class LiveHelpCallService {
     _requestSub?.cancel();
     _emitState(CallConnectionState.waitingApproval);
 
-    _requestSub = _effectiveRepo.streamHelpRequest(requestId).listen(
-      (model) async {
-        if (_isDisposed || _isLeaving || model == null) return;
+    try {
+      _requestSub = _effectiveRepo.streamHelpRequest(requestId).listen(
+        (model) async {
+          if (_isDisposed || _isLeaving || model == null) return;
 
-        if (model.acceptedByName != null &&
-            model.acceptedByName!.trim().isNotEmpty) {
-          _helperDisplayName = model.acceptedByName!.trim();
-        }
-
-        if (model.status == HelpRequestStatus.pending ||
-            model.status == HelpRequestStatus.accepted) {
-          if (_currentState != CallConnectionState.waitingApproval) {
-            _emitState(CallConnectionState.waitingApproval);
+          if (model.acceptedByName != null &&
+              model.acceptedByName!.trim().isNotEmpty) {
+            _helperDisplayName = model.acceptedByName!.trim();
           }
-          return;
-        }
 
-        if ((model.status == HelpRequestStatus.blindApproved ||
-                model.status == HelpRequestStatus.connected) &&
-            !_blindMediaStarted) {
-          _blindMediaStarted = true;
-          final channel = model.agoraChannelId.isNotEmpty
-              ? model.agoraChannelId
-              : (_activeChannelId ?? '');
-          await _startBlindAgoraSession(
-            channelId: channel,
-            appId: _effectiveAppId,
-            requestId: requestId,
-            expectedEpoch: _sessionEpoch,
-          );
-          return;
-        }
+          if (model.status == HelpRequestStatus.pending ||
+              model.status == HelpRequestStatus.accepted) {
+            if (_currentState != CallConnectionState.waitingApproval) {
+              _emitState(CallConnectionState.waitingApproval);
+            }
+            return;
+          }
 
-        if (model.status == HelpRequestStatus.ended ||
-            model.status == HelpRequestStatus.cancelled ||
-            model.status == HelpRequestStatus.timeout ||
-            model.status == HelpRequestStatus.declined) {
-          unawaited(
-            FcmCallNotificationService.instance
-                .syncHelpRequestStatusToNotificationBar(
-              requestId: model.requestId,
-              status: model.status,
-              peerName: _helperDisplayName,
-            ),
-          );
-          leaveCallInBackground(
-            updateFirestore: false,
-            announceEnded: true,
-          );
-        }
-      },
-      onError: (Object e) {
-        debugPrint('LiveHelpCallService request stream error: $e');
-      },
-    );
+          if ((model.status == HelpRequestStatus.blindApproved ||
+                  model.status == HelpRequestStatus.connected) &&
+              !_blindMediaStarted) {
+            _blindMediaStarted = true;
+            final channel = model.agoraChannelId.isNotEmpty
+                ? model.agoraChannelId
+                : (_activeChannelId ?? '');
+            await _startBlindAgoraSession(
+              channelId: channel,
+              appId: _effectiveAppId,
+              requestId: requestId,
+              expectedEpoch: _sessionEpoch,
+            );
+            return;
+          }
+
+          if (model.status == HelpRequestStatus.ended ||
+              model.status == HelpRequestStatus.cancelled ||
+              model.status == HelpRequestStatus.timeout ||
+              model.status == HelpRequestStatus.declined) {
+            unawaited(
+              FcmCallNotificationService.instance
+                  .syncHelpRequestStatusToNotificationBar(
+                requestId: model.requestId,
+                status: model.status,
+                peerName: _helperDisplayName,
+              ),
+            );
+            leaveCallInBackground(
+              updateFirestore: false,
+              announceEnded: true,
+            );
+          }
+        },
+        onError: (Object e) {
+          debugPrint('LiveHelpCallService request stream error: $e');
+        },
+      );
+    } catch (e) {
+      debugPrint('LiveHelpCallService request stream skipped: $e');
+    }
 
     _listenForTorchSync(requestId);
   }
 
   void _listenForBlindSessionEndAndTorch(String requestId) {
     _requestSub?.cancel();
-    _requestSub = _effectiveRepo.streamHelpRequest(requestId).listen(
-      (model) {
-        if (_isDisposed || _isLeaving || model == null) return;
-        if (model.acceptedByName != null &&
-            model.acceptedByName!.trim().isNotEmpty) {
-          _helperDisplayName = model.acceptedByName!.trim();
-        }
-        if (model.status == HelpRequestStatus.ended ||
-            model.status == HelpRequestStatus.cancelled ||
-            model.status == HelpRequestStatus.timeout ||
-            model.status == HelpRequestStatus.declined) {
-          unawaited(
-            FcmCallNotificationService.instance
-                .syncHelpRequestStatusToNotificationBar(
-              requestId: model.requestId,
-              status: model.status,
-              peerName: _helperDisplayName,
-            ),
-          );
-          leaveCallInBackground(
-            updateFirestore: false,
-            announceEnded: true,
-          );
-        }
-      },
-      onError: (Object e) {
-        debugPrint('LiveHelpCallService blind session stream error: $e');
-      },
-    );
+    try {
+      _requestSub = _effectiveRepo.streamHelpRequest(requestId).listen(
+        (model) {
+          if (_isDisposed || _isLeaving || model == null) return;
+          if (model.acceptedByName != null &&
+              model.acceptedByName!.trim().isNotEmpty) {
+            _helperDisplayName = model.acceptedByName!.trim();
+          }
+          if (model.status == HelpRequestStatus.ended ||
+              model.status == HelpRequestStatus.cancelled ||
+              model.status == HelpRequestStatus.timeout ||
+              model.status == HelpRequestStatus.declined) {
+            unawaited(
+              FcmCallNotificationService.instance
+                  .syncHelpRequestStatusToNotificationBar(
+                requestId: model.requestId,
+                status: model.status,
+                peerName: _helperDisplayName,
+              ),
+            );
+            leaveCallInBackground(
+              updateFirestore: false,
+              announceEnded: true,
+            );
+          }
+        },
+        onError: (Object e) {
+          debugPrint('LiveHelpCallService blind session stream error: $e');
+        },
+      );
+    } catch (e) {
+      debugPrint('LiveHelpCallService blind session stream skipped: $e');
+    }
 
     _listenForTorchSync(requestId);
   }
@@ -1306,6 +1424,7 @@ class LiveHelpCallService {
         ChannelProfileType.channelProfileCommunication,
       );
       await engine.enableAudio();
+      await _configureSpeechAudioSafe(engine);
       final previewStarted = await _startLocalPreviewSafe(engine);
 
       if (_isDisposed || _isLeaving || expectedEpoch != _sessionEpoch) {
@@ -1343,15 +1462,37 @@ class LiveHelpCallService {
     }
   }
 
-  /// يفعّل الفيديو ويشغّل معاينة الكاميرا المحلية بأمان مع حماية كاملة بـ `try-catch`
-  /// حتى لا تنهار الاختبارات أو البيئات التي لا تتوفر فيها كاميرا فعلية.
+  /// يضبط ملف الصوت المحسّن للحديث الواضح مع مكبر الصوت وإلغاء الصدى.
+  Future<void> _configureSpeechAudioSafe(RtcEngine engine) async {
+    try {
+      await engine.setAudioProfile(
+        profile: AudioProfileType.audioProfileSpeechStandard,
+        scenario: AudioScenarioType.audioScenarioMeeting,
+      );
+    } catch (e) {
+      debugPrint('LiveHelpCallService.setAudioProfile skipped: $e');
+    }
+
+    try {
+      await engine.setDefaultAudioRouteToSpeakerphone(true);
+    } catch (e) {
+      debugPrint(
+        'LiveHelpCallService.setDefaultAudioRouteToSpeakerphone skipped: $e',
+      );
+    }
+
+    try {
+      await engine.setEnableSpeakerphone(true);
+    } catch (e) {
+      debugPrint('LiveHelpCallService.setEnableSpeakerphone skipped: $e');
+    }
+  }
+
+  /// يفعّل الفيديو بدقة 720p HD (مع الحفاظ على الجودة وتقليل الضوضاء) ويشغّل معاينة الكاميرا المحلية
+  /// بأمان مع حماية كاملة بـ `try-catch` حتى لا تنهار الاختبارات أو البيئات بدون كاميرا فعلية.
   Future<bool> _startLocalPreviewSafe(RtcEngine engine) async {
     try {
-      await engine.setCameraCapturerConfiguration(
-        const CameraCapturerConfiguration(
-          cameraDirection: CameraDirection.cameraRear,
-        ),
-      );
+      await engine.setCameraCapturerConfiguration(blindHdCameraCapturerConfig);
     } catch (e) {
       debugPrint(
         'LiveHelpCallService.setCameraCapturerConfiguration skipped: $e',
@@ -1363,6 +1504,23 @@ class LiveHelpCallService {
     } catch (e) {
       debugPrint('LiveHelpCallService.enableVideo failed: $e');
       return false;
+    }
+
+    try {
+      await engine.setVideoEncoderConfiguration(blindHdVideoEncoderConfig);
+    } catch (e) {
+      debugPrint(
+        'LiveHelpCallService.setVideoEncoderConfiguration skipped: $e',
+      );
+    }
+
+    try {
+      await engine.setVideoDenoiserOptions(
+        enabled: true,
+        options: fastVideoDenoiserOptions,
+      );
+    } catch (e) {
+      debugPrint('LiveHelpCallService.setVideoDenoiserOptions skipped: $e');
     }
 
     try {
@@ -1425,6 +1583,7 @@ class LiveHelpCallService {
         ChannelProfileType.channelProfileCommunication,
       );
       await engine.enableAudio();
+      await _configureSpeechAudioSafe(engine);
       await engine.enableVideo();
       await engine.enableLocalVideo(false);
 

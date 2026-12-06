@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -148,7 +149,12 @@ class FamilyHelpService extends ChangeNotifier {
   /// يتيح حقن خدمة مكالمة مخصصة أثناء اختبارات الوحدات والواجهات فقط.
   @visibleForTesting
   void setCallServiceForTesting(LiveHelpCallService? service) {
+    _detachCallServiceRevisionListener();
     _callService = service;
+    if (service != null) {
+      _attachCallServiceRevisionListener(service);
+    }
+    _activeCallUiRevision.value++;
   }
 
   Future<LocationAcquisitionResult> Function()? _locationAcquisitionOverride;
@@ -452,6 +458,11 @@ class FamilyHelpService extends ChangeNotifier {
   IncomingHelpCallAlert? _pendingIncomingCallAlert;
   final StreamController<IncomingHelpCallAlert> _incomingHelpCallsController =
       StreamController<IncomingHelpCallAlert>.broadcast();
+  final StreamController<HelpRequestModel> _incomingRequestUpdatesController =
+      StreamController<HelpRequestModel>.broadcast();
+  final ValueNotifier<int> _activeCallUiRevision = ValueNotifier<int>(0);
+  VoidCallback? _callServiceRevisionListener;
+  LiveHelpCallService? _observedCallService;
   Stream<List<HelpRequestModel>> Function(String familyId)?
       _incomingRequestsStreamOverride;
   DateTime Function()? _incomingNowProvider;
@@ -469,6 +480,68 @@ class FamilyHelpService extends ChangeNotifier {
   /// بث فوري لطلبات المساعدة الواردة على مستوى التطبيق بالكامل (مهما كانت الشاشة المفتوحة).
   Stream<IncomingHelpCallAlert> get incomingHelpCalls =>
       _incomingHelpCallsController.stream;
+
+  /// بث تحديثات حالة طلبات العون الواردة (إلغاء / انتهاء / قبول من مساعد آخر) لإغلاق التنبيه فوراً.
+  Stream<HelpRequestModel> get incomingRequestUpdates =>
+      _incomingRequestUpdatesController.stream;
+
+  /// مؤشر تفاعلي يبث تغيّرات المكالمة النشطة أو ظهور شاشتها لتحديث الزر العائم العام فوراً.
+  ValueListenable<int> get activeCallUiRevision => _activeCallUiRevision;
+
+  bool get isGlobalIncomingCallListenerActive =>
+      _globalIncomingRequestsSub != null;
+
+  bool get hasActiveCall => _callService?.hasActiveCall ?? false;
+
+  bool get shouldShowFloatingCallButton =>
+      _callService?.shouldShowFloatingReturnButton ?? false;
+
+  ActiveCallMetadata? get activeCallMetadata =>
+      _callService?.activeCallMetadata;
+
+  bool _uiRevisionBumpScheduled = false;
+
+  void _notifyActiveCallUiRevision() {
+    try {
+      final scheduler = SchedulerBinding.instance;
+      if (scheduler.schedulerPhase == SchedulerPhase.persistentCallbacks ||
+          scheduler.schedulerPhase == SchedulerPhase.midFrameMicrotasks) {
+        if (_uiRevisionBumpScheduled) return;
+        _uiRevisionBumpScheduled = true;
+        scheduler.addPostFrameCallback((_) {
+          _uiRevisionBumpScheduled = false;
+          _activeCallUiRevision.value++;
+        });
+        return;
+      }
+    } catch (_) {
+      // الاختبارات غير الرسومية بدون SchedulerBinding تُحدّث القيمة مباشرةً.
+    }
+    _activeCallUiRevision.value++;
+  }
+
+  void _attachCallServiceRevisionListener(LiveHelpCallService service) {
+    if (identical(_observedCallService, service)) return;
+    _detachCallServiceRevisionListener();
+    _observedCallService = service;
+    void listener() {
+      _notifyActiveCallUiRevision();
+    }
+    _callServiceRevisionListener = listener;
+    service.uiRevision.addListener(listener);
+  }
+
+  void _detachCallServiceRevisionListener() {
+    final prev = _observedCallService;
+    final listener = _callServiceRevisionListener;
+    _observedCallService = null;
+    _callServiceRevisionListener = null;
+    if (prev != null && listener != null) {
+      try {
+        prev.uiRevision.removeListener(listener);
+      } catch (_) {}
+    }
+  }
 
   /// هل نافذة استلام المكالمة [IncomingHelpRequestSheet] مفتوحة حالياً؟
   bool get isIncomingSheetOpen => _openIncomingSheetRequestId != null;
@@ -546,11 +619,42 @@ class FamilyHelpService extends ChangeNotifier {
     _pendingIncomingCallAlert = alert;
   }
 
-  /// يفعّل الاستماع العالمي اللحظي لطلبات المساعدة الواردة للعائلة النشطة.
+  /// يفعّل الاستماع العالمي اللحظي لطلبات المساعدة الواردة للعائلة النشطة عند توفر المستخدم.
   void startGlobalIncomingCallListener({bool force = false}) {
     final fid = _familyId?.trim();
-    if (_uid == null || fid == null || fid.isEmpty) return;
+    if (!_isAvailable || _uid == null || fid == null || fid.isEmpty) {
+      stopGlobalIncomingCallListener();
+      return;
+    }
     _subscribeToGlobalIncomingCalls(fid, force: force);
+  }
+
+  /// يفصل المستمع العالمي لطلبات العون الواردة بأمان (عند إطفاء «متاح للمساعدة» أو تسجيل الخروج).
+  void stopGlobalIncomingCallListener() {
+    _globalIncomingRequestsSub?.cancel();
+    _globalIncomingRequestsSub = null;
+    _incomingSubscribedFamilyId = null;
+    _pendingIncomingCallAlert = null;
+  }
+
+  /// يعالج تغيّر حالة المصادقة (تسجيل دخول جديد أو تسجيل خروج) لربط/فصل المستمع العالمي تلقائياً.
+  void handleAuthUserChanged(String? nextUid) {
+    final cleanUid = nextUid?.trim();
+    if (cleanUid == null || cleanUid.isEmpty) {
+      stopGlobalIncomingCallListener();
+      _membersSub?.cancel();
+      _membersSub = null;
+      _subscribedFamilyId = null;
+      _uid = null;
+      _handledIncomingRequestIds.clear();
+      notifyListeners();
+      return;
+    }
+    if (cleanUid != _uid) {
+      unawaited(load(uid: cleanUid));
+    } else if (_isAvailable && _familyId != null && _familyId!.isNotEmpty) {
+      startGlobalIncomingCallListener();
+    }
   }
 
   /// يتيح حقن بث الطلبات الواردة ومزوّد الوقت لاختبارات المستمع العالمي وإزالة التكرار.
@@ -585,7 +689,10 @@ class FamilyHelpService extends ChangeNotifier {
       _localMembers = List<FamilyMember>.from(localMembers);
     }
 
-    if (_uid != null && _familyId != null && _familyId!.isNotEmpty) {
+    if (_isAvailable &&
+        _uid != null &&
+        _familyId != null &&
+        _familyId!.isNotEmpty) {
       _subscribeToGlobalIncomingCalls(_familyId!, force: true);
     }
     notifyListeners();
@@ -626,7 +733,17 @@ class FamilyHelpService extends ChangeNotifier {
   }
 
   /// خدمة البث المباشر (كاميرا خلفية + صوت ثنائي الاتجاه عبر Agora).
-  LiveHelpCallService get callService => _callService ??= LiveHelpCallService();
+  LiveHelpCallService get callService {
+    final existing = _callService;
+    if (existing != null) {
+      _attachCallServiceRevisionListener(existing);
+      return existing;
+    }
+    final created = LiveHelpCallService();
+    _callService = created;
+    _attachCallServiceRevisionListener(created);
+    return created;
+  }
 
   bool get isLoading => _isLoading;
   String? get lastError => _lastError;
@@ -775,7 +892,10 @@ class FamilyHelpService extends ChangeNotifier {
   /// بحيث تستقبل شاشة فرد العائلة النداء الطارئ أينما كان داخل التطبيق.
   void _subscribeToGlobalIncomingCalls(String familyId, {bool force = false}) {
     final cleanFamilyId = familyId.trim();
-    if (_uid == null || cleanFamilyId.isEmpty) return;
+    if (!_isAvailable || _uid == null || cleanFamilyId.isEmpty) {
+      stopGlobalIncomingCallListener();
+      return;
+    }
     if (!force &&
         _incomingSubscribedFamilyId == cleanFamilyId &&
         _globalIncomingRequestsSub != null) {
@@ -805,17 +925,34 @@ class FamilyHelpService extends ChangeNotifier {
       ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
     _latestFamilyRequests = requests;
 
-    // إذا انتهى أو أُلغي طلب سبق فتحه/التعامل معه نُزيل إشعار الرنين فوراً.
+    final currentUid = _uid?.trim();
+    // إذا انتهى أو أُلغي طلب سبق فتحه/التعامل معه أو قبله مساعد آخر، نوقف الرنين ونحدّث التنبيه فوراً.
     for (final r in requests) {
-      if (_handledIncomingRequestIds.contains(r.requestId) &&
-          (r.status == HelpRequestStatus.cancelled ||
-              r.status == HelpRequestStatus.ended ||
-              r.status == HelpRequestStatus.timeout ||
-              r.status == HelpRequestStatus.declined)) {
+      final reqId = r.requestId.trim();
+      final isOpenOrHandled = reqId.isNotEmpty &&
+          (_openIncomingSheetRequestId == reqId ||
+              _handledIncomingRequestIds.contains(reqId));
+      if (isOpenOrHandled && !_incomingRequestUpdatesController.isClosed) {
+        _incomingRequestUpdatesController.add(r);
+      }
+
+      final isClosed = r.status == HelpRequestStatus.cancelled ||
+          r.status == HelpRequestStatus.ended ||
+          r.status == HelpRequestStatus.timeout ||
+          r.status == HelpRequestStatus.declined;
+      final acceptedByOther = (r.status == HelpRequestStatus.accepted ||
+              r.status == HelpRequestStatus.blindApproved ||
+              r.status == HelpRequestStatus.connected) &&
+          r.acceptedByUserId != null &&
+          r.acceptedByUserId!.trim().isNotEmpty &&
+          r.acceptedByUserId!.trim() != currentUid;
+
+      if (isOpenOrHandled && (isClosed || acceptedByOther)) {
         unawaited(
           FcmCallNotificationService.instance
               .dismissIncomingCallNotification(r.requestId),
         );
+        unawaited(IncomingCallBridge.instance.dismissIncomingCall(r.requestId));
       }
     }
 
@@ -944,9 +1081,13 @@ class FamilyHelpService extends ChangeNotifier {
   Future<void> setAvailability(bool available) async {
     _isAvailable = available;
     notifyListeners();
-    if (available && _familyId != null && _familyId!.isNotEmpty) {
-      _subscribeToGlobalIncomingCalls(_familyId!);
-      _evaluatePendingIncomingCalls(_latestFamilyRequests);
+    if (available) {
+      if (_familyId != null && _familyId!.isNotEmpty) {
+        _subscribeToGlobalIncomingCalls(_familyId!, force: true);
+        _evaluatePendingIncomingCalls(_latestFamilyRequests);
+      }
+    } else {
+      stopGlobalIncomingCallListener();
     }
     if (_uid == null) return;
     if (available) {
@@ -1657,11 +1798,21 @@ class FamilyHelpService extends ChangeNotifier {
           (callService.currentState == CallConnectionState.idle ||
               callService.currentState == CallConnectionState.disconnected ||
               callService.currentState == CallConnectionState.failed)) {
+        final helperName = (req.acceptedByName?.trim().isNotEmpty ?? false)
+            ? req.acceptedByName!.trim()
+            : 'فرد العائلة';
+        callService.registerActiveCallMetadata(
+          ActiveCallMetadata(
+            request: req,
+            isBlindUser: true,
+            peerName: helperName,
+          ),
+        );
         await callService.joinAsBlindUser(
           channelId: req.agoraChannelId,
           appId: ApiKeys.agoraAppId,
           requestId: req.requestId,
-          helperName: req.acceptedByName,
+          helperName: helperName,
         );
       }
     } catch (e) {
@@ -1676,23 +1827,90 @@ class FamilyHelpService extends ChangeNotifier {
     HelpRequestModel request, {
     String? callerName,
   }) async {
+    final resolvedName = (callerName != null && callerName.trim().isNotEmpty)
+        ? callerName.trim()
+        : 'أحد أفراد العائلة';
+    callService.registerActiveCallMetadata(
+      ActiveCallMetadata(
+        request: request,
+        isBlindUser: false,
+        peerName: resolvedName,
+      ),
+    );
     await callService.joinAsFamilyHelper(
       channelId: request.agoraChannelId,
       appId: ApiKeys.agoraAppId,
       requestId: request.requestId,
-      peerName: callerName,
+      peerName: resolvedName,
     );
   }
 
   /// إعادة محاولة بدء المكالمة المرئية للكفيف بعد الموافقة المسبقة على الكاميرا.
   Future<void> retryBlindLiveCall(HelpRequestModel request) async {
+    final helperName = (request.acceptedByName?.trim().isNotEmpty ?? false)
+        ? request.acceptedByName!.trim()
+        : 'فرد العائلة';
+    callService.registerActiveCallMetadata(
+      ActiveCallMetadata(
+        request: request,
+        isBlindUser: true,
+        peerName: helperName,
+      ),
+    );
     await callService.joinAsBlindUser(
       channelId: request.agoraChannelId,
       appId: ApiKeys.agoraAppId,
       requestId: request.requestId,
-      helperName: request.acceptedByName,
+      helperName: helperName,
       alreadyApproved: true,
     );
+  }
+
+  /// ينهي المكالمة الجارية فوراً بدون حجب الواجهة عند استدعاء الأمر الصوتي («انهي المكالمة»).
+  ///
+  /// يعيد `true` إذا كانت هناك مكالمة نشطة (أو طلب عون قيد الانتظار) وتم إنهاؤها، وإلا `false`.
+  Future<bool> endActiveCallByVoice() async {
+    final cs = _callService;
+    if (cs != null && cs.hasActiveCall) {
+      final meta = cs.activeCallMetadata;
+      final reqId = (meta?.request.requestId.trim().isNotEmpty ?? false)
+          ? meta!.request.requestId.trim()
+          : (cs.activeRequestId ?? _activeRequest?.requestId);
+      final isConnected = cs.currentState == CallConnectionState.connected;
+      final endStatus =
+          isConnected ? HelpRequestStatus.ended : HelpRequestStatus.cancelled;
+      final notifyCancelled = cs.isBlindUser && !isConnected;
+      final peerName = (meta?.peerName.trim().isNotEmpty ?? false)
+          ? meta!.peerName.trim()
+          : cs.peerDisplayName;
+
+      endLiveCallInBackground(
+        requestId: reqId,
+        status: endStatus,
+        notifyFamilyCancelled: notifyCancelled,
+        peerName: peerName,
+        stopAudioImmediately: false,
+      );
+      return true;
+    }
+
+    final activeReq = _activeRequest;
+    if (activeReq != null &&
+        (activeReq.status == HelpRequestStatus.pending ||
+            activeReq.status == HelpRequestStatus.accepted ||
+            activeReq.status == HelpRequestStatus.blindApproved ||
+            activeReq.status == HelpRequestStatus.connected)) {
+      endLiveCallInBackground(
+        requestId: activeReq.requestId,
+        status: HelpRequestStatus.cancelled,
+        notifyFamilyCancelled: true,
+        peerName: activeReq.acceptedByName,
+        stopAudioImmediately: false,
+      );
+      return true;
+    }
+
+    return false;
   }
 
   /// إنهاء المكالمة فوراً دون حجب واجهة المستخدم؛ يُنفَّذ تحرير Agora وتحديث Firestore بالخلفية.
@@ -1701,6 +1919,7 @@ class FamilyHelpService extends ChangeNotifier {
     HelpRequestStatus status = HelpRequestStatus.ended,
     bool notifyFamilyCancelled = false,
     String? peerName,
+    bool stopAudioImmediately = true,
   }) {
     final targetId = (requestId != null && requestId.trim().isNotEmpty)
         ? requestId.trim()
@@ -1740,7 +1959,7 @@ class FamilyHelpService extends ChangeNotifier {
         requestIdOverride: targetId,
         status: status,
         updateFirestore: true,
-        stopAudioImmediately: true,
+        stopAudioImmediately: stopAudioImmediately,
         announceEnded: false,
       );
     } else if (targetId != null && targetId.isNotEmpty) {

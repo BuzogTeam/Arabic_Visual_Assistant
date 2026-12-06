@@ -103,6 +103,18 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     final callService = _service.callService;
+    final helperName =
+        (widget.request.acceptedByName?.trim().isNotEmpty ?? false)
+            ? widget.request.acceptedByName!.trim()
+            : 'فرد العائلة';
+    callService.registerActiveCallMetadata(
+      ActiveCallMetadata(
+        request: widget.request,
+        isBlindUser: true,
+        peerName: helperName,
+      ),
+    );
+    callService.setCallScreenVisible(true);
     _connState = callService.currentState;
     _isFrontCamera = callService.isFrontCamera;
     _isLocalPreviewReady = callService.isLocalPreviewReady;
@@ -256,9 +268,19 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen>
     }
   }
 
+  /// يصغّر شاشة المكالمة ويعود للشاشة السابقة مع إبقاء اتصال Agora نشطاً بالكامل
+  /// وظهور الزر العائم «مكالمة عون جارية • اضغط للعودة» أعلى الشاشة.
+  void _minimizeCall() {
+    if (_ending || _popped) return;
+    _service.callService.setCallScreenVisible(false);
+    unawaited(TtsHapticService.instance.haptic(HapticKind.tap));
+    _safePop();
+  }
+
   void _endHelp() {
     if (_ending || _popped) return;
     _ending = true;
+    _service.callService.setCallScreenVisible(false);
     _cancelSubscriptions();
     _disposeLocalVideoController();
     final endStatus = _connState == CallConnectionState.connected
@@ -298,17 +320,8 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen>
     WidgetsBinding.instance.removeObserver(this);
     _cancelSubscriptions();
     _disposeLocalVideoController();
-    // تحرير موارد الكاميرا والصوت بالخلفية عند مغادرة شاشة المكالمة إذا لم تكن قد أُنهيت بعد.
-    if (!_ending) {
-      _ending = true;
-      _service.endLiveCallInBackground(
-        requestId: widget.request.requestId,
-        status: _connState == CallConnectionState.connected
-            ? HelpRequestStatus.ended
-            : HelpRequestStatus.cancelled,
-        peerName: widget.request.acceptedByName,
-      );
-    }
+    // مغادرة الشاشة أو تصغيرها لا تنهي المكالمة؛ فقط نخفي حالة ظهور الشاشة لإظهار الزر العائم.
+    _service.callService.setCallScreenVisible(false);
     super.dispose();
   }
 
@@ -736,7 +749,7 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen>
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
-          _endHelp();
+          _minimizeCall();
         }
       },
       child: Theme(
@@ -746,7 +759,11 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen>
           appBar: AppBar(
             backgroundColor: callScaffoldBg,
             title: const Text('المساعدة المباشرة'),
-            automaticallyImplyLeading: false,
+            leading: FamilyBackButton(
+              label: 'تصغير المكالمة والعودة',
+              hint: 'يبقي المكالمة جارية ويظهر زر العودة إليها',
+              onPressed: _minimizeCall,
+            ),
           ),
           body: SafeArea(
             child: Padding(

@@ -30,6 +30,9 @@ enum VoiceCommandIntent {
   // --- 1) أمر الإيقاف الفوري ذو الأولوية القصوى (يعمل من أي شاشة) ---
   interrupt,
 
+  // --- 1.5) إنهاء أو إلغاء المكالمة الجارية صوتياً (يعمل من أي شاشة) ---
+  endActiveCall,
+
   // --- 2) أوامر التنقل العام (تعمل من أي شاشة) ---
   navigateExplore,
   navigateAiAssistant,
@@ -216,6 +219,7 @@ class VoiceCommandRouter extends ChangeNotifier {
     Future<void> Function(AppThemePreference preference)? onThemeChange,
     VoiceNavigateHandler? onNavigate,
     VoiceBackHandler? onBack,
+    Future<bool> Function()? onEndActiveCall,
   })  : _onStopTts = onStopTts ?? (() => TtsHapticService.instance.stop()),
         _onSpeak = onSpeak ?? ((text) => TtsHapticService.instance.speak(text)),
         _onHaptic =
@@ -225,7 +229,8 @@ class VoiceCommandRouter extends ChangeNotifier {
         _onThemeChange = onThemeChange ??
             ((pref) => AppSettings.instance.setThemePreference(pref)),
         _onNavigate = onNavigate,
-        _onBack = onBack;
+        _onBack = onBack,
+        _onEndActiveCall = onEndActiveCall;
 
   static final VoiceCommandRouter instance = VoiceCommandRouter();
 
@@ -240,6 +245,7 @@ class VoiceCommandRouter extends ChangeNotifier {
 
   VoiceNavigateHandler? _onNavigate;
   VoiceBackHandler? _onBack;
+  Future<bool> Function()? _onEndActiveCall;
 
   final List<VoiceScreenContext> _scopes = <VoiceScreenContext>[];
 
@@ -256,6 +262,13 @@ class VoiceCommandRouter extends ChangeNotifier {
   }) {
     _onNavigate = onNavigate;
     _onBack = onBack;
+  }
+
+  /// ربط أوامر إنهاء المكالمة الجارية صوتياً من أي شاشة.
+  void configureCallActions({
+    required Future<bool> Function() onEndActiveCall,
+  }) {
+    _onEndActiveCall = onEndActiveCall;
   }
 
   // ---------------------------------------------------------------------------
@@ -586,6 +599,39 @@ class VoiceCommandRouter extends ChangeNotifier {
       'شارك مكاني',
       'موقعي',
     ],
+    // 1.5) إنهاء أو إلغاء المكالمة الجارية صوتياً (من أي شاشة)
+    VoiceCommandIntent.endActiveCall: <String>[
+      'انهي المكالمه',
+      'انهي المكالمة',
+      'أنهِ المكالمة',
+      'انه المكالمه',
+      'انهاء المكالمه',
+      'إنهاء المكالمة',
+      'اغلق المكالمه',
+      'اغلق المكالمة',
+      'أغلق المكالمة',
+      'الغي المكالمه',
+      'الغي المكالمة',
+      'ألغِ المكالمة',
+      'الغاء المكالمه',
+      'إلغاء المكالمة',
+      'اقفل المكالمه',
+      'اقفل المكالمة',
+      'قفل المكالمه',
+      'اقفل الخط',
+      'انهي الاتصال',
+      'اغلق الاتصال',
+      'الغي الاتصال',
+      'اقفل الاتصال',
+      'انهي البث',
+      'سكر المكالمه',
+      'افصل المكالمه',
+      'فصل المكالمه',
+      'وقف المكالمه',
+      'اوقف المكالمه',
+      'ايقاف المكالمه',
+    ],
+
     VoiceCommandIntent.familyCall: <String>[
       'اتصل بالعائله',
       'اتصل بالعائلة',
@@ -689,6 +735,7 @@ class VoiceCommandRouter extends ChangeNotifier {
   /// ترتيب الأولوية عند تساوي عدد الكلمات المطابقة.
   static const List<VoiceCommandIntent> _priorityOrder = <VoiceCommandIntent>[
     VoiceCommandIntent.interrupt,
+    VoiceCommandIntent.endActiveCall,
     VoiceCommandIntent.themeHighContrast,
     VoiceCommandIntent.themeDark,
     VoiceCommandIntent.themeLight,
@@ -768,6 +815,7 @@ class VoiceCommandRouter extends ChangeNotifier {
     if (intent == null) return VoiceCommandCategory.unknown;
     switch (intent) {
       case VoiceCommandIntent.interrupt:
+      case VoiceCommandIntent.endActiveCall:
         return VoiceCommandCategory.interrupt;
       case VoiceCommandIntent.navigateExplore:
       case VoiceCommandIntent.navigateAiAssistant:
@@ -883,6 +931,36 @@ class VoiceCommandRouter extends ChangeNotifier {
         intent: intent,
         category: category,
         handled: true,
+      );
+    }
+
+    // 1.5) إنهاء أو إلغاء المكالمة الجارية صوتياً من أي شاشة (مفتوحة أو مصغّرة).
+    if (intent == VoiceCommandIntent.endActiveCall) {
+      await _onStopTts();
+      final ended = await (_onEndActiveCall?.call() ?? Future.value(false));
+      if (ended) {
+        const msg = 'تم إنهاء المكالمة';
+        unawaited(_onHaptic(HapticKind.tap));
+        await _onSpeak(msg);
+        return VoiceRouteResult(
+          rawInput: rawInput,
+          normalizedInput: normalized,
+          intent: intent,
+          category: category,
+          handled: true,
+          feedbackMessage: msg,
+        );
+      }
+      const msg = 'لا توجد مكالمة جارية حالياً.';
+      unawaited(_onHaptic(HapticKind.warning));
+      await _onSpeak(msg);
+      return VoiceRouteResult(
+        rawInput: rawInput,
+        normalizedInput: normalized,
+        intent: intent,
+        category: category,
+        handled: true,
+        feedbackMessage: msg,
       );
     }
 

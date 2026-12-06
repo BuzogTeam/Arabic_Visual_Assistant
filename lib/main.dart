@@ -19,6 +19,7 @@ import 'features/family/data/family_formatters.dart';
 import 'features/family/data/family_remote_repository.dart';
 import 'features/family/data/services/fcm_call_notification_service.dart';
 import 'features/family/data/services/incoming_call_bridge.dart';
+import 'features/family/presentation/blind_active_call_screen.dart';
 import 'features/family/presentation/family_circle_screen.dart';
 import 'features/family/presentation/family_helper_dashboard_screen.dart';
 import 'features/family/presentation/helper_live_video_screen.dart';
@@ -92,7 +93,9 @@ Future<void> _pushHelperLiveCallScreen({
       ),
     );
   } finally {
-    IncomingCallBridge.instance.releaseCallNavigation(channel);
+    if (!FamilyHelpService.instance.hasActiveCall) {
+      IncomingCallBridge.instance.releaseCallNavigation(channel);
+    }
   }
 }
 
@@ -572,6 +575,39 @@ class ShiraaApp extends StatefulWidget {
   static final GlobalKey<NavigatorState> navigatorKey =
       GlobalKey<NavigatorState>();
 
+  /// مفتاح الزر العائم للعودة إلى المكالمة الجارية عند تصغيرها.
+  static const Key floatingActiveCallButtonKey = ValueKey<String>(
+    'floating_active_call_return_button',
+  );
+
+  /// يعيد المستخدم مباشرة إلى شاشة المكالمة الجارية (الكفيف أو فرد العائلة) دون قطع Agora.
+  static Future<bool> returnToActiveCall() async {
+    final family = FamilyHelpService.instance;
+    final meta = family.activeCallMetadata;
+    if (!family.hasActiveCall || meta == null) {
+      return false;
+    }
+    if (family.callService.isCallScreenVisible) {
+      return false;
+    }
+    final nav = navigatorKey.currentState;
+    if (nav == null) return false;
+
+    unawaited(TtsHapticService.instance.haptic(HapticKind.tap));
+    final Widget screen = meta.isBlindUser
+        ? BlindActiveCallScreen(request: meta.request)
+        : HelperLiveVideoScreen(
+            request: meta.request,
+            blindUserName: meta.peerName,
+          );
+    unawaited(
+      nav.push(
+        MaterialPageRoute<void>(builder: (_) => screen),
+      ),
+    );
+    return true;
+  }
+
   /// حارس دورة حياة التطبيق الشامل: يوقف النطق (TTS) والميكروفون (STT) والتنبيهات
   /// غير الطارئة فوراً عند تصغير التطبيق للخلفية مع استثناء مكالمات الطوارئ النشطة ورنينها.
   static void handleAppLifecycleChange(AppLifecycleState state) {
@@ -604,6 +640,7 @@ class ShiraaApp extends StatefulWidget {
 class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
   final AppSettings _settings = AppSettings.instance;
   StreamSubscription<IncomingHelpCallAlert>? _globalIncomingCallSub;
+  StreamSubscription<User?>? _authStateSub;
 
   @override
   void initState() {
@@ -613,6 +650,7 @@ class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
     _syncSystemBars();
     _configureGlobalVoiceNavigation();
     _attachGlobalIncomingCallListener();
+    _attachAuthStateListener();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkDeepLink(
           WidgetsBinding.instance.platformDispatcher.defaultRouteName);
@@ -622,6 +660,23 @@ class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
         unawaited(_presentGlobalIncomingCall(pendingAlert));
       }
     });
+  }
+
+  void _attachAuthStateListener() {
+    _authStateSub?.cancel();
+    try {
+      if (Firebase.apps.isEmpty) return;
+      _authStateSub = FirebaseAuth.instance.authStateChanges().listen(
+        (User? user) {
+          FamilyHelpService.instance.handleAuthUserChanged(user?.uid);
+        },
+        onError: (Object e) {
+          debugPrint('Auth state listener error: $e');
+        },
+      );
+    } catch (e) {
+      debugPrint('Auth state listener skipped: $e');
+    }
   }
 
   void _attachGlobalIncomingCallListener() {
@@ -730,6 +785,9 @@ class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
         return await nav.maybePop();
       },
     );
+    VoiceCommandRouter.instance.configureCallActions(
+      onEndActiveCall: FamilyHelpService.instance.endActiveCallByVoice,
+    );
   }
 
   void _syncSystemBars() {
@@ -745,6 +803,8 @@ class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
 
   @override
   void dispose() {
+    _authStateSub?.cancel();
+    _authStateSub = null;
     _globalIncomingCallSub?.cancel();
     _globalIncomingCallSub = null;
     _settings.removeListener(_syncSystemBars);
@@ -814,10 +874,177 @@ class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
               GlobalWidgetsLocalizations.delegate,
               GlobalCupertinoLocalizations.delegate,
             ],
+            builder: (context, child) {
+              return Stack(
+                children: [
+                  child ?? const SizedBox.shrink(),
+                  const _FloatingActiveCallOverlay(),
+                ],
+              );
+            },
             home: widget.showSplash ? const SplashScreen() : const HomeScreen(),
           ),
         );
       },
+    );
+  }
+}
+
+/// طبقة الزر العائم للعودة إلى مكالمة العون الجارية عند تصغيرها.
+///
+/// تظهر في أعلى الشاشة أسفل `SafeArea` حتى لا تتداخل مع شريط الميكروفون السفلي،
+/// وتختفي تلقائياً عند العودة إلى شاشة المكالمة أو عند انتهائها.
+class _FloatingActiveCallOverlay extends StatelessWidget {
+  const _FloatingActiveCallOverlay();
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<int>(
+      valueListenable: FamilyHelpService.instance.activeCallUiRevision,
+      builder: (context, _, __) {
+        if (!FamilyHelpService.instance.shouldShowFloatingCallButton) {
+          return const SizedBox.shrink();
+        }
+        return const Positioned(
+          top: 0,
+          left: 16,
+          right: 16,
+          child: SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: _FloatingActiveCallPill(),
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+class _FloatingActiveCallPill extends StatefulWidget {
+  const _FloatingActiveCallPill();
+
+  @override
+  State<_FloatingActiveCallPill> createState() =>
+      _FloatingActiveCallPillState();
+}
+
+class _FloatingActiveCallPillState extends State<_FloatingActiveCallPill>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulseController;
+
+  @override
+  void initState() {
+    super.initState();
+    _pulseController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1100),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _pulseController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final extras = BasiraThemeExtras.of(context);
+    final bgColor = extras.success;
+    final fgColor = extras.onSuccess;
+    final borderColor = extras.isHighContrast
+        ? BasiraBrandColors.pureWhite
+        : fgColor.withValues(alpha: 0.25);
+    final borderWidth = extras.isHighContrast ? 2.5 : 1.2;
+
+    return Semantics(
+      key: ShiraaApp.floatingActiveCallButtonKey,
+      button: true,
+      liveRegion: true,
+      label: 'مكالمة عون جارية، اضغط للعودة إلى المكالمة',
+      excludeSemantics: true,
+      onTap: () => unawaited(ShiraaApp.returnToActiveCall()),
+      child: Material(
+        color: bgColor,
+        elevation: extras.isHighContrast ? 0 : 8,
+        shadowColor: Colors.black.withValues(alpha: 0.35),
+        shape: StadiumBorder(
+          side: BorderSide(color: borderColor, width: borderWidth),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => unawaited(ShiraaApp.returnToActiveCall()),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 52),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+              child: Row(
+                children: [
+                  AnimatedBuilder(
+                    animation: _pulseController,
+                    builder: (context, _) {
+                      final scale = 0.85 + (_pulseController.value * 0.35);
+                      final opacity = 0.45 + (_pulseController.value * 0.55);
+                      return SizedBox(
+                        width: 18,
+                        height: 18,
+                        child: Center(
+                          child: Stack(
+                            alignment: Alignment.center,
+                            children: [
+                              Transform.scale(
+                                scale: scale,
+                                child: Container(
+                                  width: 16,
+                                  height: 16,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: fgColor.withValues(
+                                      alpha: 0.30 * opacity,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                width: 9,
+                                height: 9,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: fgColor,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                  const SizedBox(width: 10),
+                  Icon(Icons.call_rounded, color: fgColor, size: 22),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      'مكالمة عون جارية • اضغط للعودة',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: fgColor,
+                        fontWeight: FontWeight.w800,
+                        fontSize: 15,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Icon(Icons.open_in_full_rounded, color: fgColor, size: 18),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

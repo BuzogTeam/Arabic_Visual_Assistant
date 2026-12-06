@@ -65,7 +65,10 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen>
     _controllerRemoteUid = remoteUid;
     _remoteVideoController = VideoViewController.remote(
       rtcEngine: engine,
-      canvas: VideoCanvas(uid: remoteUid),
+      canvas: VideoCanvas(
+        uid: remoteUid,
+        renderMode: RenderModeType.renderModeFit,
+      ),
       connection: RtcConnection(
         channelId: widget.request.agoraChannelId,
       ),
@@ -78,6 +81,14 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     final callService = _service.callService;
+    callService.registerActiveCallMetadata(
+      ActiveCallMetadata(
+        request: widget.request,
+        isBlindUser: false,
+        peerName: widget.blindUserName,
+      ),
+    );
+    callService.setCallScreenVisible(true);
     _connState = callService.currentState;
     _isMuted = callService.isMuted;
     _isTorchOn = callService.isTorchOn;
@@ -173,9 +184,18 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen>
     }
   }
 
+  /// يصغّر شاشة المكالمة ويعود للخلف مع إبقاء مكالمة Agora جارية وإظهار الزر العائم للعودة.
+  void _minimizeCall() {
+    if (_ending || _popped) return;
+    _service.callService.setCallScreenVisible(false);
+    unawaited(_tts.haptic(HapticKind.tap));
+    _safePop();
+  }
+
   void _endCall() {
     if (_ending || _popped) return;
     _ending = true;
+    _service.callService.setCallScreenVisible(false);
     _connSub?.cancel();
     _connSub = null;
 
@@ -186,6 +206,9 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen>
       IncomingCallBridge.instance.dismissIncomingCall(
         widget.request.requestId,
       ),
+    );
+    IncomingCallBridge.instance.releaseCallNavigation(
+      widget.request.agoraChannelId,
     );
     _safePop();
 
@@ -204,16 +227,11 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen>
     _connSub = null;
     _remoteVideoController?.dispose();
     _remoteVideoController = null;
-    IncomingCallBridge.instance.releaseCallNavigation(
-      widget.request.agoraChannelId,
-    );
-    // تحرير موارد الكاميرا والصوت بالخلفية عند مغادرة شاشة المكالمة إذا لم تكن قد أُنهيت بعد.
-    if (!_ending) {
-      _ending = true;
-      _service.endLiveCallInBackground(
-        requestId: widget.request.requestId,
-        status: HelpRequestStatus.ended,
-        peerName: widget.blindUserName,
+    // مغادرة شاشة المكالمة بالرجوع تُبقي الاتصال نشطاً وتُظهر الزر العائم للعودة.
+    _service.callService.setCallScreenVisible(false);
+    if (!_service.hasActiveCall) {
+      IncomingCallBridge.instance.releaseCallNavigation(
+        widget.request.agoraChannelId,
       );
     }
     super.dispose();
@@ -233,18 +251,23 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen>
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) {
-          _endCall();
+          _minimizeCall();
         }
       },
       child: Scaffold(
-        backgroundColor: theme.scaffoldBackgroundColor,
+        backgroundColor: hasVideo
+            ? const Color(0xFF06111D)
+            : theme.scaffoldBackgroundColor,
         body: Stack(
           fit: StackFit.expand,
           children: [
-            // عرض فيديو كاميرا الكفيف بملء الشاشة أو حالة التحميل/الخطأ
+            // عرض فيديو كاميرا الكفيف بدقة عالية وتناسب أصلي دون مطّ أو قصّ
             if (hasVideo)
-              AgoraVideoView(
-                controller: _getOrCreateVideoController(engine, remoteUid),
+              ColoredBox(
+                color: const Color(0xFF06111D),
+                child: AgoraVideoView(
+                  controller: _getOrCreateVideoController(engine, remoteUid),
+                ),
               )
             else
               SafeArea(
@@ -283,7 +306,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen>
                 ),
               ),
 
-            // شريط علوي هادئ لحالة الاتصال
+            // شريط علوي هادئ لحالة الاتصال مع زر تصغير/رجوع يُبقي المكالمة نشطة
             Positioned(
               top: 0,
               left: 0,
@@ -292,8 +315,8 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen>
                 child: Container(
                   margin: const EdgeInsets.all(12),
                   padding: const EdgeInsets.symmetric(
-                    horizontal: 16,
-                    vertical: 10,
+                    horizontal: 10,
+                    vertical: 8,
                   ),
                   decoration: BoxDecoration(
                     color: scheme.surface.withValues(alpha: 0.90),
@@ -305,6 +328,12 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen>
                   ),
                   child: Row(
                     children: [
+                      FamilyBackButton(
+                        label: 'تصغير المكالمة والعودة',
+                        hint: 'يبقي المكالمة جارية ويظهر زر العودة إليها',
+                        onPressed: _minimizeCall,
+                      ),
+                      const SizedBox(width: 4),
                       Expanded(
                         child: Text(
                           'مساعدة ${widget.blindUserName}',
