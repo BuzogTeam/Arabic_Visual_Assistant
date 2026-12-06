@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
@@ -51,6 +52,189 @@ class _PendingIncomingCall {
 String? _pendingHelpRequestId;
 _PendingIncomingCall? _pendingIncomingCall;
 final Set<String> _activeNotificationRequestIds = <String>{};
+Future<void>? _cloudBootstrapInFlight;
+StreamSubscription<User?>? _globalAuthStateSub;
+
+void _ensureGlobalAuthStateListenerAttached() {
+  if (_globalAuthStateSub != null) return;
+  try {
+    if (Firebase.apps.isEmpty) return;
+    _globalAuthStateSub = FirebaseAuth.instance.authStateChanges().listen(
+      (User? user) {
+        FamilyHelpService.instance.handleAuthUserChanged(user?.uid);
+      },
+      onError: (Object e) {
+        debugPrint('Global auth state listener error: $e');
+      },
+    );
+  } catch (e) {
+    debugPrint('Global auth state listener skipped: $e');
+  }
+}
+
+/// تهيئة الخدمات السحابية بالكامل في الخلفية دون حجب `runApp` أو شاشة البداية أو الوضع غير المتصل.
+///
+/// تعمل بأمان كامل في وضع الطيران / انقطاع الإنترنت مع مهل قصيرة وحماية شاملة بـ `try-catch`،
+/// وتُفعّل التخزين المحلي المؤقت لـ Firestore (`persistenceEnabled: true`) للتعافي التلقائي فور عودة الشبكة.
+Future<void> initializeCloudServicesInBackground({
+  Future<void> Function()? firebaseInitializer,
+  Future<void> Function()? firestorePersistenceConfigurer,
+  Future<void> Function()? backgroundMessageRegistrar,
+  Future<String?> Function()? authUidResolver,
+  Future<void> Function(String? uid)? fcmInitializer,
+  Future<void> Function(String? uid)? familyCloudSyncer,
+  Future<void> Function()? pushServerWarmer,
+}) {
+  final inFlight = _cloudBootstrapInFlight;
+  if (inFlight != null &&
+      firebaseInitializer == null &&
+      authUidResolver == null &&
+      fcmInitializer == null &&
+      familyCloudSyncer == null) {
+    return inFlight;
+  }
+
+  final future = _runCloudBootstrap(
+    firebaseInitializer: firebaseInitializer,
+    firestorePersistenceConfigurer: firestorePersistenceConfigurer,
+    backgroundMessageRegistrar: backgroundMessageRegistrar,
+    authUidResolver: authUidResolver,
+    fcmInitializer: fcmInitializer,
+    familyCloudSyncer: familyCloudSyncer,
+    pushServerWarmer: pushServerWarmer,
+  );
+
+  if (firebaseInitializer == null &&
+      authUidResolver == null &&
+      fcmInitializer == null &&
+      familyCloudSyncer == null) {
+    _cloudBootstrapInFlight = future.whenComplete(() {
+      if (identical(_cloudBootstrapInFlight, future)) {
+        _cloudBootstrapInFlight = null;
+      }
+    });
+    return _cloudBootstrapInFlight!;
+  }
+  return future;
+}
+
+Future<void> _runCloudBootstrap({
+  Future<void> Function()? firebaseInitializer,
+  Future<void> Function()? firestorePersistenceConfigurer,
+  Future<void> Function()? backgroundMessageRegistrar,
+  Future<String?> Function()? authUidResolver,
+  Future<void> Function(String? uid)? fcmInitializer,
+  Future<void> Function(String? uid)? familyCloudSyncer,
+  Future<void> Function()? pushServerWarmer,
+}) async {
+  String? uid;
+  var firebaseReady = false;
+
+  try {
+    if (firebaseInitializer != null) {
+      await firebaseInitializer().timeout(const Duration(seconds: 6));
+      firebaseReady = true;
+    } else {
+      if (Firebase.apps.isEmpty) {
+        await Firebase.initializeApp(
+          options: DefaultFirebaseOptions.currentPlatform,
+        ).timeout(const Duration(seconds: 6));
+      }
+      firebaseReady = Firebase.apps.isNotEmpty;
+    }
+  } catch (e) {
+    debugPrint('[OfflineSafe] Firebase.initializeApp skipped: $e');
+  }
+
+  if (firebaseReady) {
+    try {
+      if (firestorePersistenceConfigurer != null) {
+        await firestorePersistenceConfigurer();
+      } else {
+        FirebaseFirestore.instance.settings = const Settings(
+          persistenceEnabled: true,
+        );
+      }
+    } catch (e) {
+      debugPrint('[OfflineSafe] Firestore persistence setup skipped: $e');
+    }
+
+    try {
+      if (backgroundMessageRegistrar != null) {
+        await backgroundMessageRegistrar();
+      } else {
+        FirebaseMessaging.onBackgroundMessage(
+          firebaseMessagingBackgroundHandler,
+        );
+      }
+    } catch (e) {
+      debugPrint('[OfflineSafe] FCM background handler registration skipped: $e');
+    }
+
+    if (authUidResolver == null) {
+      _ensureGlobalAuthStateListenerAttached();
+    }
+
+    try {
+      if (authUidResolver != null) {
+        uid = await authUidResolver().timeout(const Duration(seconds: 8));
+      } else {
+        // نستخدم المستخدم المخزّن محلياً أولاً (فوري بدون إنترنت) ثم نحاول التسجيل المجهول بمهلة قصيرة.
+        final cachedUid = FirebaseAuth.instance.currentUser?.uid.trim();
+        if (cachedUid != null && cachedUid.isNotEmpty) {
+          uid = cachedUid;
+        } else {
+          final cred = await FirebaseAuth.instance
+              .signInAnonymously()
+              .timeout(const Duration(seconds: 8));
+          uid = cred.user?.uid;
+        }
+      }
+      debugPrint('Firebase Auth (background): uid=$uid');
+    } catch (e) {
+      debugPrint('[OfflineSafe] Anonymous auth skipped (likely offline): $e');
+    }
+  }
+
+  try {
+    if (fcmInitializer != null) {
+      await fcmInitializer(uid).timeout(const Duration(seconds: 8));
+    } else {
+      await FcmCallNotificationService.instance
+          .initialize(uid: uid)
+          .timeout(const Duration(seconds: 8));
+    }
+  } catch (e) {
+    debugPrint('[OfflineSafe] FcmCallNotificationService init skipped: $e');
+  }
+
+  try {
+    if (familyCloudSyncer != null) {
+      await familyCloudSyncer(uid).timeout(const Duration(seconds: 10));
+    } else if (uid != null && uid.trim().isNotEmpty) {
+      await FamilyHelpService.instance
+          .syncWithCloud(uid: uid)
+          .timeout(const Duration(seconds: 10));
+      FamilyHelpService.instance.startGlobalIncomingCallListener();
+    }
+  } catch (e) {
+    debugPrint('[OfflineSafe] FamilyHelpService cloud sync skipped: $e');
+  }
+
+  try {
+    if (pushServerWarmer != null) {
+      await pushServerWarmer().timeout(const Duration(seconds: 10));
+    } else {
+      unawaited(
+        FamilyRemoteRepository.instance.warmUpPushServer(
+          timeout: const Duration(seconds: 10),
+        ),
+      );
+    }
+  } catch (e) {
+    debugPrint('[OfflineSafe] Push server warm-up skipped: $e');
+  }
+}
 
 HelpRequestModel _buildDirectHelpRequest({
   required String channelName,
@@ -470,63 +654,54 @@ Future<void> _openHelpRequestFromNotification(String? requestId) async {
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
-  await SystemChrome.setPreferredOrientations(const [
-    DeviceOrientation.portraitUp,
-    DeviceOrientation.portraitDown,
-  ]);
+  unawaited(
+    SystemChrome.setPreferredOrientations(const [
+      DeviceOrientation.portraitUp,
+      DeviceOrientation.portraitDown,
+    ]),
+  );
 
   // ---------------------------------------------------------------------------
-  // Firebase Core + تسجيل دخول مجهول + تسجيل معالج FCM للخلفية والإغلاق التام
+  // إقلاع محلي فوري (صفر شبكة) قبل runApp لضمان الفتح السريع ≤ 800ms حتى دون إنترنت
   // ---------------------------------------------------------------------------
-  String? uid;
   try {
-    await Firebase.initializeApp(
-      options: DefaultFirebaseOptions.currentPlatform,
-    );
-    FirebaseMessaging.onBackgroundMessage(firebaseMessagingBackgroundHandler);
-    final cred = await FirebaseAuth.instance.signInAnonymously();
-    uid = cred.user?.uid;
-    debugPrint('Firebase Auth: uid=$uid');
+    await AppSettings.instance
+        .load()
+        .timeout(const Duration(milliseconds: 500));
   } catch (e) {
-    debugPrint('Firebase init / anonymous auth skipped: $e');
+    debugPrint('[OfflineSafe] AppSettings.load skipped: $e');
+  }
+  SystemChrome.setSystemUIOverlayStyle(
+    AppTheme.systemUiOverlayStyle(AppSettings.instance.themePreference),
+  );
+  try {
+    await FamilyHelpService.instance
+        .loadLocalOnly()
+        .timeout(const Duration(milliseconds: 500));
+  } catch (e) {
+    debugPrint('[OfflineSafe] FamilyHelpService.loadLocalOnly skipped: $e');
   }
 
-  // ---------------------------------------------------------------------------
-  // FCM + إشعارات المكالمات المحلية (طلب الإذن، حفظ fcmToken، وحالات شريط الإشعارات)
-  // ---------------------------------------------------------------------------
+  // تسجيل مستمعات الإشعارات وجسر المكالمات المحلية بدون أي انتظار شبكي.
   FcmCallNotificationService.instance.foregroundPayloads.listen((payload) {
     unawaited(_handleForegroundFcmPayload(payload));
   });
   FcmCallNotificationService.instance.interactions.listen((interaction) {
     unawaited(_handleFcmCallInteraction(interaction));
   });
-  try {
-    await FcmCallNotificationService.instance.initialize(uid: uid);
-  } catch (e) {
-    debugPrint('FcmCallNotificationService init skipped: $e');
-  }
-
-  // ---------------------------------------------------------------------------
-  // تهيئة الخدمات (ترتيب التهيئة مهم: الإعدادات أولاً)
-  // ---------------------------------------------------------------------------
-  await AppSettings.instance.load();
-  SystemChrome.setSystemUIOverlayStyle(
-    AppTheme.systemUiOverlayStyle(AppSettings.instance.themePreference),
-  );
-  await TtsHapticService.instance.init();
-  await FamilyHelpService.instance.load(uid: uid);
-  FamilyHelpService.instance.startGlobalIncomingCallListener();
-  // إيقاظ خفيف غير حاجب لخادم Render المجاني قبل حدوث أي نداء استغاثة طارئ.
-  unawaited(FamilyRemoteRepository.instance.warmUpPushServer());
-  await EdgeVisionService.instance.init();
-
-  // الاشتراك في أحداث شاشة المكالمة الواردة الأصلية قبل تهيئة الجسر لضمان عدم ضياع أي حدث.
   IncomingCallBridge.instance.events.listen((event) {
     unawaited(_handleNativeIncomingCallEvent(event));
   });
   IncomingCallBridge.instance.init();
 
   runApp(const ShiraaApp());
+
+  // ---------------------------------------------------------------------------
+  // التهيئة المحلية غير الحاجبة (TTS + Edge AI YOLO11n) والخدمات السحابية بالخلفية
+  // ---------------------------------------------------------------------------
+  unawaited(TtsHapticService.instance.init());
+  unawaited(EdgeVisionService.instance.init());
+  unawaited(initializeCloudServicesInBackground());
 
   // بعد استقرار الإطار الأول: فحص المكالمات النشطة/المعلقة عند الإغلاق التام (Cold Start).
   WidgetsBinding.instance.addPostFrameCallback((_) async {
@@ -799,6 +974,11 @@ class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     ShiraaApp.handleAppLifecycleChange(state);
+    if (state == AppLifecycleState.resumed &&
+        !FamilyHelpService.instance.isCloudReady &&
+        Firebase.apps.isNotEmpty) {
+      unawaited(initializeCloudServicesInBackground());
+    }
   }
 
   @override

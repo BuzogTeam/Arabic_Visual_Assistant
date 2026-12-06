@@ -97,19 +97,40 @@ class FamilyRemoteRepository {
   // تسجيل المستخدم وحالة التوفر
   // -------------------------------------------------------------------------
 
+  static const Duration _cloudReadTimeout = Duration(seconds: 6);
+
   /// تسجيل / تحديث بيانات المستخدم في `users/{uid}` دون الكتابة فوق `role`
-  /// و `isAvailable` إذا كانا محفوظين مسبقاً في Firestore (إلا عند [forceRole]).
+  /// و `isAvailable` و `activeFamilyId` إذا كانت محفوظة مسبقاً في Firestore (إلا عند [forceRole]).
   Future<void> registerUser({
     required String uid,
     String? displayName,
     required UserRole role,
+    String? roleOverride,
+    String? activeFamilyId,
+    bool? isAvailable,
+    String? linkedFamilyName,
     bool forceRole = false,
   }) async {
     final docRef = _db.collection('users').doc(uid);
-    final existing = await docRef.get();
+    final effectiveRole = (roleOverride != null && roleOverride.trim().isNotEmpty)
+        ? roleOverride.trim()
+        : (role == UserRole.family ? 'family_helper' : role.name);
+    final cleanFamilyId = activeFamilyId?.trim() ?? '';
+    final cleanLinkedName = linkedFamilyName?.trim() ?? '';
 
-    if (existing.exists && existing.data() != null) {
+    DocumentSnapshot<Map<String, dynamic>>? existing;
+    try {
+      existing = await docRef.get().timeout(_cloudReadTimeout);
+    } catch (e) {
+      debugPrint('registerUser existing read skipped (offline/timeout): $e');
+    }
+
+    if (existing != null && existing.exists && existing.data() != null) {
       final data = existing.data()!;
+      final existingRole = (data['role'] as String?)?.trim() ?? '';
+      final existingFamily = (data['activeFamilyId'] as String?)?.trim() ??
+          (data['familyId'] as String?)?.trim() ??
+          '';
       final updates = <String, dynamic>{
         'uid': uid,
         'status': 'active',
@@ -118,29 +139,97 @@ class FamilyRemoteRepository {
       if (displayName != null && displayName.trim().isNotEmpty) {
         updates['displayName'] = displayName.trim();
       }
-      if (forceRole || data['role'] == null) {
-        updates['role'] = role.name;
+      if (forceRole ||
+          existingRole.isEmpty ||
+          (effectiveRole == 'family_helper' && existingRole != 'family_helper')) {
+        updates['role'] = effectiveRole;
       }
-      if (data['isAvailable'] == null) {
+      if (isAvailable != null) {
+        updates['isAvailable'] = isAvailable;
+      } else if (data['isAvailable'] == null) {
         updates['isAvailable'] = true;
       }
-      await docRef.set(updates, SetOptions(merge: true));
+      if (cleanFamilyId.isNotEmpty &&
+          (forceRole ||
+              existingFamily.isEmpty ||
+              effectiveRole == 'family_helper')) {
+        updates['activeFamilyId'] = cleanFamilyId;
+        updates['familyId'] = cleanFamilyId;
+      }
+      if (cleanLinkedName.isNotEmpty) {
+        updates['linkedFamilyName'] = cleanLinkedName;
+      }
+      await docRef
+          .set(updates, SetOptions(merge: true))
+          .timeout(_cloudReadTimeout);
       return;
     }
 
     await docRef.set(<String, dynamic>{
       'uid': uid,
-      'displayName': displayName,
-      'role': role.name,
+      if (displayName != null && displayName.trim().isNotEmpty)
+        'displayName': displayName.trim(),
+      'role': effectiveRole,
       'status': 'active',
-      'isAvailable': true,
+      'isAvailable': isAvailable ?? true,
+      if (cleanFamilyId.isNotEmpty) ...<String, dynamic>{
+        'activeFamilyId': cleanFamilyId,
+        'familyId': cleanFamilyId,
+      },
+      if (cleanLinkedName.isNotEmpty) 'linkedFamilyName': cleanLinkedName,
       'updatedAt': FieldValue.serverTimestamp(),
-    }, SetOptions(merge: true));
+    }, SetOptions(merge: true)).timeout(_cloudReadTimeout);
+  }
+
+  /// يحفظ ملف فرد العائلة/المساعد في `users/{uid}` باستخدام `SetOptions(merge: true)`
+  /// مع الحفاظ على باقي الحقول (مثل `fcmToken`).
+  Future<void> persistHelperProfile({
+    required String uid,
+    required String role,
+    String? familyId,
+    String? displayName,
+    bool? isAvailable,
+    String? linkedFamilyName,
+  }) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) return;
+    final cleanRole = role.trim();
+    final cleanFamilyId = familyId?.trim() ?? '';
+    final cleanName = displayName?.trim() ?? '';
+    final cleanLinkedName = linkedFamilyName?.trim() ?? '';
+
+    await _db.collection('users').doc(cleanUid).set(<String, dynamic>{
+      'uid': cleanUid,
+      if (cleanRole.isNotEmpty) 'role': cleanRole,
+      if (cleanFamilyId.isNotEmpty) ...<String, dynamic>{
+        'activeFamilyId': cleanFamilyId,
+        'familyId': cleanFamilyId,
+      },
+      if (cleanName.isNotEmpty) 'displayName': cleanName,
+      if (isAvailable != null) 'isAvailable': isAvailable,
+      if (cleanLinkedName.isNotEmpty) 'linkedFamilyName': cleanLinkedName,
+      'status': 'active',
+      'updatedAt': FieldValue.serverTimestamp(),
+    }, SetOptions(merge: true)).timeout(_cloudReadTimeout);
+  }
+
+  /// جلب مستند المستخدم `users/{uid}` بقراءة واحدة سريعة مع مهلة قصيرة لحماية الإقلاع دون إنترنت.
+  Future<Map<String, dynamic>?> getUserProfile(String uid) async {
+    final cleanUid = uid.trim();
+    if (cleanUid.isEmpty) return null;
+    final snap = await _db
+        .collection('users')
+        .doc(cleanUid)
+        .get()
+        .timeout(_cloudReadTimeout);
+    if (!snap.exists) return null;
+    return snap.data();
   }
 
   /// جلب حالة التوفر المحفوظة للمستخدم في `users/{uid}` (إن وُجدت).
   Future<bool?> getUserAvailability(String uid) async {
-    final snap = await _db.collection('users').doc(uid).get();
+    final snap =
+        await _db.collection('users').doc(uid).get().timeout(_cloudReadTimeout);
     if (!snap.exists) return null;
     return snap.data()?['isAvailable'] as bool?;
   }
@@ -388,19 +477,23 @@ class FamilyRemoteRepository {
           : 'فرد العائلة';
 
       if (existingMembers.contains(uid)) {
+        final members = await getFamilyMembers(familyDoc.id, excludeUid: uid);
+        final ownerName = _extractOwnerName(data, members);
         await _db.collection('users').doc(uid).set(<String, dynamic>{
           'uid': uid,
+          'displayName': cleanName,
           'activeFamilyId': familyDoc.id,
           'familyId': familyDoc.id,
+          'linkedFamilyName': ownerName,
           'role': 'family_helper',
           'status': 'active',
           'isAvailable': true,
           'updatedAt': FieldValue.serverTimestamp(),
         }, SetOptions(merge: true));
-        final members = await getFamilyMembers(familyDoc.id, excludeUid: uid);
         return JoinFamilyResult(
           outcome: JoinFamilyOutcome.duplicate,
           familyId: familyDoc.id,
+          memberName: ownerName,
           members: members,
           errorMessage: 'أنت منضم بالفعل إلى هذه الدائرة العائلية.',
         );
@@ -419,20 +512,21 @@ class FamilyRemoteRepository {
         },
       });
 
+      final updatedMembers =
+          await getFamilyMembers(familyDoc.id, excludeUid: uid);
+      final ownerName = _extractOwnerName(data, updatedMembers);
+
       await _db.collection('users').doc(uid).set(<String, dynamic>{
         'uid': uid,
         'displayName': cleanName,
         'activeFamilyId': familyDoc.id,
         'familyId': familyDoc.id,
+        'linkedFamilyName': ownerName,
         'role': 'family_helper',
         'status': 'active',
         'isAvailable': true,
         'updatedAt': FieldValue.serverTimestamp(),
       }, SetOptions(merge: true));
-
-      final updatedMembers =
-          await getFamilyMembers(familyDoc.id, excludeUid: uid);
-      final ownerName = _extractOwnerName(data, updatedMembers);
 
       return JoinFamilyResult(
         outcome: JoinFamilyOutcome.success,
@@ -618,17 +712,27 @@ class FamilyRemoteRepository {
   /// جلب معرّف العائلة (`families/{familyId}`) للمستخدم:
   /// 1) يقرأ `activeFamilyId` المحفوظ في `users/{uid}` أولاً (لضمان رؤية المرافق لعائلة الكفيف).
   /// 2) يبحث عن العائلة التي ينتمي إليها كعضو في `members` (مع تفضيل عائلة غير مملوكة له).
-  /// 3) أخيراً يبحث عن العائلة التي يكون فيها `blindUserId == uid`.
-  Future<String?> getUserFamilyId(String uid) async {
-    // 1) activeFamilyId أو familyId المحفوظ في وثيقة المستخدم (مع التأكد من وجود العائلة فعلياً)
-    final userSnap = await _db.collection('users').doc(uid).get();
+  /// 3) أخيراً يبحث عن العائلة التي يكون فيها `blindUserId == uid` (إلا إذا كان [preferJoinedFamily] مفعّلاً).
+  Future<String?> getUserFamilyId(
+    String uid, {
+    bool preferJoinedFamily = false,
+  }) async {
+    // 1) activeFamilyId أو familyId المحفوظ في وثيقة المستخدم
+    final userSnap = await _db
+        .collection('users')
+        .doc(uid)
+        .get()
+        .timeout(_cloudReadTimeout);
     final userData = userSnap.data();
     final activeFamilyId = (userData?['activeFamilyId'] as String?)?.trim() ??
         (userData?['familyId'] as String?)?.trim();
     if (activeFamilyId != null && activeFamilyId.isNotEmpty) {
       try {
-        final famDoc =
-            await _db.collection('families').doc(activeFamilyId).get();
+        final famDoc = await _db
+            .collection('families')
+            .doc(activeFamilyId)
+            .get()
+            .timeout(_cloudReadTimeout);
         if (famDoc.exists) {
           return activeFamilyId;
         }
@@ -642,22 +746,28 @@ class FamilyRemoteRepository {
         .collection('families')
         .where('members', arrayContains: uid)
         .limit(5)
-        .get();
+        .get()
+        .timeout(_cloudReadTimeout);
     if (memberSnap.docs.isNotEmpty) {
       for (final doc in memberSnap.docs) {
         if (doc.data()['blindUserId'] != uid) {
           return doc.id;
         }
       }
-      return memberSnap.docs.first.id;
+      if (!preferJoinedFamily) {
+        return memberSnap.docs.first.id;
+      }
     }
+
+    if (preferJoinedFamily) return null;
 
     // 3) هل هو الكفيف (مالك العائلة)؟
     final ownerSnap = await _db
         .collection('families')
         .where('blindUserId', isEqualTo: uid)
         .limit(1)
-        .get();
+        .get()
+        .timeout(_cloudReadTimeout);
     if (ownerSnap.docs.isNotEmpty) return ownerSnap.docs.first.id;
 
     return null;

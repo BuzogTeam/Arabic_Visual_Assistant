@@ -251,24 +251,27 @@ void main() {
     );
   });
 
-  group('Fast SplashScreen preserving Baseer branding', () {
+  group('Fast pure white SplashScreen preserving Baseer branding', () {
     testWidgets(
-      'SplashScreen shows BasiraLogoMark and transitions to HomeScreen within <= 800ms',
+      'SplashScreen uses pure white background, shows BasiraLogoMark + بصيرة + مساعدك الذكي, and transitions to HomeScreen within <= 800ms',
       (WidgetTester tester) async {
         expect(
           SplashScreen.defaultSplashDuration.inMilliseconds,
-          lessThanOrEqualTo(800),
+          inInclusiveRange(600, 750),
         );
 
         await tester.pumpWidget(const ShiraaApp(showSplash: true));
         await tester.pump();
 
+        final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+        expect(scaffold.backgroundColor, const Color(0xFFFFFFFF));
+
         expect(find.byType(BasiraLogoMark), findsOneWidget);
         expect(find.text('بصيرة'), findsOneWidget);
-        expect(find.text('مساعدك البصري الذكي'), findsOneWidget);
+        expect(find.text('مساعدك الذكي'), findsOneWidget);
 
         // Transitions promptly within 800ms
-        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pump(const Duration(milliseconds: 660));
         await tester.pump(const Duration(milliseconds: 250));
         await tester.pumpAndSettle();
 

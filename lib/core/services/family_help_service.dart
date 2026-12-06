@@ -120,12 +120,18 @@ class FamilyMember {
         'id': id,
         'name': name,
         'phone': phone,
+        'isCloud': isCloud,
+        'isAvailable': isAvailable,
+        'status': status,
       };
 
   factory FamilyMember.fromJson(Map<String, dynamic> json) => FamilyMember(
         id: json['id'] as String,
         name: json['name'] as String,
         phone: json['phone'] as String? ?? '',
+        isCloud: json['isCloud'] as bool? ?? false,
+        isAvailable: json['isAvailable'] as bool? ?? true,
+        status: json['status'] as String? ?? 'active',
       );
 
   factory FamilyMember.fromCloud(CloudFamilyMember m) => FamilyMember(
@@ -405,11 +411,14 @@ class FamilyHelpService extends ChangeNotifier {
   // حالة محلية (SharedPreferences)
   // ---------------------------------------------------------------------------
   static const _kMembers = 'family_members';
+  static const _kCloudMembersCache = 'family_cloud_members_cache';
   static const _kInvite = 'family_invite_code';
   static const _kJoined = 'family_joined_code';
   static const _kHelperName = 'family_helper_name';
   static const _kActiveFamilyId = 'family_active_id';
   static const _kUserRole = 'family_user_role';
+  static const _kIsAvailable = 'family_helper_is_available';
+  static const _kLinkedFamilyName = 'family_linked_owner_name';
 
   SharedPreferences? _prefs;
   List<FamilyMember> _localMembers = <FamilyMember>[];
@@ -420,6 +429,96 @@ class FamilyHelpService extends ChangeNotifier {
   String? _joinedCode;
   String _helperName = 'فرد العائلة';
   String _userRole = UserRole.blind.name;
+  String? _linkedFamilyName;
+
+  Future<JoinFamilyResult> Function(
+    String normalizedCode,
+    String uid, {
+    String? displayName,
+  })? _joinFamilyByCodeOverride;
+  Future<Map<String, dynamic>?> Function(String uid)? _getUserProfileOverride;
+  Future<void> Function({
+    required String uid,
+    required String role,
+    String? familyId,
+    String? displayName,
+    bool? isAvailable,
+    String? linkedFamilyName,
+  })? _persistHelperProfileOverride;
+  Future<String?> Function(String uid, {bool preferJoinedFamily})?
+      _getUserFamilyIdOverride;
+
+  /// هل هذا الجهاز مرتبط فعلياً كفرد عائلة/مساعد بدائرة عائلية محفوظة؟
+  bool get isLinkedFamilyHelper =>
+      _userRole == 'family_helper' &&
+      _familyId != null &&
+      _familyId!.trim().isNotEmpty;
+
+  /// اسم صاحب العائلة المرتبط بها فرد العائلة (إن وُجد).
+  String? get linkedFamilyName => _linkedFamilyName;
+
+  /// يتيح حقن بدائل Firestore لاختبار حفظ واستعادة حالة فرد العائلة دون شبكة حقيقية.
+  @visibleForTesting
+  void configureHelperPersistenceTesting({
+    String? uid,
+    Future<JoinFamilyResult> Function(
+      String normalizedCode,
+      String uid, {
+      String? displayName,
+    })? joinFamilyByCode,
+    Future<Map<String, dynamic>?> Function(String uid)? getUserProfile,
+    Future<void> Function({
+      required String uid,
+      required String role,
+      String? familyId,
+      String? displayName,
+      bool? isAvailable,
+      String? linkedFamilyName,
+    })? persistHelperProfile,
+    Future<String?> Function(String uid, {bool preferJoinedFamily})?
+        getUserFamilyId,
+  }) {
+    if (uid != null) _uid = uid;
+    _joinFamilyByCodeOverride = joinFamilyByCode;
+    _getUserProfileOverride = getUserProfile;
+    _persistHelperProfileOverride = persistHelperProfile;
+    _getUserFamilyIdOverride = getUserFamilyId;
+  }
+
+  /// يحاكي إعادة تشغيل التطبيق بمسح الحالة في الذاكرة فقط مع إبقاء `SharedPreferences`.
+  @visibleForTesting
+  void resetMemoryStateForRestartTesting() {
+    _globalIncomingRequestsSub?.cancel();
+    _globalIncomingRequestsSub = null;
+    _membersSub?.cancel();
+    _membersSub = null;
+    _subscribedFamilyId = null;
+    _incomingSubscribedFamilyId = null;
+    _prefs = null;
+    _localMembers = <FamilyMember>[];
+    _cloudMembers = <FamilyMember>[];
+    _knownCloudMemberIds.clear();
+    _initialCloudSyncDone = false;
+    _inviteCode = '';
+    _joinedCode = null;
+    _helperName = 'فرد العائلة';
+    _userRole = UserRole.blind.name;
+    _linkedFamilyName = null;
+    _uid = null;
+    _familyId = null;
+    _isAvailable = true;
+    _lastError = null;
+    _loadCompleter = Completer<void>();
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void resetHelperPersistenceTesting() {
+    _joinFamilyByCodeOverride = null;
+    _getUserProfileOverride = null;
+    _persistHelperProfileOverride = null;
+    _getUserFamilyIdOverride = null;
+  }
 
   /// القائمة الموحّدة لأفراد الدائرة (الأعضاء السحابيون المتزامنون لحظياً + الجهات المحلية).
   List<FamilyMember> get members {
@@ -637,7 +736,8 @@ class FamilyHelpService extends ChangeNotifier {
     _pendingIncomingCallAlert = null;
   }
 
-  /// يعالج تغيّر حالة المصادقة (تسجيل دخول جديد أو تسجيل خروج) لربط/فصل المستمع العالمي تلقائياً.
+  /// يعالج تغيّر حالة المصادقة (تسجيل دخول جديد أو تسجيل خروج) لربط/فصل المستمع العالمي تلقائياً
+  /// مع الحفاظ التام على بيانات ربط فرد العائلة المحفوظة محلياً عند انقطاع الشبكة.
   void handleAuthUserChanged(String? nextUid) {
     final cleanUid = nextUid?.trim();
     if (cleanUid == null || cleanUid.isEmpty) {
@@ -651,7 +751,7 @@ class FamilyHelpService extends ChangeNotifier {
       return;
     }
     if (cleanUid != _uid) {
-      unawaited(load(uid: cleanUid));
+      unawaited(syncWithCloud(uid: cleanUid));
     } else if (_isAvailable && _familyId != null && _familyId!.isNotEmpty) {
       startGlobalIncomingCallListener();
     }
@@ -755,8 +855,253 @@ class FamilyHelpService extends ChangeNotifier {
   bool get isBackendConfigured => isCloudReady;
 
   // ---------------------------------------------------------------------------
-  // التحميل والتهيئة
+  // التحميل والتهيئة (محلي فوري بدون شبكة + مزامنة سحابية آمنة بالخلفية)
   // ---------------------------------------------------------------------------
+
+  Future<void> _persistHelperStateLocally() async {
+    try {
+      final prefs = _prefs ?? await SharedPreferences.getInstance();
+      _prefs = prefs;
+      await prefs.setString(_kUserRole, _userRole);
+      await prefs.setString(_kHelperName, _helperName);
+      await prefs.setBool(_kIsAvailable, _isAvailable);
+      if (_familyId != null && _familyId!.trim().isNotEmpty) {
+        await prefs.setString(_kActiveFamilyId, _familyId!.trim());
+      }
+      if (_joinedCode != null && _joinedCode!.trim().isNotEmpty) {
+        await prefs.setString(_kJoined, _joinedCode!.trim());
+      }
+      if (_linkedFamilyName != null && _linkedFamilyName!.trim().isNotEmpty) {
+        await prefs.setString(_kLinkedFamilyName, _linkedFamilyName!.trim());
+      }
+      if (_cloudMembers.isNotEmpty) {
+        await prefs.setString(
+          _kCloudMembersCache,
+          jsonEncode(_cloudMembers.map((m) => m.toJson()).toList()),
+        );
+      }
+    } catch (e) {
+      debugPrint('FamilyHelpService._persistHelperStateLocally failed: $e');
+    }
+  }
+
+  /// يحمّل كامل حالة العائلة وفرد العائلة فوراً من `SharedPreferences` بدون أي اتصال بالإنترنت.
+  ///
+  /// لا يمسح أبداً `familyId` أو `role` صالحين محفوظين محلياً، ويُنهي [_loadCompleter] فوراً
+  /// لضمان إقلاع فوري وخالٍ من التجميد في وضع الطيران أو انقطاع الشبكة.
+  Future<void> loadLocalOnly() async {
+    try {
+      _prefs = await SharedPreferences.getInstance();
+      final raw = _prefs!.getString(_kMembers);
+      if (raw != null && raw.isNotEmpty) {
+        final list = jsonDecode(raw) as List<dynamic>;
+        _localMembers = list
+            .map((e) => FamilyMember.fromJson(e as Map<String, dynamic>))
+            .toList();
+      }
+      final rawCloud = _prefs!.getString(_kCloudMembersCache);
+      if (rawCloud != null && rawCloud.isNotEmpty && _cloudMembers.isEmpty) {
+        final list = jsonDecode(rawCloud) as List<dynamic>;
+        _cloudMembers = list
+            .map((e) => FamilyMember.fromJson(e as Map<String, dynamic>))
+            .toList();
+        _knownCloudMemberIds
+          ..clear()
+          ..addAll(_cloudMembers.map((m) => m.id));
+      }
+      final savedJoined = _prefs!.getString(_kJoined)?.trim();
+      if (savedJoined != null && savedJoined.isNotEmpty) {
+        _joinedCode = savedJoined;
+      }
+      final savedFamilyId = _prefs!.getString(_kActiveFamilyId)?.trim();
+      if (savedFamilyId != null && savedFamilyId.isNotEmpty) {
+        _familyId = savedFamilyId;
+      }
+      final savedRole = _prefs!.getString(_kUserRole)?.trim();
+      if (savedRole != null && savedRole.isNotEmpty) {
+        _userRole = savedRole;
+      }
+      final savedHelperName = _prefs!.getString(_kHelperName)?.trim();
+      if (savedHelperName != null && savedHelperName.isNotEmpty) {
+        _helperName = savedHelperName;
+      }
+      final savedAvailable = _prefs!.getBool(_kIsAvailable);
+      if (savedAvailable != null) {
+        _isAvailable = savedAvailable;
+      }
+      final savedLinkedName = _prefs!.getString(_kLinkedFamilyName)?.trim();
+      if (savedLinkedName != null && savedLinkedName.isNotEmpty) {
+        _linkedFamilyName = savedLinkedName;
+      }
+      var code = _prefs!.getString(_kInvite);
+      if (code == null || code.isEmpty) {
+        code = _generateInviteCode();
+        await _prefs!.setString(_kInvite, code);
+      }
+      _inviteCode = normalizeInviteCode(code);
+    } catch (e) {
+      debugPrint('FamilyHelpService.loadLocalOnly failed: $e');
+      _lastError = 'تعذر تحميل بيانات العائلة المحلية.';
+      _inviteCode = _inviteCode.isEmpty ? _generateInviteCode() : _inviteCode;
+    }
+
+    _isLoading = false;
+    if (!_loadCompleter.isCompleted) {
+      _loadCompleter.complete();
+    }
+    notifyListeners();
+  }
+
+  /// مزامنة سحابية آمنة مع Firestore (لا تحجب الإقلاع، ولا تكتب أبداً فوق `familyId` أو `role`
+  /// صالحين محفوظين محلياً بقيم `null` أو فارغة أو مستند جزئي عند انقطاع الإنترنت).
+  Future<void> syncWithCloud({String? uid}) async {
+    final cleanUid = (uid ?? _uid)?.trim();
+    if (cleanUid == null || cleanUid.isEmpty) return;
+    _uid = cleanUid;
+
+    // ضمان تحميل الحالة المحلية أولاً حتى لا نخسر أي رابط محفوظ قبل المزامنة السحابية.
+    if (_prefs == null) {
+      await loadLocalOnly();
+    }
+
+    final hadLocalHelperLink = isLinkedFamilyHelper;
+    final preservedFamilyId = _familyId?.trim();
+
+    try {
+      // 1) مزامنة بياناتنا المحلية نحو Firestore باستخدام SetOptions(merge: true)
+      if (_persistHelperProfileOverride != null) {
+        await _persistHelperProfileOverride!(
+          uid: cleanUid,
+          role: _userRole,
+          familyId: _familyId,
+          displayName: _helperName,
+          isAvailable: _isAvailable,
+          linkedFamilyName: _linkedFamilyName,
+        );
+      } else if (hadLocalHelperLink) {
+        await _repo.persistHelperProfile(
+          uid: cleanUid,
+          role: 'family_helper',
+          familyId: preservedFamilyId,
+          displayName: _helperName,
+          isAvailable: _isAvailable,
+          linkedFamilyName: _linkedFamilyName,
+        );
+      } else {
+        await _repo.registerUser(
+          uid: cleanUid,
+          displayName: _helperName,
+          role: _userRole == 'family_helper' ? UserRole.family : UserRole.blind,
+          roleOverride: _userRole,
+          activeFamilyId: preservedFamilyId,
+          isAvailable: _isAvailable,
+          linkedFamilyName: _linkedFamilyName,
+        );
+      }
+
+      unawaited(
+        FcmCallNotificationService.instance.syncFcmTokenForUser(
+          cleanUid,
+          familyId: _familyId,
+        ),
+      );
+
+      // 2) قراءة مستند users/{uid} بمهلة قصيرة ودمج الحقول غير الفارغة فقط
+      final Map<String, dynamic>? remoteProfile = _getUserProfileOverride != null
+          ? await _getUserProfileOverride!(cleanUid)
+          : await _repo.getUserProfile(cleanUid);
+
+      if (remoteProfile != null) {
+        final remoteRoleRaw = (remoteProfile['role'] as String?)?.trim() ?? '';
+        final remoteRole = remoteRoleRaw == UserRole.family.name
+            ? 'family_helper'
+            : remoteRoleRaw;
+        final remoteFamily =
+            (remoteProfile['activeFamilyId'] as String?)?.trim().isNotEmpty ==
+                    true
+                ? (remoteProfile['activeFamilyId'] as String).trim()
+                : ((remoteProfile['familyId'] as String?)?.trim() ?? '');
+        final remoteAvail = remoteProfile['isAvailable'] as bool?;
+        final remoteName = (remoteProfile['displayName'] as String?)?.trim();
+        final remoteLinkedName =
+            (remoteProfile['linkedFamilyName'] as String?)?.trim();
+
+        // لا نستبدل أبداً دور family_helper المحفوظ محلياً بـ blind أو فارغ.
+        if (remoteRole == 'family_helper') {
+          _userRole = 'family_helper';
+        } else if (!hadLocalHelperLink && remoteRole.isNotEmpty) {
+          _userRole = remoteRole;
+        }
+
+        // لا نستبدل أبداً familyId الصالح بـ null أو فارغ أو عائلة فارغة.
+        if (remoteFamily.isNotEmpty &&
+            (!hadLocalHelperLink ||
+                preservedFamilyId == null ||
+                preservedFamilyId.isEmpty)) {
+          _familyId = remoteFamily;
+        }
+
+        if (remoteAvail != null && _prefs?.getBool(_kIsAvailable) == null) {
+          _isAvailable = remoteAvail;
+        }
+        if (remoteName != null &&
+            remoteName.isNotEmpty &&
+            (_helperName == 'فرد العائلة' || _helperName.trim().isEmpty)) {
+          _helperName = remoteName;
+        }
+        if (remoteLinkedName != null && remoteLinkedName.isNotEmpty) {
+          _linkedFamilyName = remoteLinkedName;
+        }
+      }
+
+      // 3) إذا لم يكن لدينا familyId بعد، نبحث عنه سحابياً دون إجبار المساعد على عائلة كفيف فارغة.
+      if (_familyId == null || _familyId!.trim().isEmpty) {
+        final remoteFamilyId = _getUserFamilyIdOverride != null
+            ? await _getUserFamilyIdOverride!(
+                cleanUid,
+                preferJoinedFamily: _userRole == 'family_helper',
+              )
+            : await _repo.getUserFamilyId(
+                cleanUid,
+                preferJoinedFamily: _userRole == 'family_helper',
+              );
+        if (remoteFamilyId != null && remoteFamilyId.trim().isNotEmpty) {
+          _familyId = remoteFamilyId.trim();
+        }
+      }
+
+      if (!isLinkedFamilyHelper) {
+        final existingCode = await _repo.getExistingInviteCode(
+          cleanUid,
+          familyId: _familyId,
+        );
+        if (existingCode != null && existingCode.isNotEmpty) {
+          _inviteCode = normalizeInviteCode(existingCode);
+          await _prefs?.setString(_kInvite, _inviteCode);
+        }
+      }
+
+      await _persistHelperStateLocally();
+
+      if (_familyId != null && _familyId!.trim().isNotEmpty) {
+        unawaited(
+          FcmCallNotificationService.instance.syncFcmTokenForUser(
+            cleanUid,
+            familyId: _familyId,
+          ),
+        );
+        _subscribeToFamilyMembers(_familyId!);
+      }
+    } catch (e) {
+      debugPrint('FamilyHelpService.syncWithCloud failed (preserving local state): $e');
+      // حتى لو فشل الاتصال السحابي نحافظ على الحالة المحلية ونعيد تفعيل المستمع إذا توفر familyId
+      if (_familyId != null && _familyId!.trim().isNotEmpty) {
+        _subscribeToFamilyMembers(_familyId!);
+      }
+    }
+
+    notifyListeners();
+  }
 
   Future<void> load({String? uid}) async {
     _uid = uid ?? _uid;
@@ -767,86 +1112,11 @@ class FamilyHelpService extends ChangeNotifier {
     }
     notifyListeners();
 
-    // ---- تحميل محلي ----
-    try {
-      _prefs = await SharedPreferences.getInstance();
-      final raw = _prefs!.getString(_kMembers);
-      if (raw != null && raw.isNotEmpty) {
-        final list = jsonDecode(raw) as List<dynamic>;
-        _localMembers = list
-            .map((e) => FamilyMember.fromJson(e as Map<String, dynamic>))
-            .toList();
-      }
-      _joinedCode = _prefs!.getString(_kJoined);
-      final savedFamilyId = _prefs!.getString(_kActiveFamilyId);
-      if (savedFamilyId != null && savedFamilyId.trim().isNotEmpty) {
-        _familyId = savedFamilyId.trim();
-      }
-      final savedRole = _prefs!.getString(_kUserRole);
-      if (savedRole != null && savedRole.trim().isNotEmpty) {
-        _userRole = savedRole.trim();
-      }
-      final savedHelperName = _prefs!.getString(_kHelperName);
-      if (savedHelperName != null && savedHelperName.trim().isNotEmpty) {
-        _helperName = savedHelperName.trim();
-      }
-      var code = _prefs!.getString(_kInvite);
-      if (code == null || code.isEmpty) {
-        code = _generateInviteCode();
-        await _prefs!.setString(_kInvite, code);
-      }
-      _inviteCode = normalizeInviteCode(code);
-    } catch (e) {
-      debugPrint('FamilyHelpService.load (local) failed: $e');
-      _lastError = 'تعذر تحميل بيانات العائلة المحلية.';
-      _inviteCode = _inviteCode.isEmpty ? _generateInviteCode() : _inviteCode;
-    }
+    await loadLocalOnly();
 
-    // ---- تهيئة سحابية + مزامنة رمز الدعوة والأعضاء لحظياً ----
-    if (_uid != null) {
-      try {
-        await _repo.registerUser(
-          uid: _uid!,
-          displayName: _helperName,
-          role: _userRole == 'family_helper' ? UserRole.family : UserRole.blind,
-        );
-        unawaited(FcmCallNotificationService.instance.syncFcmTokenForUser(_uid!));
-        final remoteAvail = await _repo.getUserAvailability(_uid!);
-        if (remoteAvail != null) {
-          _isAvailable = remoteAvail;
-        }
-        final remoteFamilyId = await _repo.getUserFamilyId(_uid!);
-        if (remoteFamilyId != null && remoteFamilyId.isNotEmpty) {
-          _familyId = remoteFamilyId;
-          await _prefs?.setString(_kActiveFamilyId, remoteFamilyId);
-        }
-        final existingCode = await _repo.getExistingInviteCode(
-          _uid!,
-          familyId: _familyId,
-        );
-        if (existingCode != null && existingCode.isNotEmpty) {
-          _inviteCode = normalizeInviteCode(existingCode);
-          await _prefs?.setString(_kInvite, _inviteCode);
-        }
-        if (_familyId != null && _familyId!.isNotEmpty) {
-          unawaited(
-            FcmCallNotificationService.instance.syncFcmTokenForUser(
-              _uid!,
-              familyId: _familyId,
-            ),
-          );
-          _subscribeToFamilyMembers(_familyId!);
-        }
-      } catch (e) {
-        debugPrint('FamilyHelpService.load (cloud) failed: $e');
-      }
+    if (_uid != null && _uid!.trim().isNotEmpty) {
+      await syncWithCloud(uid: _uid);
     }
-
-    _isLoading = false;
-    if (!_loadCompleter.isCompleted) {
-      _loadCompleter.complete();
-    }
-    notifyListeners();
   }
 
   /// الاستماع اللحظي لأعضاء الدائرة العائلية وطلبات العون الواردة على مستوى التطبيق بالكامل.
@@ -860,38 +1130,43 @@ class FamilyHelpService extends ChangeNotifier {
     _subscribedFamilyId = familyId;
     _initialCloudSyncDone = false;
 
-    _membersSub = _repo
-        .streamFamilyMembers(familyId, excludeUid: _uid)
-        .listen(
-      (cloudList) {
-        final mapped = cloudList.map(FamilyMember.fromCloud).toList();
-        final newJoiners = <FamilyMember>[];
-        if (_initialCloudSyncDone) {
-          for (final m in mapped) {
-            if (!_knownCloudMemberIds.contains(m.id)) {
-              newJoiners.add(m);
+    try {
+      _membersSub = _repo
+          .streamFamilyMembers(familyId, excludeUid: _uid)
+          .listen(
+        (cloudList) {
+          final mapped = cloudList.map(FamilyMember.fromCloud).toList();
+          final newJoiners = <FamilyMember>[];
+          if (_initialCloudSyncDone) {
+            for (final m in mapped) {
+              if (!_knownCloudMemberIds.contains(m.id)) {
+                newJoiners.add(m);
+              }
             }
           }
-        }
-        _knownCloudMemberIds
-          ..clear()
-          ..addAll(mapped.map((m) => m.id));
-        _initialCloudSyncDone = true;
-        _cloudMembers = mapped;
-        notifyListeners();
+          _knownCloudMemberIds
+            ..clear()
+            ..addAll(mapped.map((m) => m.id));
+          _initialCloudSyncDone = true;
+          _cloudMembers = mapped;
+          unawaited(_persistHelperStateLocally());
+          notifyListeners();
 
-        // إعلان صوتي فوري عند انضمام عضو جديد للدائرة بالرمز
-        for (final joined in newJoiners) {
-          TtsHapticService.instance.feedback(
-            'تمت إضافة ${joined.name} إلى دائرة العون بنجاح',
-            kind: HapticKind.success,
-          );
-        }
-      },
-      onError: (Object e) {
-        debugPrint('FamilyHelpService members stream error: $e');
-      },
-    );
+          // إعلان صوتي فوري عند انضمام عضو جديد للدائرة بالرمز
+          for (final joined in newJoiners) {
+            TtsHapticService.instance.feedback(
+              'تمت إضافة ${joined.name} إلى دائرة العون بنجاح',
+              kind: HapticKind.success,
+            );
+          }
+        },
+        onError: (Object e) {
+          debugPrint('FamilyHelpService members stream error: $e');
+        },
+      );
+    } catch (e) {
+      debugPrint('FamilyHelpService members stream setup skipped: $e');
+    }
   }
 
   /// الاستماع اللحظي العالمي لطلبات المساعدة (`help_requests`) للعائلة النشطة في Firestore
@@ -1035,6 +1310,9 @@ class FamilyHelpService extends ChangeNotifier {
 
   /// ينشئ أو يجلب رمز الدعوة السحابي لعائلة الكفيف ويضمن حفظه في Firestore
   /// وتشغيل البث اللحظي لأعضاء الدائرة فوراً.
+  ///
+  /// حماية حرجة: إذا كان الجهاز مرتبطاً فعلياً كفرد عائلة (`isLinkedFamilyHelper`)،
+  /// لا يجوز أبداً استبدال `_familyId` أو `_kActiveFamilyId` بعائلة كفيف جديدة فارغة!
   Future<String> ensureCloudInviteCode() async {
     if (_inviteCode.isEmpty) {
       _inviteCode = _generateInviteCode();
@@ -1042,6 +1320,7 @@ class FamilyHelpService extends ChangeNotifier {
       notifyListeners();
     }
     if (_uid == null) return _inviteCode;
+    final preserveLinkedHelper = isLinkedFamilyHelper;
     try {
       final result = await _repo.generateOrGetInviteCode(
         _uid!,
@@ -1050,9 +1329,9 @@ class FamilyHelpService extends ChangeNotifier {
       );
       _inviteCode = normalizeInviteCode(result.code);
       await _prefs?.setString(_kInvite, _inviteCode);
-      if (result.familyId.isNotEmpty) {
+      if (!preserveLinkedHelper && result.familyId.isNotEmpty) {
         _familyId = result.familyId;
-        await _prefs?.setString(_kActiveFamilyId, result.familyId);
+        await _persistHelperStateLocally();
         _subscribeToFamilyMembers(result.familyId);
       }
       notifyListeners();
@@ -1073,13 +1352,27 @@ class FamilyHelpService extends ChangeNotifier {
     _helperName = trimmed;
     notifyListeners();
     try {
-      await _prefs?.setString(_kHelperName, trimmed);
+      await _persistHelperStateLocally();
       if (_uid != null) {
-        await _repo.registerUser(
-          uid: _uid!,
-          displayName: trimmed,
-          role: UserRole.family,
-        );
+        if (_persistHelperProfileOverride != null) {
+          await _persistHelperProfileOverride!(
+            uid: _uid!,
+            role: _userRole,
+            familyId: _familyId,
+            displayName: trimmed,
+            isAvailable: _isAvailable,
+            linkedFamilyName: _linkedFamilyName,
+          );
+        } else {
+          await _repo.persistHelperProfile(
+            uid: _uid!,
+            role: _userRole,
+            familyId: _familyId,
+            displayName: trimmed,
+            isAvailable: _isAvailable,
+            linkedFamilyName: _linkedFamilyName,
+          );
+        }
         if (_familyId != null && _familyId!.isNotEmpty) {
           await _repo.updateMemberProfileInFamily(
             familyId: _familyId!,
@@ -1097,6 +1390,7 @@ class FamilyHelpService extends ChangeNotifier {
   Future<void> setAvailability(bool available) async {
     _isAvailable = available;
     notifyListeners();
+    await _persistHelperStateLocally();
     if (available) {
       if (_familyId != null && _familyId!.isNotEmpty) {
         _subscribeToGlobalIncomingCalls(_familyId!, force: true);
@@ -1118,7 +1412,18 @@ class FamilyHelpService extends ChangeNotifier {
       );
     }
     try {
-      await _repo.setAvailability(_uid!, available);
+      if (_persistHelperProfileOverride != null) {
+        await _persistHelperProfileOverride!(
+          uid: _uid!,
+          role: _userRole,
+          familyId: _familyId,
+          displayName: _helperName,
+          isAvailable: available,
+          linkedFamilyName: _linkedFamilyName,
+        );
+      } else {
+        await _repo.setAvailability(_uid!, available);
+      }
       if (_familyId != null && _familyId!.isNotEmpty) {
         await _repo.updateMemberProfileInFamily(
           familyId: _familyId!,
@@ -1213,15 +1518,32 @@ class FamilyHelpService extends ChangeNotifier {
 
     // ---- محاولة سحابية (Firestore) ----
     if (_uid != null) {
-      final result = await _repo.joinFamilyByCode(
-        clean,
-        _uid!,
-        displayName: _helperName,
-      );
+      final result = _joinFamilyByCodeOverride != null
+          ? await _joinFamilyByCodeOverride!(
+              clean,
+              _uid!,
+              displayName: _helperName,
+            )
+          : await _repo.joinFamilyByCode(
+              clean,
+              _uid!,
+              displayName: _helperName,
+            );
 
-      if (result.familyId != null && result.familyId!.isNotEmpty) {
-        _familyId = result.familyId;
-        await _prefs?.setString(_kActiveFamilyId, result.familyId!);
+      final isOwnInviteDuplicate = result.outcome == JoinFamilyOutcome.duplicate &&
+          (result.errorMessage?.contains('الخاص بك') ?? false);
+      final linkedToJoinedFamily = result.familyId != null &&
+          result.familyId!.trim().isNotEmpty &&
+          !isOwnInviteDuplicate;
+
+      if (linkedToJoinedFamily) {
+        final joinedFamilyId = result.familyId!.trim();
+        _familyId = joinedFamilyId;
+        _joinedCode = clean;
+        _userRole = 'family_helper';
+        if (result.memberName != null && result.memberName!.trim().isNotEmpty) {
+          _linkedFamilyName = result.memberName!.trim();
+        }
         // تحديث فوري لقائمة الأعضاء قبل حتى وصول أول حدث من الـ Stream
         if (result.members.isNotEmpty) {
           final mapped = result.members.map(FamilyMember.fromCloud).toList();
@@ -1231,22 +1553,42 @@ class FamilyHelpService extends ChangeNotifier {
             ..addAll(mapped.map((m) => m.id));
           _initialCloudSyncDone = true;
         }
-        _subscribeToFamilyMembers(result.familyId!, force: true);
+        await _persistHelperStateLocally();
+        try {
+          if (_persistHelperProfileOverride != null) {
+            await _persistHelperProfileOverride!(
+              uid: _uid!,
+              role: 'family_helper',
+              familyId: joinedFamilyId,
+              displayName: _helperName,
+              isAvailable: _isAvailable,
+              linkedFamilyName: _linkedFamilyName,
+            );
+          } else {
+            await _repo.persistHelperProfile(
+              uid: _uid!,
+              role: 'family_helper',
+              familyId: joinedFamilyId,
+              displayName: _helperName,
+              isAvailable: _isAvailable,
+              linkedFamilyName: _linkedFamilyName,
+            );
+          }
+        } catch (e) {
+          debugPrint('joinWithCodeDetailed persistHelperProfile skipped: $e');
+        }
+        _subscribeToFamilyMembers(joinedFamilyId, force: true);
         unawaited(
           FcmCallNotificationService.instance.syncFcmTokenForUser(
             _uid!,
-            familyId: result.familyId,
+            familyId: joinedFamilyId,
             force: true,
           ),
         );
       }
 
       if (result.isSuccess) {
-        _joinedCode = clean;
-        _userRole = 'family_helper';
         _lastError = null;
-        await _prefs?.setString(_kJoined, clean);
-        await _prefs?.setString(_kUserRole, _userRole);
         notifyListeners();
         return result;
       }
@@ -1279,6 +1621,7 @@ class FamilyHelpService extends ChangeNotifier {
     _userRole = 'family_helper';
     _lastError = null;
     final memberName = 'دائرة العائلة ($clean)';
+    _linkedFamilyName = memberName;
     final localJoined = FamilyMember(
       id: 'code_$clean',
       name: memberName,
@@ -1290,10 +1633,7 @@ class FamilyHelpService extends ChangeNotifier {
       ..._cloudMembers.where((m) => m.id != localJoined.id),
       localJoined,
     ];
-    try {
-      await _prefs?.setString(_kJoined, clean);
-      await _prefs?.setString(_kUserRole, _userRole);
-    } catch (_) {}
+    await _persistHelperStateLocally();
     notifyListeners();
     return JoinFamilyResult(
       outcome: JoinFamilyOutcome.success,

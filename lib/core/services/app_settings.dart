@@ -22,8 +22,8 @@ class AppSettings extends ChangeNotifier {
   double _speechRate = AppConstants.defaultSpeechRate;
   bool _mockMode = false;
   String _helpMessage = defaultHelpMessage;
-  AppThemePreference _themePreference = AppThemePreference.dark;
-  AppThemePreference _previousBaseTheme = AppThemePreference.dark;
+  AppThemePreference _themePreference = AppThemePreference.light;
+  AppThemePreference _previousBaseTheme = AppThemePreference.light;
 
   double get speechRate => _speechRate;
   bool get mockMode => _mockMode;
@@ -49,16 +49,16 @@ class AppSettings extends ChangeNotifier {
 
       _themePreference = _parseTheme(
         _prefs!.getString(_kThemePreference),
-        fallback: AppThemePreference.dark,
+        fallback: AppThemePreference.light,
       );
       _previousBaseTheme = _parseTheme(
         _prefs!.getString(_kPreviousBaseTheme),
-        fallback: _themePreference == AppThemePreference.light
-            ? AppThemePreference.light
-            : AppThemePreference.dark,
+        fallback: _themePreference == AppThemePreference.dark
+            ? AppThemePreference.dark
+            : AppThemePreference.light,
       );
       if (_previousBaseTheme == AppThemePreference.highContrast) {
-        _previousBaseTheme = AppThemePreference.dark;
+        _previousBaseTheme = AppThemePreference.light;
       }
     } catch (e) {
       debugPrint('AppSettings.load failed: $e');

@@ -1,21 +1,41 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/widgets/accessible_widgets.dart';
 import '../../../theme/app_theme.dart';
 import '../../home/presentation/home_screen.dart';
 
-/// شاشة البداية (Splash Screen) لهوية "بصيرة" متوافقة مع الوضع الداكن والفاتح وعالي التباين.
+/// شاشة البداية الرسمية لتطبيق "بصيرة" بخلفية بيضاء نقية (`#FFFFFF`) وشعار التطبيق
+/// مع عنوان «بصيرة» ووصف «مساعدك الذكي» بالكحلي الداكن عالي التباين (`#091929`).
 class SplashScreen extends StatefulWidget {
   const SplashScreen({
     super.key,
     this.duration = defaultSplashDuration,
   });
 
-  /// مدة عرض شاشة البداية السريعة (≤ 600-800ms مع انتقال سلس نحو الشاشة الرئيسية).
-  static const Duration defaultSplashDuration = Duration(milliseconds: 550);
+  /// مدة عرض شاشة البداية السريعة (600–750ms مع انتقال سلس نحو الشاشة الرئيسية).
+  static const Duration defaultSplashDuration = Duration(milliseconds: 650);
+
+  /// الخلفية البيضاء النقية الموحدة مع شاشة الإقلاع الأصلية على أندرويد.
+  static const Color splashBackground = Color(0xFFFFFFFF);
+
+  /// اللون الكحلي الداكن عالي التباين لنصوص شاشة البداية.
+  static const Color splashNavyText = Color(0xFF091929);
+
+  /// النص الفرعي المعتمد أسفل اسم التطبيق في شاشة البداية.
+  static const String splashSubtitle = 'مساعدك الذكي';
+
+  static final SystemUiOverlayStyle splashOverlayStyle =
+      SystemUiOverlayStyle.dark.copyWith(
+    statusBarColor: splashBackground,
+    systemNavigationBarColor: splashBackground,
+    statusBarIconBrightness: Brightness.dark,
+    systemNavigationBarIconBrightness: Brightness.dark,
+    statusBarBrightness: Brightness.light,
+  );
 
   final Duration duration;
 
@@ -88,76 +108,63 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
-    final extras = BasiraThemeExtras.of(context);
-    final isLight = theme.brightness == Brightness.light;
 
-    return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-      body: SafeArea(
-        child: Semantics(
-          label: '${AppConstants.appName}، ${AppConstants.appTagline}',
-          hint: 'اضغط للمتابعة إلى الشاشة الرئيسية',
-          child: InkWell(
-            onTap: _goHome,
-            child: Center(
-              child: FadeTransition(
-                opacity: _fade,
-                child: ScaleTransition(
-                  scale: _scale,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 32),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const BasiraLogoMark(
-                          size: 148,
-                          circular: true,
-                        ),
-                        const SizedBox(height: 28),
-                        Text(
-                          AppConstants.appName,
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.headlineMedium?.copyWith(
-                            fontSize: 40,
-                            fontWeight: FontWeight.w900,
-                            letterSpacing: 0.5,
-                            color: isLight
-                                ? scheme.primary
-                                : scheme.onSurface,
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SplashScreen.splashOverlayStyle,
+      child: Scaffold(
+        backgroundColor: SplashScreen.splashBackground,
+        body: SafeArea(
+          child: Semantics(
+            label: '${AppConstants.appName}، ${SplashScreen.splashSubtitle}',
+            hint: 'اضغط للمتابعة إلى الشاشة الرئيسية',
+            child: InkWell(
+              onTap: _goHome,
+              child: Center(
+                child: FadeTransition(
+                  opacity: _fade,
+                  child: ScaleTransition(
+                    scale: _scale,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 32),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const BasiraLogoMark(
+                            size: 148,
+                            circular: true,
                           ),
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          AppConstants.appTagline,
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                            // في الوضع الفاتح نستخدم #0D9488 فقط للعناوين الكبيرة العريضة ≥ 18pt
-                            // أو #0F2942 للنص العادي. هنا 20sp عريض في الوضع الفاتح أو subtleText في الداكن.
-                            color: extras.isHighContrast
-                                ? scheme.primary
-                                : isLight
-                                    ? scheme.secondary
-                                    : extras.subtleText,
+                          const SizedBox(height: 28),
+                          Text(
+                            AppConstants.appName,
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.headlineMedium?.copyWith(
+                              fontSize: 40,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: 0.5,
+                              color: SplashScreen.splashNavyText,
+                            ),
                           ),
-                        ),
-                        const SizedBox(height: 28),
-                        Container(
-                          width: 96,
-                          height: 5,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(999),
-                            gradient: extras.isHighContrast
-                                ? null
-                                : BasiraBrandColors.brandGradient,
-                            color: extras.isHighContrast
-                                ? scheme.primary
-                                : null,
+                          const SizedBox(height: 10),
+                          Text(
+                            SplashScreen.splashSubtitle,
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontSize: 20,
+                              fontWeight: FontWeight.w700,
+                              color: SplashScreen.splashNavyText,
+                            ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(height: 28),
+                          Container(
+                            width: 96,
+                            height: 5,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(999),
+                              gradient: BasiraBrandColors.brandGradient,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),

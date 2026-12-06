@@ -1,12 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
     <item android:drawable="@color/splash_background" />
-    <item android:gravity="center" android:width="180dp" android:height="180dp">
-        <shape android:shape="oval">
-            <solid android:color="#FFFFFF" />
-            <stroke android:width="2dp" android:color="#2DD4BF" />
-        </shape>
-    </item>
     <item>
         <bitmap
             android:gravity="center"

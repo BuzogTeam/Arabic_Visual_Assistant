@@ -17,7 +17,7 @@ void main() {
     await tester.pump();
 
     expect(find.text('بصيرة'), findsOneWidget);
-    expect(find.text('مساعدك البصري الذكي'), findsOneWidget);
+    expect(find.text('مساعدك الذكي'), findsOneWidget);
 
     await tester.pump(const Duration(milliseconds: 1600));
     await tester.pumpAndSettle();

@@ -56,8 +56,11 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    // ضمان حفظ رمز الدعوة في Firestore وتشغيل البث اللحظي لأعضاء الدائرة فور فتح الشاشة.
-    unawaited(_service.ensureCloudInviteCode());
+    // ضمان حفظ رمز الدعوة في Firestore وتشغيل البث اللحظي لأعضاء الدائرة فور فتح الشاشة
+    // دون المساس برابط فرد العائلة إذا كان هذا الجهاز منضماً فعلياً لدائرة عائلية.
+    if (!_service.isLinkedFamilyHelper) {
+      unawaited(_service.ensureCloudInviteCode());
+    }
     // إيقاظ خفيف غير حاجب لخادم Render المجاني قبل إرسال أي نداء طوارئ.
     unawaited(FamilyRemoteRepository.instance.warmUpPushServer());
     WidgetsBinding.instance.addPostFrameCallback((_) async {

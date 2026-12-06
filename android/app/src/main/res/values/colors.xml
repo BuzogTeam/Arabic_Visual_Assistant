@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- مطابق لخلفية شاشة البداية الافتراضية في Flutter (#091929) لمنع أي وميض أبيض عند التشغيل -->
-    <color name="splash_background">#091929</color>
-    <color name="brand_navy">#0F2942</color>
+    <!-- Pure white launch background (#FFFFFF) matching Flutter SplashScreen -->
+    <color name="splash_background">#FFFFFF</color>
+    <color name="brand_navy">#091929</color>
     <color name="brand_teal">#0D9488</color>
     <color name="ic_launcher_background">#FFFFFF</color>
 </resources>

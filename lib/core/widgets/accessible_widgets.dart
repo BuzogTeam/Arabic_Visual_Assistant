@@ -333,55 +333,62 @@ class BigActionButton extends StatelessWidget {
     final content = Padding(
       padding: EdgeInsets.symmetric(
         horizontal: 18,
-        vertical: expand ? 14 : 14,
+        vertical: expand ? 8 : 14,
       ),
       child: Row(
         children: [
           Container(
-            width: expand ? 56 : 46,
-            height: expand ? 56 : 46,
+            width: expand ? 52 : 46,
+            height: expand ? 52 : 46,
             decoration: BoxDecoration(
               color: effectiveIconBg,
               borderRadius: BorderRadius.circular(16),
             ),
             child: Icon(
               icon,
-              size: expand ? 30 : 25,
+              size: expand ? 28 : 25,
               color: effectiveIconFg,
             ),
           ),
           const SizedBox(width: 14),
           Expanded(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleMedium?.copyWith(
-                    color: fg,
-                    fontSize: expand ? 21 : 18.5,
-                    fontWeight: FontWeight.w800,
-                    height: 1.2,
-                  ),
-                ),
-                if (subtitle != null) ...[
-                  const SizedBox(height: 4),
-                  Text(
-                    subtitle!,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: fg.withValues(alpha: 0.90),
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w600,
-                      height: 1.3,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: AlignmentDirectional.centerStart,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 420),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        color: fg,
+                        fontSize: expand ? 21 : 18.5,
+                        fontWeight: FontWeight.w800,
+                        height: 1.2,
+                      ),
                     ),
-                  ),
-                ],
-              ],
+                    if (subtitle != null) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        subtitle!,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: fg.withValues(alpha: 0.90),
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          height: 1.28,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ),
           ),
           Icon(

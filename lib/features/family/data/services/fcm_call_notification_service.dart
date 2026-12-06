@@ -725,7 +725,7 @@ class FcmCallNotificationService {
 
     final activeUid = _resolveActiveUid();
     if (activeUid != null) {
-      await syncFcmTokenForUser(activeUid);
+      unawaited(syncFcmTokenForUser(activeUid));
     }
   }
 
@@ -877,7 +877,9 @@ class FcmCallNotificationService {
       try {
         final raw = _tokenFetcher != null
             ? await _tokenFetcher()
-            : await FirebaseMessaging.instance.getToken();
+            : await FirebaseMessaging.instance
+                .getToken()
+                .timeout(const Duration(seconds: 6));
         final clean = raw?.trim();
         if (clean != null && clean.isNotEmpty) {
           return clean;
