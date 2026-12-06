@@ -1,7 +1,8 @@
-import 'dart:async';
+ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../../../core/services/family_help_service.dart';
@@ -265,13 +266,33 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen>
     }
 
     _tts.haptic(HapticKind.tap);
-    unawaited(_tts.speak('جارٍ فتح رسالة نصية إلى ${member.name}'));
+    unawaited(_tts.speak('جارٍ تجهيز رسالة استغاثة مع موقعك إلى ${member.name}'));
+
+    String mapsLink = '';
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      final perm = await Geolocator.checkPermission();
+      if (enabled &&
+          (perm == LocationPermission.always ||
+              perm == LocationPermission.whileInUse)) {
+        final pos = await Geolocator.getCurrentPosition(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.medium,
+            timeLimit: Duration(seconds: 4),
+          ),
+        );
+        mapsLink =
+            '\nموقعي الحالي: https://www.google.com/maps/search/?api=1&query=${pos.latitude},${pos.longitude}';
+      }
+    } catch (_) {
+      // إذا تعذّر الموقع نُرسل رسالة الاستغاثة مباشرةً دون تعطيل
+    }
 
     final uri = Uri(
       scheme: 'sms',
       path: phone,
       queryParameters: <String, String>{
-        'body': 'أحتاج إلى مساعدتك الآن عبر تطبيق بصيرة.',
+        'body': 'أحتاج إلى مساعدتك الآن عبر تطبيق بصيرة.$mapsLink',
       },
     );
 
