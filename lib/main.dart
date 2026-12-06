@@ -28,6 +28,8 @@ import 'features/settings/presentation/settings_screen.dart';
 import 'features/splash/presentation/splash_screen.dart';
 import 'features/vision/presentation/live_vision_screen.dart';
 import 'firebase_options.dart';
+import 'services/local_audio_alert_service.dart';
+import 'services/stt_service.dart';
 import 'services/voice_command_router.dart';
 import 'theme/app_theme.dart';
 
@@ -570,6 +572,31 @@ class ShiraaApp extends StatefulWidget {
   static final GlobalKey<NavigatorState> navigatorKey =
       GlobalKey<NavigatorState>();
 
+  /// حارس دورة حياة التطبيق الشامل: يوقف النطق (TTS) والميكروفون (STT) والتنبيهات
+  /// غير الطارئة فوراً عند تصغير التطبيق للخلفية مع استثناء مكالمات الطوارئ النشطة ورنينها.
+  static void handleAppLifecycleChange(AppLifecycleState state) {
+    switch (state) {
+      case AppLifecycleState.resumed:
+        unawaited(TtsHapticService.instance.setAppInBackground(false));
+        break;
+      case AppLifecycleState.paused:
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.detached:
+        // إيقاف جلسات الأوامر الصوتية والميكروفون غير المرتبطة بمكالمات Agora فوراً.
+        unawaited(OfflineVoiceCommandService.instance.stopForBackground());
+        unawaited(SttService.stopAllActiveListening());
+        // استثناء حرج: عدم إسكات أو قطع أي مكالمة طوارئ نشطة أو نداء وارد يرن حالياً.
+        if (!FamilyHelpService.instance.hasActiveEmergencyCallOrRing) {
+          unawaited(TtsHapticService.instance.setAppInBackground(true));
+          unawaited(LocalAudioAlertService.stopAllNonCallAlerts());
+        }
+        break;
+      case AppLifecycleState.inactive:
+        // لا نوقف الصوت العام على inactive لتفادي مقاطعة نوافذ أذونات نظام أندرويد.
+        break;
+    }
+  }
+
   @override
   State<ShiraaApp> createState() => _ShiraaAppState();
 }
@@ -709,6 +736,11 @@ class _ShiraaAppState extends State<ShiraaApp> with WidgetsBindingObserver {
     SystemChrome.setSystemUIOverlayStyle(
       AppTheme.systemUiOverlayStyle(_settings.themePreference),
     );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    ShiraaApp.handleAppLifecycleChange(state);
   }
 
   @override

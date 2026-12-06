@@ -183,6 +183,31 @@ class OfflineVoiceCommandService extends ChangeNotifier {
     }
   }
 
+  /// يوقف الاستماع الصوتي فوراً عند انتقال التطبيق للخلفية دون أي تأخير أو نطق لاحق.
+  Future<void> stopForBackground() async {
+    _userCancelled = true;
+    _cancelDoneGraceTimer();
+    _completeActiveListen();
+    try {
+      if (_speech.isListening) {
+        await _speech.stop();
+      }
+    } catch (e) {
+      debugPrint(
+        'OfflineVoiceCommandService.stopForBackground stop failed: $e',
+      );
+    }
+    try {
+      await _speech.cancel();
+    } catch (e) {
+      debugPrint(
+        'OfflineVoiceCommandService.stopForBackground cancel failed: $e',
+      );
+    }
+    _busy = false;
+    _setState(VoiceUiState.idle);
+  }
+
   /// يوقف أي استماع صوتي جارٍ ويحرّر الميكروفون تماماً (`stop` + `cancel`).
   ///
   /// يُستدعى تلقائياً قبل بدء أو قبول أي مكالمة Agora لمنع تعارض الميكروفون والصوت.
@@ -441,6 +466,9 @@ class OfflineVoiceCommandService extends ChangeNotifier {
   // ---------------------------------------------------------------------------
 
   Future<void> activate({bool skipPrompt = false}) async {
+    if (_tts.isAppInBackground) {
+      return;
+    }
     if (_busy) {
       _userCancelled = true;
       if (_state == VoiceUiState.listening) {

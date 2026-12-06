@@ -65,7 +65,8 @@ class IncomingHelpRequestSheet extends StatefulWidget {
 class _IncomingHelpRequestSheetState extends State<IncomingHelpRequestSheet> {
   final FamilyHelpService _service = FamilyHelpService.instance;
   final TtsHapticService _tts = TtsHapticService.instance;
-  final LocalAudioAlertService _audioAlert = LocalAudioAlertService();
+  final LocalAudioAlertService _audioAlert =
+      LocalAudioAlertService(isEmergencyCallAlert: true);
 
   StreamSubscription<HelpRequestModel?>? _sub;
   late HelpRequestModel _current;

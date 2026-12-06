@@ -65,6 +65,9 @@ class LiveVisionViewModel extends ChangeNotifier {
   bool _announcedPermissionDenied = false;
   bool _pendingAutoStartAfterGrant = false;
   bool _requestingPermission = false;
+  bool _isInBackground = false;
+  bool _pausedByLifecycle = false;
+  bool _wasScanningBeforeBackground = false;
   int _lastCompletedMs = 0;
   String? _lastSpokenAnnouncement;
   int _lastSpokenAnnouncementMs = 0;
@@ -78,6 +81,15 @@ class LiveVisionViewModel extends ChangeNotifier {
       !cameraPermissionDenied && camera != null && camera!.value.isInitialized;
   bool get torchEnabled => _autoTorch.torchOn;
   bool get manualFlashOverride => _autoTorch.manualOverride;
+
+  @visibleForTesting
+  bool get isInBackground => _isInBackground;
+
+  @visibleForTesting
+  bool get wasScanningBeforeBackground => _wasScanningBeforeBackground;
+
+  @visibleForTesting
+  bool get isStreaming => _streaming;
 
   Future<CameraPermissionOutcome> _requestCameraPermission() {
     if (_permissionRequester != null) {
@@ -265,13 +277,17 @@ class LiveVisionViewModel extends ChangeNotifier {
     }
   }
 
-  /// يتحقق تلقائياً من حالة إذن الكاميرا عند عودة المستخدم من إعدادات النظام.
+  /// يتحقق تلقائياً من حالة إذن الكاميرا عند عودة المستخدم من الخلفية أو إعدادات النظام،
+  /// ويستأنف الفحص المحلي فقط إذا كان نشطاً قبل التصغير وبقي إذن الكاميرا ممنوحاً.
   Future<void> onAppResumed() async {
     if (_disposed) return;
+    _isInBackground = false;
     final outcome = await _checkCameraPermission();
     if (_disposed) return;
 
     if (outcome != CameraPermissionOutcome.granted) {
+      _wasScanningBeforeBackground = false;
+      _pausedByLifecycle = false;
       final permanentlyDenied =
           outcome == CameraPermissionOutcome.permanentlyDenied;
       if (!cameraPermissionDenied ||
@@ -286,8 +302,26 @@ class LiveVisionViewModel extends ChangeNotifier {
       return;
     }
 
+    final bool shouldResumeScan =
+        _pausedByLifecycle && _wasScanningBeforeBackground;
+    _pausedByLifecycle = false;
+    _wasScanningBeforeBackground = false;
+
     if (cameraPermissionDenied || !cameraReady) {
-      await _openCameraAndMaybeStart(autoStart: _pendingAutoStartAfterGrant);
+      await _openCameraAndMaybeStart(
+        autoStart: shouldResumeScan || _pendingAutoStartAfterGrant,
+      );
+      return;
+    }
+
+    await CameraHelper.resumePreviewSafe(camera);
+    if (_disposed || _isInBackground) return;
+
+    if (shouldResumeScan) {
+      await startScan(announce: false);
+    } else if (statusText == 'تم إيقاف الفحص مؤقتاً في الخلفية') {
+      statusText = 'اضغط "ابدأ الفحص" لاستكشاف ما حولك';
+      _notify();
     }
   }
 
@@ -299,8 +333,8 @@ class LiveVisionViewModel extends ChangeNotifier {
     }
   }
 
-  Future<void> startScan() async {
-    if (_disposed) return;
+  Future<void> startScan({bool announce = true}) async {
+    if (_disposed || _isInBackground) return;
 
     // منع تشغيل نموذج الكشف المحلي أو أي وضع وهمي عند غياب إذن الكاميرا.
     if (cameraPermissionDenied) {
@@ -316,16 +350,16 @@ class LiveVisionViewModel extends ChangeNotifier {
         return;
       }
       await _openCameraAndMaybeStart(autoStart: false);
-      if (_disposed || !cameraReady) return;
+      if (_disposed || !cameraReady || _isInBackground) return;
     }
 
     if (!cameraReady) {
       await _openCameraAndMaybeStart(autoStart: false);
-      if (_disposed || !cameraReady) {
+      if (_disposed || !cameraReady || _isInBackground) {
         scanning = false;
         detections = const [];
         lastWasMock = false;
-        if (!cameraPermissionDenied) {
+        if (!cameraPermissionDenied && !_isInBackground) {
           statusText = 'الكاميرا غير جاهزة حالياً. تعذر بدء الفحص.';
           _notify();
           unawaited(_tts.feedback(statusText, kind: HapticKind.warning));
@@ -343,16 +377,18 @@ class LiveVisionViewModel extends ChangeNotifier {
     lastWasMock = false;
     statusText = 'جارٍ الفحص… ${_vision.modeDescription}';
     _notify();
-    _tts.haptic(HapticKind.success);
-    if (!muted) {
-      _tts.speak('بدأ الفحص المباشر');
+    if (announce) {
+      _tts.haptic(HapticKind.success);
+      if (!muted) {
+        _tts.speak('بدأ الفحص المباشر');
+      }
     }
 
     if (_streaming) return;
     try {
       _streaming = true;
       await camera!.startImageStream(_onFrame);
-      if (_disposed || !scanning) {
+      if (_disposed || !scanning || _isInBackground) {
         try {
           await camera?.stopImageStream();
         } catch (_) {}
@@ -380,6 +416,8 @@ class LiveVisionViewModel extends ChangeNotifier {
 
   Future<void> stopScan({bool announce = true}) async {
     scanning = false;
+    _wasScanningBeforeBackground = false;
+    _pausedByLifecycle = false;
     if (_streaming) {
       try {
         await camera?.stopImageStream();
@@ -474,11 +512,46 @@ class LiveVisionViewModel extends ChangeNotifier {
   /// تبديل الفلاش يدوياً للجلسة الحالية (يتجاوز التحكم التلقائي طوال الجلسة).
   Future<void> toggleManualFlash() => setManualFlash(!torchEnabled);
 
-  /// عند إيقاف التطبيق مؤقتاً في الخلفية: إطفاء الفلاش دائماً لحماية البطارية والخصوصية.
+  /// عند مغادرة الواجهة الأمامية (inactive بدون حوار أذونات): إيقاف الكشف والنطق مؤقتاً.
+  Future<void> onAppInactive() async {
+    if (_disposed || _requestingPermission) return;
+    await _pauseForLifecycle(pausePreview: false);
+  }
+
+  /// عند تصغير التطبيق أو إخفائه في الخلفية: إيقاف بث الكاميرا، نموذج الكشف المحلي، الفلاش، والنطق فوراً.
   Future<void> onAppPaused() async {
     if (_disposed) return;
-    await _turnTorchOff();
+    await _pauseForLifecycle(pausePreview: true);
+  }
+
+  Future<void> _pauseForLifecycle({required bool pausePreview}) async {
+    if (scanning) {
+      _wasScanningBeforeBackground = true;
+    }
+    _pausedByLifecycle = true;
+    _isInBackground = true;
+    scanning = false;
+    _isProcessing = false;
+    detections = const [];
+
+    final tasks = <Future<void>>[];
+    if (_streaming) {
+      _streaming = false;
+      final cam = camera;
+      if (cam != null) {
+        tasks.add(cam.stopImageStream().catchError((Object _) {}));
+      }
+    }
+    tasks.add(_turnTorchOff());
+    if (pausePreview) {
+      tasks.add(CameraHelper.pausePreviewSafe(camera));
+    }
+    if (!cameraPermissionDenied && _wasScanningBeforeBackground) {
+      statusText = 'تم إيقاف الفحص مؤقتاً في الخلفية';
+    }
+    tasks.add(_tts.stop());
     _notify();
+    await Future.wait<void>(tasks);
   }
 
   Future<void> _turnTorchOff() async {
@@ -509,8 +582,12 @@ class LiveVisionViewModel extends ChangeNotifier {
   }
 
   Future<void> _onFrame(CameraImage image) async {
-    // سياسة أحدث إطار فقط: إسقاط أي إطار وارد أثناء المعالجة أو خلال نافذة التهدئة (350ms).
-    if (!scanning || _disposed || _isProcessing || cameraPermissionDenied) {
+    // سياسة أحدث إطار فقط: إسقاط أي إطار وارد أثناء المعالجة أو في الخلفية أو خلال نافذة التهدئة (350ms).
+    if (!scanning ||
+        _disposed ||
+        _isProcessing ||
+        cameraPermissionDenied ||
+        _isInBackground) {
       return;
     }
     final now = DateTime.now().millisecondsSinceEpoch;
@@ -531,10 +608,10 @@ class LiveVisionViewModel extends ChangeNotifier {
         lensDirection: desc?.lensDirection ?? CameraLensDirection.back,
       );
       final result = await _vision.analyzeCameraImage(image, rotation);
-      if (!scanning || _disposed) return;
+      if (!scanning || _disposed || _isInBackground) return;
 
       await _handleAutoTorch(luminance);
-      if (!scanning || _disposed) return;
+      if (!scanning || _disposed || _isInBackground) return;
 
       _apply(result);
     } catch (e) {
@@ -546,7 +623,9 @@ class LiveVisionViewModel extends ChangeNotifier {
   }
 
   void _apply(VisionFrameResult result) {
-    if (!scanning || _disposed || cameraPermissionDenied) return;
+    if (!scanning || _disposed || cameraPermissionDenied || _isInBackground) {
+      return;
+    }
     detections = result.detections;
     lastInferenceMs = result.inferenceMs;
     lastWasMock = result.isMock;
@@ -665,11 +744,18 @@ class _LiveVisionScreenState extends State<LiveVisionScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused) {
-      unawaited(_vm.onAppPaused());
-    } else if (state == AppLifecycleState.resumed) {
-      unawaited(_vm.onAppResumed());
+    switch (state) {
+      case AppLifecycleState.inactive:
+        unawaited(_vm.onAppInactive());
+        break;
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        unawaited(_vm.onAppPaused());
+        break;
+      case AppLifecycleState.resumed:
+        unawaited(_vm.onAppResumed());
+        break;
     }
   }
 

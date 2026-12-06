@@ -19,9 +19,30 @@ class _FakeTtsHapticService implements TtsHapticService {
       <({String message, HapticKind kind})>[];
   final List<String> spoken = <String>[];
   int stopCalls = 0;
+  bool _inBackground = false;
 
   @override
   String lastSpoken = '';
+
+  @override
+  bool get isAppInBackground => _inBackground;
+
+  @override
+  int get stopCallCount => stopCalls;
+
+  @override
+  void resetLifecycleStateForTesting() {
+    _inBackground = false;
+    stopCalls = 0;
+  }
+
+  @override
+  Future<void> setAppInBackground(bool inBackground) async {
+    _inBackground = inBackground;
+    if (inBackground) {
+      await stop();
+    }
+  }
 
   @override
   void addBeforeSpeakHook(Future<void> Function() hook) {}
@@ -37,6 +58,7 @@ class _FakeTtsHapticService implements TtsHapticService {
     String message, {
     HapticKind kind = HapticKind.tap,
     bool interrupt = true,
+    bool allowInBackground = false,
   }) async {
     feedbacks.add((message: message, kind: kind));
     lastSpoken = message;
@@ -56,6 +78,7 @@ class _FakeTtsHapticService implements TtsHapticService {
     String text, {
     bool interrupt = true,
     bool english = false,
+    bool allowInBackground = false,
   }) async {
     spoken.add(text);
     lastSpoken = text;
@@ -65,6 +88,7 @@ class _FakeTtsHapticService implements TtsHapticService {
   Future<void> speakAndWait(
     String text, {
     Duration timeout = const Duration(seconds: 12),
+    bool allowInBackground = false,
   }) async {
     spoken.add(text);
     lastSpoken = text;

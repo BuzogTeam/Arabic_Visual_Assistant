@@ -80,7 +80,11 @@ class CloudAskViewModel extends ChangeNotifier {
   bool _announcedCameraDenied = false;
   bool _requestingCameraPermission = false;
   bool _requestingMicPermission = false;
+  bool _isInBackground = false;
   String _spokenWords = '';
+
+  @visibleForTesting
+  bool get isInBackground => _isInBackground;
 
   String status =
       'اختر ما تريد: وصف المشهد، قراءة نص، قراءة دواء أو فاتورة، أو اسأل بصوتك';
@@ -349,15 +353,18 @@ class CloudAskViewModel extends ChangeNotifier {
     }
   }
 
-  /// يتعافى تلقائياً عند عودة التطبيق من إعدادات النظام بعد تفعيل الكاميرا أو الميكروفون.
+  /// يتعافى تلقائياً عند عودة التطبيق من الخلفية أو إعدادات النظام بعد تفعيل الكاميرا أو الميكروفون.
   Future<void> onAppResumed() async {
     if (_disposed) return;
+    _isInBackground = false;
 
     final camOutcome = await _checkCameraPermission();
     if (_disposed) return;
     if (camOutcome == CameraPermissionOutcome.granted) {
       if (cameraPermissionDenied || !cameraReady) {
         await _openAndConfigureCamera();
+      } else if (!hasSelectedImage) {
+        await CameraHelper.resumePreviewSafe(camera);
       }
     } else if (!cameraPermissionDenied ||
         cameraPermissionPermanentlyDenied !=
@@ -520,10 +527,23 @@ class CloudAskViewModel extends ChangeNotifier {
     }
   }
 
+  /// عند تصغير التطبيق أو إخفائه: إيقاف قراءة الإجابة (TTS)، إلغاء الاستماع الصوتي (STT)،
+  /// إيقاف التنبيهات الصوتية، وإطفاء الفلاش ومعاينة الكاميرا فوراً وبالتوازي.
   Future<void> onAppPaused() async {
     if (_disposed) return;
-    await _pauseHardwareTorch();
+    _isInBackground = true;
+    final tasks = <Future<void>>[];
+    if (listening || _stt.isListening) {
+      _spokenWords = '';
+      listening = false;
+      tasks.add(_stt.cancelListeningSilently());
+    }
+    tasks.add(_audioAlert.stop());
+    tasks.add(_tts.stop());
+    tasks.add(_pauseHardwareTorch());
+    tasks.add(CameraHelper.pausePreviewSafe(camera));
     _notify();
+    await Future.wait<void>(tasks);
   }
 
   Future<void> _pauseHardwareTorch() async {
@@ -555,7 +575,7 @@ class CloudAskViewModel extends ChangeNotifier {
       );
 
   Future<void> askByVoice() async {
-    if (busy) return;
+    if (busy || _isInBackground || _tts.isAppInBackground) return;
 
     if (listening) {
       await _stt.stopListening();
@@ -606,7 +626,11 @@ class CloudAskViewModel extends ChangeNotifier {
         }
       },
       onDone: () async {
-        if (_disposed) return;
+        if (_disposed || _isInBackground || _tts.isAppInBackground) {
+          listening = false;
+          _notify();
+          return;
+        }
         final String question = _spokenWords.trim();
         await _audioAlert.playAlert('assets/audio/listen_stop.wav');
         if (_disposed) return;
@@ -702,7 +726,7 @@ class CloudAskViewModel extends ChangeNotifier {
     final Future<String> responseFuture = call(bytes);
     unawaited(
       _audioAlert.playAlert('assets/audio/processing.wav').then((_) {
-        if (busy && !_disposed) {
+        if (busy && !_disposed && !_isInBackground && !_tts.isAppInBackground) {
           _tts.speak(preSpeech);
         }
       }),
@@ -719,6 +743,9 @@ class CloudAskViewModel extends ChangeNotifier {
     status = ok ? 'وصلت الإجابة' : 'تعذر إكمال الطلب';
     _notify();
 
+    if (_isInBackground || _tts.isAppInBackground) {
+      return;
+    }
     if (!ok) {
       await _audioAlert.playAlert('assets/audio/error_alert.wav');
     }
@@ -790,7 +817,7 @@ class CloudAskViewModel extends ChangeNotifier {
     _disposed = true;
     flashMode = FlashMode.off;
     _hasManualFlashOverride = false;
-    unawaited(_stt.stopListening());
+    unawaited(_stt.cancelListeningSilently());
     unawaited(_audioAlert.dispose());
     final cam = camera;
     camera = null;
@@ -856,11 +883,18 @@ class _CloudAskScreenState extends State<CloudAskScreen>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.inactive ||
-        state == AppLifecycleState.paused) {
-      unawaited(_vm.onAppPaused());
-    } else if (state == AppLifecycleState.resumed) {
-      unawaited(_vm.onAppResumed());
+    switch (state) {
+      case AppLifecycleState.hidden:
+      case AppLifecycleState.paused:
+      case AppLifecycleState.detached:
+        unawaited(_vm.onAppPaused());
+        break;
+      case AppLifecycleState.resumed:
+        unawaited(_vm.onAppResumed());
+        break;
+      case AppLifecycleState.inactive:
+        // لا نوقف الجلسة على inactive حتى لا تتأثر نوافذ الأذونات أو منتقي المعرض.
+        break;
     }
   }
 

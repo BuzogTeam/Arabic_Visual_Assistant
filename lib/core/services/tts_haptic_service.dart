@@ -35,6 +35,29 @@ class TtsHapticService {
   /// عدّاد متصاعد لمنع تداخل أو نطق رسائل قديمة متأخرة عند ورود إطارات جديدة.
   int _speakToken = 0;
 
+  /// هل التطبيق في الخلفية حالياً (لمنع تسرب النطق الصوتي بعد تصغير التطبيق)؟
+  bool _appInBackground = false;
+  int _stopCallCount = 0;
+
+  bool get isAppInBackground => _appInBackground;
+
+  @visibleForTesting
+  int get stopCallCount => _stopCallCount;
+
+  @visibleForTesting
+  void resetLifecycleStateForTesting() {
+    _appInBackground = false;
+    _stopCallCount = 0;
+  }
+
+  /// يحدّث حالة وجود التطبيق في الخلفية ويوقف أي نطق جارٍ فوراً عند التصغير.
+  Future<void> setAppInBackground(bool inBackground) async {
+    _appInBackground = inBackground;
+    if (inBackground) {
+      await stop();
+    }
+  }
+
   /// خطافات تُستدعى قبل النطق لإيقاف/تعليق الاستماع الصوتي (STT) ومنع تعارض AudioFocus على أندرويد.
   final List<Future<void> Function()> _beforeSpeakHooks =
       <Future<void> Function()>[];
@@ -115,23 +138,31 @@ class TtsHapticService {
     String text, {
     bool interrupt = true,
     bool english = false,
+    bool allowInBackground = false,
   }) async {
+    if (_appInBackground && !allowInBackground) return;
     final clean = text.trim();
     if (clean.isEmpty) return;
     final token = ++_speakToken;
     if (!english) lastSpoken = clean;
     try {
       await _runBeforeSpeakHooks();
-      if (token != _speakToken) return;
+      if (token != _speakToken || (_appInBackground && !allowInBackground)) {
+        return;
+      }
       if (interrupt) await _tts.stop();
-      if (token != _speakToken) return;
+      if (token != _speakToken || (_appInBackground && !allowInBackground)) {
+        return;
+      }
       if (english) {
         await _applyLocale(AppConstants.ttsEnglishLocale);
       } else {
         await _applyLocale(AppConstants.ttsArabicLocale,
             fallback: AppConstants.ttsArabicFallbackLocale);
       }
-      if (token != _speakToken) return;
+      if (token != _speakToken || (_appInBackground && !allowInBackground)) {
+        return;
+      }
       await _tts.speak(clean);
     } catch (e) {
       debugPrint('TtsHapticService.speak failed: $e');
@@ -149,24 +180,32 @@ class TtsHapticService {
   Future<void> speakAndWait(
     String text, {
     Duration timeout = const Duration(seconds: 12),
+    bool allowInBackground = false,
   }) async {
+    if (_appInBackground && !allowInBackground) return;
     final clean = text.trim();
     if (clean.isEmpty) return;
     final token = ++_speakToken;
     lastSpoken = clean;
     try {
       await _runBeforeSpeakHooks();
-      if (token != _speakToken) return;
+      if (token != _speakToken || (_appInBackground && !allowInBackground)) {
+        return;
+      }
       await _tts.stop();
       // نمنح مستمع الإلغاء فرصة ليُطلق نفسه قبل إنشاء المُكمِل الجديد.
       await Future<void>.delayed(const Duration(milliseconds: 80));
-      if (token != _speakToken) return;
+      if (token != _speakToken || (_appInBackground && !allowInBackground)) {
+        return;
+      }
       _completeSpeech();
       final done = Completer<void>();
       _speechDone = done;
       await _applyLocale(AppConstants.ttsArabicLocale,
           fallback: AppConstants.ttsArabicFallbackLocale);
-      if (token != _speakToken) return;
+      if (token != _speakToken || (_appInBackground && !allowInBackground)) {
+        return;
+      }
       await _tts.speak(clean);
       await done.future.timeout(timeout, onTimeout: () {});
     } catch (e) {
@@ -177,6 +216,7 @@ class TtsHapticService {
   }
 
   Future<void> stop() async {
+    _stopCallCount++;
     ++_speakToken;
     _completeSpeech();
     try {
@@ -227,10 +267,16 @@ class TtsHapticService {
     String message, {
     HapticKind kind = HapticKind.tap,
     bool interrupt = true,
+    bool allowInBackground = false,
   }) async {
+    if (_appInBackground && !allowInBackground) return;
     // لا ننتظر الاهتزاز حتى لا نؤخر النطق.
     haptic(kind);
-    await speak(message, interrupt: interrupt);
+    await speak(
+      message,
+      interrupt: interrupt,
+      allowInBackground: allowInBackground,
+    );
   }
 
   /// يكرر آخر جملة نُطقت.

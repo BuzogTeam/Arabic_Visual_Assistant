@@ -473,6 +473,26 @@ class FamilyHelpService extends ChangeNotifier {
   /// هل نافذة استلام المكالمة [IncomingHelpRequestSheet] مفتوحة حالياً؟
   bool get isIncomingSheetOpen => _openIncomingSheetRequestId != null;
 
+  /// هل توجد مكالمة طوارئ مرئية/صوتية نشطة أو نداء عون وارد يرن حالياً؟
+  ///
+  /// يُستخدم في حارس دورة حياة التطبيق لضمان عدم قطع مكالمات الطوارئ أو إسكات رنينها
+  /// عند تصغير التطبيق إلى الخلفية.
+  bool get hasActiveEmergencyCallOrRing {
+    if (isIncomingSheetOpen) return true;
+    final callState = _callService?.currentState ?? CallConnectionState.idle;
+    if (callState == CallConnectionState.waitingApproval ||
+        callState == CallConnectionState.connecting ||
+        callState == CallConnectionState.connected ||
+        callState == CallConnectionState.reconnecting) {
+      return true;
+    }
+    if (IncomingCallBridge.instance.isNavigatingToCall ||
+        (IncomingCallBridge.instance.activeCallChannel?.isNotEmpty ?? false)) {
+      return true;
+    }
+    return false;
+  }
+
   /// هل نافذة استلام المكالمة مفتوحة حالياً لهذا الطلب تحديداً؟
   bool isIncomingRequestSheetOpen(String requestId) =>
       requestId.trim().isNotEmpty &&

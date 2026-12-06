@@ -23,11 +23,34 @@ class SttService {
   Timer? _doneGraceTimer;
   Timer? _safetyTimeoutTimer;
 
+  static final Set<SttService> _activeInstances = <SttService>{};
+  static int _stopAllCallCount = 0;
+
+  @visibleForTesting
+  static int get activeInstanceCount => _activeInstances.length;
+
+  @visibleForTesting
+  static int get stopAllCallCount => _stopAllCallCount;
+
+  @visibleForTesting
+  static void resetStopCounterForTesting() {
+    _stopAllCallCount = 0;
+  }
+
   SttService({SpeechToText? speechToText})
       : _speechToText = speechToText ?? SpeechToText();
 
+  /// يوقف ويلغي جميع جلسات الاستماع الصوتي النشطة فوراً عند انتقال التطبيق إلى الخلفية.
+  static Future<void> stopAllActiveListening() async {
+    _stopAllCallCount++;
+    final instances = List<SttService>.of(_activeInstances);
+    for (final instance in instances) {
+      await instance.cancelListeningSilently();
+    }
+  }
+
   /// هل الميكروفون في حالة استماع نشطة حالياً
-  bool get isListening => _speechToText.isListening;
+  bool get isListening => _speechToText.isListening || !_hasNotifiedDone;
   String? get lastError => _lastError;
   bool get microphoneDenied => _microphoneDenied;
   bool get microphonePermanentlyDenied => _microphonePermanentlyDenied;
@@ -154,6 +177,7 @@ class SttService {
     _cancelTimers();
     _activeOnDone = onDone;
     _hasNotifiedDone = false;
+    _activeInstances.add(this);
     TtsHapticService.instance.addBeforeSpeakHook(_pauseForTts);
 
     _safetyTimeoutTimer = Timer(const Duration(seconds: 35), () {
@@ -186,6 +210,28 @@ class SttService {
         _isInitialized = false;
       }
       _notifyDoneOnce();
+    }
+  }
+
+  /// إيقاف الاستماع الصوتي وإلغاء الجلسة بصمت (دون تشغيل `onDone` أو نطق تحذير)
+  /// عند تصغير التطبيق أو إغلاق الشاشة لمنع تسرب الميكروفون أو بدء طلبات في الخلفية.
+  Future<void> cancelListeningSilently() async {
+    _hasNotifiedDone = true;
+    _activeOnDone = null;
+    _cancelTimers();
+    _activeInstances.remove(this);
+    TtsHapticService.instance.removeBeforeSpeakHook(_pauseForTts);
+    try {
+      if (_isInitialized && _speechToText.isListening) {
+        await _speechToText.stop();
+      }
+    } catch (e) {
+      debugPrint('خطأ أثناء إيقاف الاستماع الصوتي في الخلفية: $e');
+    }
+    try {
+      await _speechToText.cancel();
+    } catch (e) {
+      debugPrint('خطأ أثناء إلغاء الاستماع الصوتي في الخلفية: $e');
     }
   }
 
@@ -246,6 +292,7 @@ class SttService {
     }
     _hasNotifiedDone = true;
     _cancelTimers();
+    _activeInstances.remove(this);
     TtsHapticService.instance.removeBeforeSpeakHook(_pauseForTts);
     final void Function()? callback = _activeOnDone;
     _activeOnDone = null;
