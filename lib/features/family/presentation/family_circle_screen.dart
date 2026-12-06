@@ -895,37 +895,49 @@ class _MemberCard extends StatelessWidget {
               ),
             ],
           ),
-          const SizedBox(height: 14),
-          Row(
-            children: [
-              Expanded(
-                flex: 3,
-                child: FamilyActionButton(
-                  icon: Icons.sos_rounded,
-                  label: 'طلب مساعدة',
-                  hint: 'يرسل طلب مساعدة مباشر إلى ${member.name}',
-                  tone: FamilyButtonTone.primary,
-                  minHeight: FamilyDesign.secondaryButtonHeight,
-                  speakOnPress: '',
-                  onPressed: busy ? null : onDirectHelp,
-                ),
-              ),
-              if (member.phone.trim().isNotEmpty) ...[
-                const SizedBox(width: 10),
+          if (member.isCloud) ...[
+            const SizedBox(height: 14),
+            Row(
+              children: [
                 Expanded(
-                  flex: 2,
+                  flex: 3,
                   child: FamilyActionButton(
-                    icon: Icons.call_outlined,
-                    label: 'اتصال',
-                    hint: 'يتصل هاتفياً بـ ${member.name}',
-                    tone: FamilyButtonTone.secondary,
+                    icon: Icons.sos_rounded,
+                    label: 'طلب مساعدة',
+                    hint: 'يرسل طلب مساعدة مباشر إلى ${member.name}',
+                    tone: FamilyButtonTone.primary,
                     minHeight: FamilyDesign.secondaryButtonHeight,
-                    onPressed: onCall,
+                    speakOnPress: '',
+                    onPressed: busy ? null : onDirectHelp,
                   ),
                 ),
+                if (member.phone.trim().isNotEmpty) ...[
+                  const SizedBox(width: 10),
+                  Expanded(
+                    flex: 2,
+                    child: FamilyActionButton(
+                      icon: Icons.call_outlined,
+                      label: 'اتصال',
+                      hint: 'يتصل هاتفياً بـ ${member.name}',
+                      tone: FamilyButtonTone.secondary,
+                      minHeight: FamilyDesign.secondaryButtonHeight,
+                      onPressed: onCall,
+                    ),
+                  ),
+                ],
               ],
-            ],
-          ),
+            ),
+          ] else if (member.phone.trim().isNotEmpty) ...[
+            const SizedBox(height: 14),
+            FamilyActionButton(
+              icon: Icons.call_outlined,
+              label: 'اتصال',
+              hint: 'يتصل هاتفياً بـ ${member.name}',
+              tone: FamilyButtonTone.secondary,
+              minHeight: FamilyDesign.secondaryButtonHeight,
+              onPressed: onCall,
+            ),
+          ],
         ],
       ),
     );
