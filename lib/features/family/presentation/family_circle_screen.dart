@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/offline_voice_command_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
+import '../../../core/widgets/accessible_widgets.dart';
 import '../../../core/widgets/voice_command_scope.dart';
 import '../../../services/voice_command_router.dart';
 import '../../../theme/app_theme.dart';
@@ -33,15 +34,19 @@ class FamilyCircleScreen extends StatefulWidget {
   State<FamilyCircleScreen> createState() => _FamilyCircleScreenState();
 }
 
-class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
+class _FamilyCircleScreenState extends State<FamilyCircleScreen>
+    with WidgetsBindingObserver {
   final FamilyHelpService _service = FamilyHelpService.instance;
   final TtsHapticService _tts = TtsHapticService.instance;
 
   bool _sending = false;
   Timer? _snackBarDismissTimer;
+  LocationAcquisitionStatus? _locationIssueStatus;
+  String? _locationIssueMessage;
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _snackBarDismissTimer?.cancel();
     _snackBarDismissTimer = null;
     super.dispose();
@@ -50,6 +55,7 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     // ضمان حفظ رمز الدعوة في Firestore وتشغيل البث اللحظي لأعضاء الدائرة فور فتح الشاشة.
     unawaited(_service.ensureCloudInviteCode());
     // إيقاظ خفيف غير حاجب لخادم Render المجاني قبل إرسال أي نداء طوارئ.
@@ -153,6 +159,38 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
 
   Future<void> _requestGeneralHelp() => _sendHelpRequest();
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _locationIssueStatus != null) {
+      unawaited(_refreshLocationIssueOnResume());
+    }
+  }
+
+  Future<void> _refreshLocationIssueOnResume() async {
+    final ready = await _service.isLocationReadyNow();
+    if (!mounted || !ready) return;
+    setState(() {
+      _locationIssueStatus = null;
+      _locationIssueMessage = null;
+    });
+  }
+
+  Future<void> _resolveLocationIssue() async {
+    final status = _locationIssueStatus;
+    if (status == null) return;
+    final grantedNow = await _service.resolveLocationPermissionIssue(status);
+    if (!mounted) return;
+    if (grantedNow) {
+      setState(() {
+        _locationIssueStatus = null;
+        _locationIssueMessage = null;
+      });
+      const msg = 'تم تفعيل إذن الموقع. يمكنك الآن الضغط على إرسال موقعي الحالي.';
+      _showFeedbackSnackBar(msg, isSuccess: true);
+      await _tts.feedback(msg, kind: HapticKind.success);
+    }
+  }
+
   /// أمر "أرسل موقعي": جلب الموقع الجغرافي الحقيقي وانتظار حفظه في Firestore قبل إعلان النجاح.
   Future<void> _sendMyLocation() async {
     if (_sending) return;
@@ -164,7 +202,22 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
     if (!mounted) return;
 
     final isSuccess = result.outcome == QuickHelpOutcome.sent;
-    setState(() => _sending = false);
+    final locStatus = result.locationStatus;
+    final isLocationGuardIssue = !isSuccess &&
+        (locStatus == LocationAcquisitionStatus.serviceDisabled ||
+            locStatus == LocationAcquisitionStatus.permissionDenied ||
+            locStatus == LocationAcquisitionStatus.permissionPermanentlyDenied);
+
+    setState(() {
+      _sending = false;
+      if (isSuccess) {
+        _locationIssueStatus = null;
+        _locationIssueMessage = null;
+      } else if (isLocationGuardIssue) {
+        _locationIssueStatus = locStatus;
+        _locationIssueMessage = result.message;
+      }
+    });
     _showFeedbackSnackBar(
       result.message,
       isSuccess: isSuccess,
@@ -490,6 +543,29 @@ class _FamilyCircleScreenState extends State<FamilyCircleScreen> {
                   speakOnPress: '',
                   onPressed: _sending ? null : _sendMyLocation,
                 ),
+                if (_locationIssueStatus != null) ...[
+                  const SizedBox(height: FamilyDesign.itemGap),
+                  PermissionWarningBanner(
+                    icon: _locationIssueStatus ==
+                            LocationAcquisitionStatus.serviceDisabled
+                        ? Icons.location_off_rounded
+                        : Icons.location_disabled_rounded,
+                    title: _locationIssueStatus ==
+                            LocationAcquisitionStatus.serviceDisabled
+                        ? 'خدمة الموقع (GPS) غير مفعّلة'
+                        : 'إذن الموقع غير مفعّل',
+                    subtitle: _locationIssueMessage,
+                    actionLabel: _locationIssueStatus ==
+                            LocationAcquisitionStatus.serviceDisabled
+                        ? 'تفعيل خدمة الموقع'
+                        : 'تفعيل إذن الموقع',
+                    actionHint: _locationIssueStatus ==
+                            LocationAcquisitionStatus.serviceDisabled
+                        ? 'يفتح إعدادات الموقع في الجهاز لتفعيل GPS'
+                        : 'يطلب تفعيل إذن الموقع أو يفتح إعدادات التطبيق',
+                    onAction: _resolveLocationIssue,
+                  ),
+                ],
 
                 const SizedBox(height: FamilyDesign.sectionGap),
 

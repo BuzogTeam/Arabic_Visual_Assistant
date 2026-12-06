@@ -7,6 +7,7 @@ import '../../services/voice_command_router.dart';
 import '../../theme/app_theme.dart';
 import '../constants/app_constants.dart';
 import '../services/offline_voice_command_service.dart';
+import 'accessible_widgets.dart';
 import 'voice_guide_sheet.dart';
 
 /// يلفّ شاشة كاملة (Scaffold) ويضيف لها:
@@ -63,13 +64,15 @@ class VoiceCommandScope extends StatefulWidget {
   State<VoiceCommandScope> createState() => _VoiceCommandScopeState();
 }
 
-class _VoiceCommandScopeState extends State<VoiceCommandScope> {
+class _VoiceCommandScopeState extends State<VoiceCommandScope>
+    with WidgetsBindingObserver {
   final OfflineVoiceCommandService _service =
       OfflineVoiceCommandService.instance;
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _service.registerScreen(
       owner: this,
       screenId: widget.screenId,
@@ -80,6 +83,13 @@ class _VoiceCommandScopeState extends State<VoiceCommandScope> {
       onBeforeLeave: widget.onBeforeLeave,
       onInterrupt: widget.onInterrupt,
     );
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_service.refreshMicrophonePermissionOnResume());
+    }
   }
 
   @override
@@ -99,6 +109,7 @@ class _VoiceCommandScopeState extends State<VoiceCommandScope> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _service.unregisterScreen(this);
     super.dispose();
   }
@@ -138,11 +149,35 @@ class _VoiceCommandScopeState extends State<VoiceCommandScope> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (widget.showGuideButton)
-                        _VoiceGuideHintBanner(
-                          service: _service,
-                          onTap: () => VoiceGuideSheet.show(context),
-                        ),
+                      ListenableBuilder(
+                        listenable: _service,
+                        builder: (context, _) {
+                          if (!_service.microphonePermissionDenied) {
+                            return widget.showGuideButton
+                                ? _VoiceGuideHintBanner(
+                                    service: _service,
+                                    onTap: () => VoiceGuideSheet.show(context),
+                                  )
+                                : const SizedBox.shrink();
+                          }
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: PermissionWarningBanner(
+                              icon: Icons.mic_off_rounded,
+                              title: 'إذن الميكروفون غير مفعّل',
+                              subtitle: OfflineVoiceCommandService
+                                  .micPermissionDeniedMessage,
+                              actionLabel: 'تفعيل إذن الميكروفون',
+                              actionHint:
+                                  _service.microphonePermissionPermanentlyDenied
+                                      ? 'يفتح إعدادات التطبيق لتفعيل إذن الميكروفون'
+                                      : 'يطلب منح إذن الميكروفون لاستخدام الأوامر الصوتية',
+                              onAction: _service
+                                  .requestMicrophonePermissionOrOpenSettings,
+                            ),
+                          );
+                        },
+                      ),
                       Row(
                         crossAxisAlignment: CrossAxisAlignment.center,
                         children: [
@@ -368,10 +403,14 @@ class _MicButton extends StatelessWidget {
         final IconData icon;
         switch (state) {
           case VoiceUiState.idle:
-            title = 'تحدّث بالأوامر الصوتية';
+            title = service.microphonePermissionDenied
+                ? 'إذن الميكروفون غير مفعّل'
+                : 'تحدّث بالأوامر الصوتية';
             subtitle = service.statusHint ??
                 'اضغط هنا أو اضغط مطولاً في أي مكان فارغ';
-            icon = Icons.mic;
+            icon = service.microphonePermissionDenied
+                ? Icons.mic_off_rounded
+                : Icons.mic;
             break;
           case VoiceUiState.prompting:
             title = 'تفضل، أنا أستمع إليك';

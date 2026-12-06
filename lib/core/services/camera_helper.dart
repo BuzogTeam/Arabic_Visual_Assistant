@@ -2,35 +2,121 @@ import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+/// نتيجة فحص أو طلب إذن الكاميرا (يميز بين المنح والرفض والرفض الدائم).
+enum CameraPermissionOutcome { granted, denied, permanentlyDenied }
+
+/// نتيجة مفصّلة لفتح الكاميرا الخلفية تميّز بين رفض الإذن وتعذّر العتاد.
+class CameraOpenResult {
+  const CameraOpenResult({
+    this.controller,
+    this.permissionDenied = false,
+    this.error,
+  });
+
+  final CameraController? controller;
+  final bool permissionDenied;
+  final Object? error;
+}
+
 /// مساعد مشترك لفتح الكاميرا الخلفية، التحكم الآمن بالفلاش، وحساب سطوع المشهد.
 class CameraHelper {
   CameraHelper._();
 
-  static Future<bool> ensureCameraPermission() async {
-    if (kIsWeb) return true;
+  static CameraPermissionOutcome _outcomeFromStatus(PermissionStatus status) {
+    if (status.isGranted) {
+      return CameraPermissionOutcome.granted;
+    }
+    if (status.isPermanentlyDenied || status.isRestricted) {
+      return CameraPermissionOutcome.permanentlyDenied;
+    }
+    return CameraPermissionOutcome.denied;
+  }
+
+  /// يفحص حالة إذن الكاميرا الحالية بدون إظهار نافذة طلب جديدة.
+  static Future<CameraPermissionOutcome> checkCameraPermissionStatus() async {
+    if (kIsWeb) return CameraPermissionOutcome.granted;
     try {
-      final status = await Permission.camera.request();
-      return status.isGranted;
+      final status = await Permission.camera.status;
+      return _outcomeFromStatus(status);
+    } catch (e) {
+      debugPrint('Camera permission status check failed: $e');
+      return CameraPermissionOutcome.denied;
+    }
+  }
+
+  /// يطلب إذن الكاميرا ويعيد النتيجة الدقيقة (ممنوح / مرفوض / مرفوض دائماً).
+  static Future<CameraPermissionOutcome> requestCameraPermissionStatus() async {
+    if (kIsWeb) return CameraPermissionOutcome.granted;
+    try {
+      var status = await Permission.camera.status;
+      if (status.isGranted) {
+        return CameraPermissionOutcome.granted;
+      }
+      status = await Permission.camera.request();
+      return _outcomeFromStatus(status);
     } catch (e) {
       debugPrint('Camera permission request failed: $e');
+      return CameraPermissionOutcome.denied;
+    }
+  }
+
+  static Future<bool> ensureCameraPermission() async {
+    final outcome = await requestCameraPermissionStatus();
+    return outcome == CameraPermissionOutcome.granted;
+  }
+
+  /// يفتح صفحة إعدادات التطبيق على الجهاز لتمكين الأذونات المرفوضة دائماً.
+  static Future<bool> openAppPermissionSettings() async {
+    if (kIsWeb) return false;
+    try {
+      return await openAppSettings();
+    } catch (e) {
+      debugPrint('openAppSettings failed: $e');
       return false;
     }
   }
 
-  /// يفتح الكاميرا الخلفية. يعيد null عند عدم توفر كاميرا (مثل بعض المحاكيات).
-  static Future<CameraController?> openBackCamera({
+  /// يكتشف ما إذا كان الخطأ ناتجاً عن رفض أو تقييد إذن الكاميرا.
+  static bool isPermissionCameraException(Object error) {
+    if (error is CameraException) {
+      final code = error.code.toLowerCase();
+      final desc = (error.description ?? '').toLowerCase();
+      if (code.contains('accessdenied') ||
+          code.contains('access_denied') ||
+          code.contains('accessrestricted') ||
+          code.contains('permission') ||
+          code.contains('notauthorized') ||
+          code.contains('not_authorized') ||
+          desc.contains('permission') ||
+          desc.contains('access denied') ||
+          desc.contains('securityexception')) {
+        return true;
+      }
+    }
+    final text = error.toString().toLowerCase();
+    return text.contains('cameraaccessdenied') ||
+        text.contains('cameraaccessrestricted') ||
+        text.contains('permission denied') ||
+        text.contains('securityexception');
+  }
+
+  /// يفتح الكاميرا الخلفية ويعيد تفاصيل الخطأ لتمييز رفض الإذن عن عدم توفر العتاد.
+  static Future<CameraOpenResult> openBackCameraDetailed({
     ResolutionPreset preset = ResolutionPreset.medium,
   }) async {
+    CameraController? controller;
     try {
       final cameras = await availableCameras();
-      if (cameras.isEmpty) return null;
+      if (cameras.isEmpty) {
+        return const CameraOpenResult();
+      }
       final back = cameras.firstWhere(
         (c) => c.lensDirection == CameraLensDirection.back,
         orElse: () => cameras.first,
       );
       final bool isAndroid =
           !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-      final controller = CameraController(
+      controller = CameraController(
         back,
         preset,
         enableAudio: false,
@@ -40,11 +126,26 @@ class CameraHelper {
             : ImageFormatGroup.bgra8888,
       );
       await controller.initialize();
-      return controller;
+      return CameraOpenResult(controller: controller);
     } catch (e) {
-      debugPrint('openBackCamera failed: $e');
-      return null;
+      debugPrint('openBackCameraDetailed failed: $e');
+      try {
+        await controller?.dispose();
+      } catch (_) {}
+      return CameraOpenResult(
+        controller: null,
+        permissionDenied: isPermissionCameraException(e),
+        error: e,
+      );
     }
+  }
+
+  /// يفتح الكاميرا الخلفية. يعيد null عند عدم توفر كاميرا (مثل بعض المحاكيات).
+  static Future<CameraController?> openBackCamera({
+    ResolutionPreset preset = ResolutionPreset.medium,
+  }) async {
+    final result = await openBackCameraDetailed(preset: preset);
+    return result.controller;
   }
 
   /// يحسب متوسط سطوع المشهد (0..255) بأقل استهلاك للمعالج عبر أخذ عينات متباعدة.

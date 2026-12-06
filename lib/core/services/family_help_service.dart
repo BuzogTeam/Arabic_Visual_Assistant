@@ -40,10 +40,16 @@ enum QuickHelpOutcome { noMembers, sent, failed }
 
 /// نتيجة عملية طلب المساعدة.
 class QuickHelpResult {
-  const QuickHelpResult(this.outcome, this.message, {this.sharedLocation});
+  const QuickHelpResult(
+    this.outcome,
+    this.message, {
+    this.sharedLocation,
+    this.locationStatus,
+  });
   final QuickHelpOutcome outcome;
   final String message;
   final SharedLocationModel? sharedLocation;
+  final LocationAcquisitionStatus? locationStatus;
 }
 
 /// نتيجة حذف سجل واحد أو مسح سجل مكالمات العون بالكامل.
@@ -70,6 +76,7 @@ enum LocationAcquisitionStatus {
   success,
   serviceDisabled,
   permissionDenied,
+  permissionPermanentlyDenied,
   failed,
 }
 
@@ -159,6 +166,8 @@ class FamilyHelpService extends ChangeNotifier {
     required SharedLocationModel sharedLocation,
     FamilyMember? to,
   })? _locationPushOverride;
+  Future<bool> Function(LocationAcquisitionStatus status)?
+      _locationPermissionActionOverride;
 
   /// يتيح حقن مزود الموقع وكاتب Firestore للاختبارات دون الاعتماد على GPS حقيقي أو شبكة.
   @visibleForTesting
@@ -181,6 +190,8 @@ class FamilyHelpService extends ChangeNotifier {
       required SharedLocationModel sharedLocation,
       FamilyMember? to,
     })? pushDispatcher,
+    Future<bool> Function(LocationAcquisitionStatus status)?
+        locationPermissionAction,
   }) {
     _uid = uid;
     _familyId = familyId;
@@ -190,6 +201,7 @@ class FamilyHelpService extends ChangeNotifier {
     _locationAcquisitionOverride = locationAcquirer;
     _shareLocationOverride = locationWriter;
     _locationPushOverride = pushDispatcher;
+    _locationPermissionActionOverride = locationPermissionAction;
   }
 
   @visibleForTesting
@@ -197,6 +209,7 @@ class FamilyHelpService extends ChangeNotifier {
     _locationAcquisitionOverride = null;
     _shareLocationOverride = null;
     _locationPushOverride = null;
+    _locationPermissionActionOverride = null;
   }
 
   Future<void> Function(String requestId)? _deleteHistoryEntryOverride;
@@ -1287,16 +1300,25 @@ class FamilyHelpService extends ChangeNotifier {
         return const QuickHelpResult(
           QuickHelpOutcome.failed,
           'خدمة الموقع (GPS) مغلقة حالياً. يرجى تفعيل الموقع من إعدادات الجهاز ثم المحاولة مجدداً.',
+          locationStatus: LocationAcquisitionStatus.serviceDisabled,
         );
       case LocationAcquisitionStatus.permissionDenied:
         return const QuickHelpResult(
           QuickHelpOutcome.failed,
           'لم يتم منح إذن الوصول إلى الموقع الجغرافي. يرجى تفعيل إذن الموقع للتطبيق ثم المحاولة مجدداً.',
+          locationStatus: LocationAcquisitionStatus.permissionDenied,
+        );
+      case LocationAcquisitionStatus.permissionPermanentlyDenied:
+        return const QuickHelpResult(
+          QuickHelpOutcome.failed,
+          'إذن الوصول إلى الموقع الجغرافي مرفوض بشكل دائم. يرجى تفعيله من إعدادات التطبيق ثم المحاولة مجدداً.',
+          locationStatus: LocationAcquisitionStatus.permissionPermanentlyDenied,
         );
       case LocationAcquisitionStatus.failed:
         return const QuickHelpResult(
           QuickHelpOutcome.failed,
           'تعذر تحديد موقعك الجغرافي حالياً. تأكد من قوة إشارة الموقع وحاول مجدداً.',
+          locationStatus: LocationAcquisitionStatus.failed,
         );
       case LocationAcquisitionStatus.success:
         break;
@@ -1364,7 +1386,58 @@ class FamilyHelpService extends ChangeNotifier {
       QuickHelpOutcome.sent,
       'تم إرسال وتأكيد حفظ موقعك الحالي لأفراد العائلة بنجاح ($formattedTime).',
       sharedLocation: savedLocation,
+      locationStatus: LocationAcquisitionStatus.success,
     );
+  }
+
+  /// يطلب إذن الموقع أو يفتح إعدادات الموقع/التطبيق مباشرة لمساعدة المستخدم على التفعيل السريع.
+  ///
+  /// يعيد `true` إذا تم منح إذن الموقع وتفعيله مباشرةً، وإلا `false` (مثلاً عند فتح إعدادات النظام).
+  Future<bool> resolveLocationPermissionIssue(
+    LocationAcquisitionStatus status,
+  ) async {
+    if (_locationPermissionActionOverride != null) {
+      return _locationPermissionActionOverride!(status);
+    }
+    try {
+      if (status == LocationAcquisitionStatus.serviceDisabled) {
+        await Geolocator.openLocationSettings();
+        return false;
+      }
+      if (status == LocationAcquisitionStatus.permissionPermanentlyDenied) {
+        await Geolocator.openAppSettings();
+        return false;
+      }
+      final perm = await Geolocator.requestPermission();
+      if (perm == LocationPermission.whileInUse ||
+          perm == LocationPermission.always) {
+        return true;
+      }
+      if (perm == LocationPermission.deniedForever) {
+        await Geolocator.openAppSettings();
+      }
+      return false;
+    } catch (e) {
+      debugPrint('resolveLocationPermissionIssue failed: $e');
+      return false;
+    }
+  }
+
+  /// يتحقق مما إذا كانت خدمة وإذن الموقع جاهزين حالياً (للتعافي التلقائي بعد العودة من الإعدادات).
+  Future<bool> isLocationReadyNow() async {
+    if (_locationAcquisitionOverride != null) {
+      final res = await _locationAcquisitionOverride!();
+      return res.status == LocationAcquisitionStatus.success;
+    }
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) return false;
+      final perm = await Geolocator.checkPermission();
+      return perm == LocationPermission.whileInUse ||
+          perm == LocationPermission.always;
+    } catch (_) {
+      return false;
+    }
   }
 
   Future<void> _dispatchOptionalLocationPush({
@@ -1433,8 +1506,12 @@ class FamilyHelpService extends ChangeNotifier {
       if (permission == LocationPermission.denied) {
         permission = await Geolocator.requestPermission();
       }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
+      if (permission == LocationPermission.deniedForever) {
+        return const LocationAcquisitionResult(
+          status: LocationAcquisitionStatus.permissionPermanentlyDenied,
+        );
+      }
+      if (permission == LocationPermission.denied) {
         return const LocationAcquisitionResult(
           status: LocationAcquisitionStatus.permissionDenied,
         );

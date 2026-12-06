@@ -4,6 +4,7 @@ import 'package:camera/camera.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 import '../../../core/constants/app_constants.dart';
 import '../../../core/services/camera_helper.dart';
@@ -24,30 +25,61 @@ import '../../../theme/app_theme.dart';
 class CloudAskViewModel extends ChangeNotifier {
   CloudAskViewModel({
     Future<bool> Function()? permissionRequester,
+    Future<CameraPermissionOutcome> Function()? detailedPermissionRequester,
+    Future<CameraPermissionOutcome> Function()? permissionStatusChecker,
     Future<CameraController?> Function()? cameraOpener,
+    Future<CameraOpenResult> Function()? detailedCameraOpener,
     Future<bool> Function(CameraController? controller, FlashMode mode)?
         flashModeSetter,
+    Future<bool> Function()? settingsOpener,
+    SttService? sttService,
+    TtsHapticService? tts,
   })  : _permissionRequester = permissionRequester,
+        _detailedPermissionRequester = detailedPermissionRequester,
+        _permissionStatusChecker = permissionStatusChecker,
         _cameraOpener = cameraOpener,
-        _flashModeSetter = flashModeSetter;
+        _detailedCameraOpener = detailedCameraOpener,
+        _flashModeSetter = flashModeSetter,
+        _settingsOpener = settingsOpener,
+        _stt = sttService ?? SttService(),
+        _tts = tts ?? TtsHapticService.instance;
+
+  static const String cameraPermissionRequiredBadge = 'إذن الكاميرا مطلوب';
+  static const String cameraPermissionDeniedTitle = 'إذن الكاميرا غير مفعّل';
+  static const String cameraPermissionDeniedSubtitle =
+      'يرجى تفعيل إذن الكاميرا لاستخدام المساعد الذكي.';
+  static const String micPermissionDeniedMessage =
+      'يرجى تفعيل إذن الميكروفون لاستخدام الأوامر الصوتية.';
 
   final CloudAssistantService _cloud = CloudAssistantService.instance;
-  final TtsHapticService _tts = TtsHapticService.instance;
-  final SttService _stt = SttService();
+  final TtsHapticService _tts;
+  final SttService _stt;
   final LocalAudioAlertService _audioAlert = LocalAudioAlertService();
   final ImagePicker _imagePicker = ImagePicker();
   final Future<bool> Function()? _permissionRequester;
+  final Future<CameraPermissionOutcome> Function()?
+      _detailedPermissionRequester;
+  final Future<CameraPermissionOutcome> Function()? _permissionStatusChecker;
   final Future<CameraController?> Function()? _cameraOpener;
+  final Future<CameraOpenResult> Function()? _detailedCameraOpener;
   final Future<bool> Function(CameraController? controller, FlashMode mode)?
       _flashModeSetter;
+  final Future<bool> Function()? _settingsOpener;
 
   CameraController? camera;
   Uint8List? _selectedImageBytes;
   bool busy = false;
   bool listening = false;
+  bool cameraPermissionDenied = false;
+  bool cameraPermissionPermanentlyDenied = false;
+  bool microphonePermissionDenied = false;
+  bool microphonePermissionPermanentlyDenied = false;
   FlashMode flashMode = FlashMode.auto;
   bool _hasManualFlashOverride = false;
   bool _disposed = false;
+  bool _announcedCameraDenied = false;
+  bool _requestingCameraPermission = false;
+  bool _requestingMicPermission = false;
   String _spokenWords = '';
 
   String status =
@@ -56,7 +88,8 @@ class CloudAskViewModel extends ChangeNotifier {
   String? lastProvider;
   String? lastError;
 
-  bool get cameraReady => camera != null && camera!.value.isInitialized;
+  bool get cameraReady =>
+      !cameraPermissionDenied && camera != null && camera!.value.isInitialized;
   bool get torchEnabled => flashMode == FlashMode.torch;
   bool get isAutoFlash => flashMode == FlashMode.auto;
   Uint8List? get selectedImageBytes => _selectedImageBytes;
@@ -75,38 +108,278 @@ class CloudAskViewModel extends ChangeNotifier {
     return CameraHelper.setFlashModeSafe(controller, mode);
   }
 
-  Future<void> init() async {
-    final granted = _permissionRequester != null
-        ? await _permissionRequester()
-        : await CameraHelper.ensureCameraPermission();
-    if (_disposed) return;
-    if (!granted) {
-      status =
-          'إذن الكاميرا غير ممنوح. يمكنك منح الإذن أو اختيار صورة من المعرض.';
-      _tts.speak('إذن الكاميرا غير ممنوح. يمكنك اختيار صورة من المعرض.');
-      _notify();
-      return;
+  Future<CameraPermissionOutcome> _requestCameraPermission() async {
+    if (_detailedPermissionRequester != null) {
+      return _detailedPermissionRequester();
     }
-    final opened = _cameraOpener != null
-        ? await _cameraOpener()
-        : await CameraHelper.openBackCamera(preset: ResolutionPreset.high);
-    if (_disposed) {
-      await _applyFlashMode(opened, FlashMode.off);
+    if (_permissionRequester != null) {
+      final granted = await _permissionRequester();
+      return granted
+          ? CameraPermissionOutcome.granted
+          : CameraPermissionOutcome.denied;
+    }
+    return CameraHelper.requestCameraPermissionStatus();
+  }
+
+  Future<CameraPermissionOutcome> _checkCameraPermission() async {
+    if (_permissionStatusChecker != null) {
+      return _permissionStatusChecker();
+    }
+    if (_detailedPermissionRequester != null) {
+      return _detailedPermissionRequester();
+    }
+    if (_permissionRequester != null) {
+      final granted = await _permissionRequester();
+      return granted
+          ? CameraPermissionOutcome.granted
+          : CameraPermissionOutcome.denied;
+    }
+    return CameraHelper.checkCameraPermissionStatus();
+  }
+
+  Future<CameraOpenResult> _openCamera() async {
+    if (_detailedCameraOpener != null) {
+      return _detailedCameraOpener();
+    }
+    if (_cameraOpener != null) {
       try {
-        await opened?.dispose();
-      } catch (_) {}
+        final opened = await _cameraOpener();
+        return CameraOpenResult(controller: opened);
+      } catch (e) {
+        return CameraOpenResult(
+          controller: null,
+          permissionDenied: CameraHelper.isPermissionCameraException(e),
+          error: e,
+        );
+      }
+    }
+    return CameraHelper.openBackCameraDetailed(preset: ResolutionPreset.high);
+  }
+
+  Future<bool> _openAppSettings() {
+    if (_settingsOpener != null) {
+      return _settingsOpener();
+    }
+    return CameraHelper.openAppPermissionSettings();
+  }
+
+  Future<void> _enterCameraPermissionDenied({
+    required bool permanentlyDenied,
+    bool announce = true,
+    bool forceAnnounce = false,
+  }) async {
+    final existingCam = camera;
+    camera = null;
+    cameraPermissionDenied = true;
+    cameraPermissionPermanentlyDenied = permanentlyDenied;
+    if (existingCam != null) {
+      await _safeDisposeCamera(existingCam);
+    }
+    if (_disposed) return;
+
+    if (!hasSelectedImage) {
+      status =
+          '$cameraPermissionDeniedSubtitle يمكنك أيضاً اختيار صورة من المعرض.';
+    }
+    _notify();
+
+    if (announce && (forceAnnounce || !_announcedCameraDenied)) {
+      _announcedCameraDenied = true;
+      await _tts.feedback(
+        '$cameraPermissionDeniedTitle. $cameraPermissionDeniedSubtitle يمكنك أيضاً اختيار صورة من المعرض.',
+        kind: HapticKind.warning,
+      );
+    }
+  }
+
+  Future<void> _openAndConfigureCamera() async {
+    final openResult = await _openCamera();
+    if (_disposed) {
+      await _safeDisposeCamera(openResult.controller);
       return;
     }
+
+    if (openResult.permissionDenied) {
+      await _enterCameraPermissionDenied(
+        permanentlyDenied: false,
+        announce: true,
+      );
+      return;
+    }
+
+    final opened = openResult.controller;
+    final previousCam = camera;
     camera = opened;
+    if (previousCam != null && !identical(previousCam, opened)) {
+      unawaited(_safeDisposeCamera(previousCam));
+    }
+
+    cameraPermissionDenied = false;
+    cameraPermissionPermanentlyDenied = false;
+    _announcedCameraDenied = false;
+
     if (camera == null) {
-      status = 'الكاميرا غير متاحة حالياً. يمكنك اختيار صورة من المعرض.';
+      if (!hasSelectedImage) {
+        status = 'الكاميرا غير متاحة حالياً. يمكنك اختيار صورة من المعرض.';
+      }
     } else {
       // تفعيل وضع الفلاش التلقائي (FlashMode.auto) افتراضياً عند تهيئة الكاميرا.
       flashMode = FlashMode.auto;
       _hasManualFlashOverride = false;
       await _applyFlashMode(camera, FlashMode.auto);
+      if (hasSelectedImage) {
+        await CameraHelper.pausePreviewSafe(camera);
+      } else {
+        status =
+            'اختر ما تريد: وصف المشهد، قراءة نص، قراءة دواء أو فاتورة، أو اسأل بصوتك';
+      }
     }
     _notify();
+  }
+
+  Future<void> init() async {
+    final outcome = await _requestCameraPermission();
+    if (_disposed) return;
+    if (outcome != CameraPermissionOutcome.granted) {
+      await _enterCameraPermissionDenied(
+        permanentlyDenied: outcome == CameraPermissionOutcome.permanentlyDenied,
+        announce: !hasSelectedImage,
+      );
+      return;
+    }
+    await _openAndConfigureCamera();
+  }
+
+  /// يعيد طلب إذن الكاميرا أو يفتح إعدادات التطبيق عند الرفض الدائم.
+  Future<void> requestCameraPermissionOrOpenSettings() async {
+    if (_disposed || _requestingCameraPermission) return;
+    _requestingCameraPermission = true;
+    try {
+      if (cameraPermissionPermanentlyDenied) {
+        _tts.haptic(HapticKind.tap);
+        unawaited(
+          _tts.speak('جارٍ فتح إعدادات التطبيق لتفعيل إذن الكاميرا.'),
+        );
+        await _openAppSettings();
+        return;
+      }
+
+      final outcome = await _requestCameraPermission();
+      if (_disposed) return;
+
+      if (outcome == CameraPermissionOutcome.granted) {
+        await _openAndConfigureCamera();
+        return;
+      }
+
+      if (outcome == CameraPermissionOutcome.permanentlyDenied) {
+        await _enterCameraPermissionDenied(
+          permanentlyDenied: true,
+          announce: false,
+        );
+        if (_disposed) return;
+        unawaited(
+          _tts.feedback(
+            'إذن الكاميرا مرفوض بشكل دائم. جارٍ فتح إعدادات التطبيق لتفعيله.',
+            kind: HapticKind.warning,
+          ),
+        );
+        await _openAppSettings();
+        return;
+      }
+
+      await _enterCameraPermissionDenied(
+        permanentlyDenied: false,
+        announce: true,
+        forceAnnounce: true,
+      );
+    } finally {
+      _requestingCameraPermission = false;
+    }
+  }
+
+  /// يعيد طلب إذن الميكروفون أو يفتح إعدادات التطبيق عند الرفض الدائم.
+  Future<void> requestMicrophonePermissionOrOpenSettings() async {
+    if (_disposed || _requestingMicPermission) return;
+    _requestingMicPermission = true;
+    try {
+      if (microphonePermissionPermanentlyDenied) {
+        _tts.haptic(HapticKind.tap);
+        unawaited(
+          _tts.speak('جارٍ فتح إعدادات التطبيق لتفعيل إذن الميكروفون.'),
+        );
+        await _openAppSettings();
+        return;
+      }
+
+      final ready = await _stt.init();
+      if (_disposed) return;
+
+      if (ready) {
+        microphonePermissionDenied = false;
+        microphonePermissionPermanentlyDenied = false;
+        status = 'تم تفعيل إذن الميكروفون. يمكنك الضغط على اسأل بصوتك الآن.';
+        _notify();
+        await _tts.feedback(status, kind: HapticKind.success);
+        return;
+      }
+
+      if (_stt.microphonePermanentlyDenied) {
+        microphonePermissionDenied = true;
+        microphonePermissionPermanentlyDenied = true;
+        status = micPermissionDeniedMessage;
+        _notify();
+        unawaited(
+          _tts.feedback(
+            'إذن الميكروفون مرفوض بشكل دائم. جارٍ فتح إعدادات التطبيق لتفعيله.',
+            kind: HapticKind.warning,
+          ),
+        );
+        await _openAppSettings();
+        return;
+      }
+
+      microphonePermissionDenied = true;
+      microphonePermissionPermanentlyDenied = false;
+      status = micPermissionDeniedMessage;
+      _notify();
+      await _tts.feedback(micPermissionDeniedMessage, kind: HapticKind.warning);
+    } finally {
+      _requestingMicPermission = false;
+    }
+  }
+
+  /// يتعافى تلقائياً عند عودة التطبيق من إعدادات النظام بعد تفعيل الكاميرا أو الميكروفون.
+  Future<void> onAppResumed() async {
+    if (_disposed) return;
+
+    final camOutcome = await _checkCameraPermission();
+    if (_disposed) return;
+    if (camOutcome == CameraPermissionOutcome.granted) {
+      if (cameraPermissionDenied || !cameraReady) {
+        await _openAndConfigureCamera();
+      }
+    } else if (!cameraPermissionDenied ||
+        cameraPermissionPermanentlyDenied !=
+            (camOutcome == CameraPermissionOutcome.permanentlyDenied) ||
+        camera != null) {
+      await _enterCameraPermissionDenied(
+        permanentlyDenied:
+            camOutcome == CameraPermissionOutcome.permanentlyDenied,
+        announce: !cameraPermissionDenied && !hasSelectedImage,
+      );
+    }
+
+    if (microphonePermissionDenied && !kIsWeb) {
+      try {
+        final micStatus = await Permission.microphone.status;
+        if (!_disposed && micStatus.isGranted) {
+          microphonePermissionDenied = false;
+          microphonePermissionPermanentlyDenied = false;
+          _notify();
+        }
+      } catch (_) {}
+    }
   }
 
   /// اختيار صورة من المعرض وعرضها مكان معاينة الكاميرا المباشرة.
@@ -141,6 +414,16 @@ class CloudAskViewModel extends ChangeNotifier {
   Future<void> returnToCamera() async {
     if (_disposed) return;
     _selectedImageBytes = null;
+    if (cameraPermissionDenied) {
+      status =
+          '$cameraPermissionDeniedSubtitle يمكنك أيضاً اختيار صورة من المعرض.';
+      _notify();
+      await _tts.feedback(
+        '$cameraPermissionDeniedTitle. $cameraPermissionDeniedSubtitle',
+        kind: HapticKind.warning,
+      );
+      return;
+    }
     status = 'تمت العودة إلى الكاميرا المباشرة.';
     await CameraHelper.resumePreviewSafe(camera);
     if (!_hasManualFlashOverride) {
@@ -285,17 +568,23 @@ class CloudAskViewModel extends ChangeNotifier {
     if (_disposed) return;
 
     if (!micReady) {
-      final String msg = _stt.microphonePermanentlyDenied
-          ? 'إذن الميكروفون مرفوض. يرجى تفعيله من إعدادات الهاتف.'
-          : _stt.microphoneDenied
-              ? 'يرجى منح إذن الميكروفون للتحدث بسؤالك.'
-              : 'تعذر تفعيل التعرف على الصوت. تأكد من توفر خدمة الصوت على الجهاز.';
+      final bool isMicPermissionDenied =
+          _stt.microphoneDenied || _stt.microphonePermanentlyDenied;
+      microphonePermissionDenied = isMicPermissionDenied;
+      microphonePermissionPermanentlyDenied = _stt.microphonePermanentlyDenied;
+      listening = false;
+      final String msg = isMicPermissionDenied
+          ? micPermissionDeniedMessage
+          : 'تعذر تفعيل التعرف على الصوت. تأكد من توفر خدمة الصوت على الجهاز.';
       status = msg;
       _notify();
-      await _audioAlert.playAlert('assets/audio/error_alert.wav');
+      unawaited(_audioAlert.playAlert('assets/audio/error_alert.wav'));
       await _tts.feedback(msg, kind: HapticKind.warning);
       return;
     }
+
+    microphonePermissionDenied = false;
+    microphonePermissionPermanentlyDenied = false;
 
     _tts.haptic(HapticKind.tap);
     await _audioAlert.playAlert('assets/audio/listen_start.wav');
@@ -323,6 +612,18 @@ class CloudAskViewModel extends ChangeNotifier {
         if (_disposed) return;
 
         listening = false;
+        if (_stt.microphoneDenied || _stt.microphonePermanentlyDenied) {
+          microphonePermissionDenied = true;
+          microphonePermissionPermanentlyDenied =
+              _stt.microphonePermanentlyDenied;
+          status = micPermissionDeniedMessage;
+          _notify();
+          await _tts.feedback(
+            micPermissionDeniedMessage,
+            kind: HapticKind.warning,
+          );
+          return;
+        }
         _notify();
 
         if (question.isEmpty) {
@@ -356,6 +657,19 @@ class CloudAskViewModel extends ChangeNotifier {
       listening = false;
     }
 
+    // إيقاف فوري للنموذج السحابي عند رفض إذن الكاميرا وعدم اختيار صورة من المعرض.
+    if (!hasSelectedImage && !cameraReady && cameraPermissionDenied) {
+      status =
+          '$cameraPermissionDeniedSubtitle يمكنك أيضاً اختيار صورة من المعرض.';
+      _notify();
+      unawaited(_audioAlert.playAlert('assets/audio/error_alert.wav'));
+      await _tts.feedback(
+        '$cameraPermissionDeniedTitle. $cameraPermissionDeniedSubtitle',
+        kind: HapticKind.warning,
+      );
+      return;
+    }
+
     busy = true;
     answer = '';
     lastError = null;
@@ -370,11 +684,15 @@ class CloudAskViewModel extends ChangeNotifier {
 
     if (bytes == null || bytes.isEmpty) {
       busy = false;
-      status = 'تعذر الحصول على صورة. وجّه الكاميرا أو اختر صورة من المعرض.';
+      status = cameraPermissionDenied
+          ? '$cameraPermissionDeniedSubtitle يمكنك أيضاً اختيار صورة من المعرض.'
+          : 'تعذر الحصول على صورة. وجّه الكاميرا أو اختر صورة من المعرض.';
       _notify();
       await _audioAlert.playAlert('assets/audio/error_alert.wav');
       await _tts.feedback(
-        'لم يتم التقاط صورة. وجّه الكاميرا أو اختر صورة من المعرض.',
+        cameraPermissionDenied
+            ? '$cameraPermissionDeniedTitle. $cameraPermissionDeniedSubtitle'
+            : 'لم يتم التقاط صورة. وجّه الكاميرا أو اختر صورة من المعرض.',
         kind: HapticKind.warning,
       );
       return;
@@ -428,7 +746,17 @@ class CloudAskViewModel extends ChangeNotifier {
         return bytes;
       } catch (e) {
         debugPrint('takePicture failed: $e');
+        if (CameraHelper.isPermissionCameraException(e)) {
+          await _enterCameraPermissionDenied(
+            permanentlyDenied: false,
+            announce: false,
+          );
+          return null;
+        }
       }
+    }
+    if (cameraPermissionDenied) {
+      return null;
     }
     try {
       final XFile? picked = await _imagePicker.pickImage(
@@ -507,14 +835,23 @@ class _CloudAskScreenState extends State<CloudAskScreen>
     _ownsViewModel = widget.viewModel == null;
     _vm = widget.viewModel ?? CloudAskViewModel();
     WidgetsBinding.instance.addObserver(this);
-    _vm.init().then((_) => _runInitialAction());
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || widget.initialAction != CloudInitialAction.none) return;
-      TtsHapticService.instance.speak(
-        'اسأل المساعد الذكي. وجّه الكاميرا نحو ما تريد، ثم اختر: اسأل بصوتك، '
-        'وصف المشهد، قراءة النص، قراءة دواء، أو قراءة فاتورة.',
-      );
-    });
+    unawaited(_initViewModel());
+  }
+
+  Future<void> _initViewModel() async {
+    await _vm.init();
+    if (!mounted) return;
+    if (widget.initialAction != CloudInitialAction.none) {
+      await _runInitialAction();
+      return;
+    }
+    if (_vm.cameraPermissionDenied && !_vm.hasSelectedImage) {
+      return;
+    }
+    TtsHapticService.instance.speak(
+      'اسأل المساعد الذكي. وجّه الكاميرا نحو ما تريد، ثم اختر: اسأل بصوتك، '
+      'وصف المشهد، قراءة النص، قراءة دواء، أو قراءة فاتورة.',
+    );
   }
 
   @override
@@ -522,6 +859,8 @@ class _CloudAskScreenState extends State<CloudAskScreen>
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       unawaited(_vm.onAppPaused());
+    } else if (state == AppLifecycleState.resumed) {
+      unawaited(_vm.onAppResumed());
     }
   }
 
@@ -555,6 +894,9 @@ class _CloudAskScreenState extends State<CloudAskScreen>
   String _badgeLabel() {
     if (_vm.hasSelectedImage) {
       return 'صورة مختارة جاهزة للتحليل';
+    }
+    if (_vm.cameraPermissionDenied) {
+      return CloudAskViewModel.cameraPermissionRequiredBadge;
     }
     if ((_vm.lastProvider != null && _vm.lastProvider!.isNotEmpty) ||
         CloudAssistantService.instance.isConfigured) {
@@ -653,48 +995,81 @@ class _CloudAskScreenState extends State<CloudAskScreen>
       child: ListenableBuilder(
       listenable: _vm,
       builder: (context, _) {
+        final bool showCameraPermissionPrompt =
+            _vm.selectedImageBytes == null &&
+                !_vm.cameraReady &&
+                _vm.cameraPermissionDenied;
         final Widget viewportContent;
         if (_vm.selectedImageBytes != null) {
           // الصورة المرفوعة تملأ كامل صندوق المعاينة بدون هوامش أو حواف سوداء.
-          viewportContent = SizedBox.expand(
-            child: Image.memory(
-              _vm.selectedImageBytes!,
-              fit: BoxFit.cover,
-              width: double.infinity,
-              height: double.infinity,
-              gaplessPlayback: true,
+          viewportContent = Semantics(
+            label: 'معاينة الصورة المختارة',
+            excludeSemantics: true,
+            child: SizedBox.expand(
+              child: Image.memory(
+                _vm.selectedImageBytes!,
+                fit: BoxFit.cover,
+                width: double.infinity,
+                height: double.infinity,
+                gaplessPlayback: true,
+              ),
             ),
           );
         } else if (_vm.cameraReady) {
-          viewportContent = LayoutBuilder(
-            builder: (context, constraints) {
-              final double ar = CameraHelper.portraitAspectRatio(_vm.camera!);
-              final double baseW =
-                  constraints.maxWidth.isFinite && constraints.maxWidth > 0
-                      ? constraints.maxWidth
-                      : 360.0;
-              final double baseH = baseW / ar;
-              return ClipRect(
-                child: FittedBox(
-                  fit: BoxFit.cover,
-                  alignment: Alignment.center,
-                  child: SizedBox(
-                    width: baseW,
-                    height: baseH,
-                    child: CameraPreview(_vm.camera!),
+          viewportContent = Semantics(
+            label: 'معاينة الكاميرا المباشرة',
+            excludeSemantics: true,
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final double ar = CameraHelper.portraitAspectRatio(_vm.camera!);
+                final double baseW =
+                    constraints.maxWidth.isFinite && constraints.maxWidth > 0
+                        ? constraints.maxWidth
+                        : 360.0;
+                final double baseH = baseW / ar;
+                return ClipRect(
+                  child: FittedBox(
+                    fit: BoxFit.cover,
+                    alignment: Alignment.center,
+                    child: SizedBox(
+                      width: baseW,
+                      height: baseH,
+                      child: CameraPreview(_vm.camera!),
+                    ),
                   ),
-                ),
-              );
-            },
+                );
+              },
+            ),
+          );
+        } else if (showCameraPermissionPrompt) {
+          viewportContent = PermissionGuardPanel(
+            icon: Icons.no_photography_rounded,
+            title: CloudAskViewModel.cameraPermissionDeniedTitle,
+            subtitle: CloudAskViewModel.cameraPermissionDeniedSubtitle,
+            secondaryHint: _vm.cameraPermissionPermanentlyDenied
+                ? 'سيتم فتح إعدادات التطبيق لتفعيل الإذن، أو يمكنك اختيار صورة من المعرض.'
+                : 'يمكنك أيضاً اختيار صورة من المعرض في الشريط العلوي.',
+            actionLabel: 'تفعيل إذن الكاميرا',
+            actionIcon: _vm.cameraPermissionPermanentlyDenied
+                ? Icons.settings_rounded
+                : Icons.videocam_rounded,
+            actionHint: _vm.cameraPermissionPermanentlyDenied
+                ? 'يفتح إعدادات التطبيق لتفعيل إذن الكاميرا'
+                : 'يطلب منح إذن الكاميرا لاستخدام المساعد الذكي',
+            onAction: _vm.requestCameraPermissionOrOpenSettings,
           );
         } else {
-          viewportContent = Container(
-            color: scheme.surface,
-            alignment: Alignment.center,
-            child: Icon(
-              Icons.videocam_off,
-              size: 56,
-              color: extras.subtleText,
+          viewportContent = Semantics(
+            label: 'معاينة الكاميرا غير متاحة',
+            excludeSemantics: true,
+            child: Container(
+              color: scheme.surface,
+              alignment: Alignment.center,
+              child: Icon(
+                Icons.videocam_off_rounded,
+                size: 56,
+                color: extras.subtleText,
+              ),
             ),
           );
         }
@@ -772,7 +1147,11 @@ class _CloudAskScreenState extends State<CloudAskScreen>
                             text: _badgeLabel(),
                             icon: _vm.hasSelectedImage
                                 ? Icons.image_rounded
-                                : Icons.cloud_done,
+                                : (_vm.cameraPermissionDenied
+                                    ? Icons.no_photography_rounded
+                                    : Icons.cloud_done),
+                            isWarning: !_vm.hasSelectedImage &&
+                                _vm.cameraPermissionDenied,
                           ),
                         ),
                       ),
@@ -840,17 +1219,10 @@ class _CloudAskScreenState extends State<CloudAskScreen>
 
                   // نافذة الكاميرا / الصورة المرفوعة — نظيفة تماماً دون أي عناصر عائمة فوقها
                   Expanded(
-                    child: Semantics(
-                      label: _vm.hasSelectedImage
-                          ? 'معاينة الصورة المختارة'
-                          : 'معاينة الكاميرا المباشرة',
-                      excludeSemantics: true,
-                      child: ClipRRect(
-                        key: CloudAskScreen.previewContainerKey,
-                        borderRadius:
-                            BorderRadius.circular(AppConstants.radius),
-                        child: SizedBox.expand(child: viewportContent),
-                      ),
+                    child: ClipRRect(
+                      key: CloudAskScreen.previewContainerKey,
+                      borderRadius: BorderRadius.circular(AppConstants.radius),
+                      child: SizedBox.expand(child: viewportContent),
                     ),
                   ),
 
@@ -942,6 +1314,20 @@ class _CloudAskScreenState extends State<CloudAskScreen>
                       ),
                     ),
                   ),
+
+                  if (_vm.microphonePermissionDenied) ...[
+                    const SizedBox(height: 8),
+                    PermissionWarningBanner(
+                      icon: Icons.mic_off_rounded,
+                      title: 'إذن الميكروفون غير مفعّل',
+                      subtitle: CloudAskViewModel.micPermissionDeniedMessage,
+                      actionLabel: 'تفعيل إذن الميكروفون',
+                      actionHint: _vm.microphonePermissionPermanentlyDenied
+                          ? 'يفتح إعدادات التطبيق لتفعيل إذن الميكروفون'
+                          : 'يطلب منح إذن الميكروفون للتحدث بسؤالك',
+                      onAction: _vm.requestMicrophonePermissionOrOpenSettings,
+                    ),
+                  ],
 
                   const SizedBox(height: 8),
                   // الزر الصوتي الرئيسي (≥ 64dp)

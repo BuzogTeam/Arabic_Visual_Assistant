@@ -20,9 +20,27 @@ import '../../../theme/app_theme.dart';
 // ViewModel (MVVM) — يعتمد مباشرةً على الكاميرا الحية مع throttling وتهدئة النطق
 // =============================================================================
 class LiveVisionViewModel extends ChangeNotifier {
-  final EdgeVisionService _vision = EdgeVisionService.instance;
-  final TtsHapticService _tts = TtsHapticService.instance;
+  LiveVisionViewModel({
+    EdgeVisionService? vision,
+    TtsHapticService? tts,
+    Future<CameraPermissionOutcome> Function()? permissionRequester,
+    Future<CameraPermissionOutcome> Function()? permissionStatusChecker,
+    Future<CameraOpenResult> Function()? cameraOpener,
+    Future<bool> Function()? settingsOpener,
+  })  : _vision = vision ?? EdgeVisionService.instance,
+        _tts = tts ?? TtsHapticService.instance,
+        _permissionRequester = permissionRequester,
+        _permissionStatusChecker = permissionStatusChecker,
+        _cameraOpener = cameraOpener,
+        _settingsOpener = settingsOpener;
+
+  final EdgeVisionService _vision;
+  final TtsHapticService _tts;
   final AutoTorchController _autoTorch = AutoTorchController();
+  final Future<CameraPermissionOutcome> Function()? _permissionRequester;
+  final Future<CameraPermissionOutcome> Function()? _permissionStatusChecker;
+  final Future<CameraOpenResult> Function()? _cameraOpener;
+  final Future<bool> Function()? _settingsOpener;
 
   /// فاصل معالجة الإطارات (throttling) لمنع سخونة الجهاز أو تهنيجه.
   static const int _frameCooldownMs = 350;
@@ -30,58 +48,246 @@ class LiveVisionViewModel extends ChangeNotifier {
   /// مهلة التهدئة قبل إعادة نطق نفس العبارة/العنصر (3.5 ثانية).
   static const int _speechRepeatCooldownMs = AppConstants.repeatCooldownMs;
 
+  static const String cameraPermissionRequiredBadge = 'إذن الكاميرا مطلوب';
+  static const String cameraPermissionDeniedTitle = 'إذن الكاميرا غير مفعّل';
+  static const String cameraPermissionDeniedSubtitle =
+      'يرجى تفعيل إذن الكاميرا لبدء استكشاف المحيط.';
+
   CameraController? camera;
   bool scanning = false;
   bool muted = false;
+  bool cameraPermissionDenied = false;
+  bool cameraPermissionPermanentlyDenied = false;
+  bool cameraUnavailable = false;
   bool _isProcessing = false;
   bool _disposed = false;
   bool _streaming = false;
+  bool _announcedPermissionDenied = false;
+  bool _pendingAutoStartAfterGrant = false;
+  bool _requestingPermission = false;
   int _lastCompletedMs = 0;
   String? _lastSpokenAnnouncement;
   int _lastSpokenAnnouncementMs = 0;
-  Timer? _mockTimer;
 
   List<Detection> detections = const [];
   String statusText = 'اضغط "ابدأ الفحص" لاستكشاف ما حولك';
   int lastInferenceMs = 0;
-  bool lastWasMock = true;
+  bool lastWasMock = false;
 
-  bool get cameraReady => camera != null && camera!.value.isInitialized;
+  bool get cameraReady =>
+      !cameraPermissionDenied && camera != null && camera!.value.isInitialized;
   bool get torchEnabled => _autoTorch.torchOn;
   bool get manualFlashOverride => _autoTorch.manualOverride;
 
-  Future<void> init({bool autoStart = false}) async {
-    final granted = await CameraHelper.ensureCameraPermission();
+  Future<CameraPermissionOutcome> _requestCameraPermission() {
+    if (_permissionRequester != null) {
+      return _permissionRequester();
+    }
+    return CameraHelper.requestCameraPermissionStatus();
+  }
+
+  Future<CameraPermissionOutcome> _checkCameraPermission() {
+    if (_permissionStatusChecker != null) {
+      return _permissionStatusChecker();
+    }
+    if (_permissionRequester != null) {
+      return _permissionRequester();
+    }
+    return CameraHelper.checkCameraPermissionStatus();
+  }
+
+  Future<CameraOpenResult> _openBackCamera() {
+    if (_cameraOpener != null) {
+      return _cameraOpener();
+    }
+    return CameraHelper.openBackCameraDetailed(preset: ResolutionPreset.medium);
+  }
+
+  Future<bool> _openAppSettings() {
+    if (_settingsOpener != null) {
+      return _settingsOpener();
+    }
+    return CameraHelper.openAppPermissionSettings();
+  }
+
+  Future<void> _enterCameraPermissionDenied({
+    required bool permanentlyDenied,
+    bool announce = true,
+    bool forceAnnounce = false,
+  }) async {
+    final wasScanning = scanning;
+    scanning = false;
+    _isProcessing = false;
+    detections = const [];
+    lastWasMock = false;
+    cameraPermissionDenied = true;
+    cameraPermissionPermanentlyDenied = permanentlyDenied;
+    cameraUnavailable = false;
+    statusText = cameraPermissionDeniedSubtitle;
+
+    final existingCam = camera;
+    final wasStreaming = _streaming;
+    camera = null;
+    _streaming = false;
+    _autoTorch.resetTorchOff(clearManualOverride: true);
+    if (existingCam != null) {
+      await _safeDisposeCamera(existingCam, wasStreaming: wasStreaming);
+    }
     if (_disposed) return;
-    if (!granted) {
-      statusText = 'إذن الكاميرا غير ممنوح. سيعمل الاستكشاف بالوضع التجريبي فقط.';
+
+    _notify();
+
+    if (announce && (forceAnnounce || !_announcedPermissionDenied)) {
+      _announcedPermissionDenied = true;
+      await _tts.feedback(
+        '$cameraPermissionDeniedTitle. $cameraPermissionDeniedSubtitle',
+        kind: HapticKind.warning,
+      );
+    } else if (wasScanning) {
+      await _tts.stop();
+    }
+  }
+
+  Future<void> _openCameraAndMaybeStart({required bool autoStart}) async {
+    final openResult = await _openBackCamera();
+    if (_disposed) {
+      await _safeDisposeCamera(openResult.controller, wasStreaming: false);
+      return;
+    }
+
+    if (openResult.permissionDenied) {
+      await _enterCameraPermissionDenied(
+        permanentlyDenied: false,
+        announce: true,
+      );
+      return;
+    }
+
+    final openedCamera = openResult.controller;
+    if (openedCamera == null) {
+      scanning = false;
+      detections = const [];
+      lastWasMock = false;
+      camera = null;
+      cameraPermissionDenied = false;
+      cameraPermissionPermanentlyDenied = false;
+      cameraUnavailable = true;
+      statusText = 'تعذر الوصول إلى الكاميرا على هذا الجهاز حالياً.';
       _notify();
-      if (autoStart) {
-        // ننتظر اكتمال رسالة رفض الإذن قبل بدء الفحص حتى لا تُقطع قبل سماعها.
-        await _tts.speakAndWait(
-          'إذن الكاميرا غير ممنوح. سأعمل بالوضع التجريبي.',
-          timeout: const Duration(seconds: 5),
+      unawaited(_tts.feedback(statusText, kind: HapticKind.warning));
+      return;
+    }
+
+    final previousCam = camera;
+    final previousStreaming = _streaming;
+    camera = openedCamera;
+    _streaming = false;
+    if (previousCam != null && !identical(previousCam, openedCamera)) {
+      unawaited(
+        _safeDisposeCamera(previousCam, wasStreaming: previousStreaming),
+      );
+    }
+
+    cameraPermissionDenied = false;
+    cameraPermissionPermanentlyDenied = false;
+    cameraUnavailable = false;
+    _announcedPermissionDenied = false;
+    lastWasMock = false;
+    statusText = 'اضغط "ابدأ الفحص" لاستكشاف ما حولك';
+    _notify();
+
+    if (autoStart) {
+      await startScan();
+    }
+  }
+
+  Future<void> init({bool autoStart = false}) async {
+    _pendingAutoStartAfterGrant = autoStart;
+    final outcome = await _requestCameraPermission();
+    if (_disposed) return;
+    if (outcome != CameraPermissionOutcome.granted) {
+      await _enterCameraPermissionDenied(
+        permanentlyDenied: outcome == CameraPermissionOutcome.permanentlyDenied,
+        announce: true,
+      );
+      return;
+    }
+    await _openCameraAndMaybeStart(autoStart: autoStart);
+  }
+
+  /// يعيد طلب إذن الكاميرا أو يفتح إعدادات التطبيق تلقائياً إذا كان الإذن مرفوضاً دائماً.
+  Future<void> requestPermissionOrOpenSettings() async {
+    if (_disposed || _requestingPermission) return;
+    _requestingPermission = true;
+    try {
+      if (cameraPermissionPermanentlyDenied) {
+        _tts.haptic(HapticKind.tap);
+        unawaited(
+          _tts.speak('جارٍ فتح إعدادات التطبيق لتفعيل إذن الكاميرا.'),
+        );
+        await _openAppSettings();
+        return;
+      }
+
+      final outcome = await _requestCameraPermission();
+      if (_disposed) return;
+
+      if (outcome == CameraPermissionOutcome.granted) {
+        await _openCameraAndMaybeStart(autoStart: _pendingAutoStartAfterGrant);
+        return;
+      }
+
+      if (outcome == CameraPermissionOutcome.permanentlyDenied) {
+        await _enterCameraPermissionDenied(
+          permanentlyDenied: true,
+          announce: false,
         );
         if (_disposed) return;
-        await startScan();
-      } else {
-        unawaited(_tts.speak('إذن الكاميرا غير ممنوح. سأعمل بالوضع التجريبي.'));
+        statusText = 'يرجى تفعيل إذن الكاميرا من إعدادات التطبيق لبدء استكشاف المحيط.';
+        _notify();
+        unawaited(
+          _tts.feedback(
+            'إذن الكاميرا مرفوض بشكل دائم. جارٍ فتح إعدادات التطبيق لتفعيله.',
+            kind: HapticKind.warning,
+          ),
+        );
+        await _openAppSettings();
+        return;
+      }
+
+      await _enterCameraPermissionDenied(
+        permanentlyDenied: false,
+        announce: true,
+        forceAnnounce: true,
+      );
+    } finally {
+      _requestingPermission = false;
+    }
+  }
+
+  /// يتحقق تلقائياً من حالة إذن الكاميرا عند عودة المستخدم من إعدادات النظام.
+  Future<void> onAppResumed() async {
+    if (_disposed) return;
+    final outcome = await _checkCameraPermission();
+    if (_disposed) return;
+
+    if (outcome != CameraPermissionOutcome.granted) {
+      final permanentlyDenied =
+          outcome == CameraPermissionOutcome.permanentlyDenied;
+      if (!cameraPermissionDenied ||
+          cameraPermissionPermanentlyDenied != permanentlyDenied ||
+          scanning ||
+          camera != null) {
+        await _enterCameraPermissionDenied(
+          permanentlyDenied: permanentlyDenied,
+          announce: !cameraPermissionDenied,
+        );
       }
       return;
     }
-    final openedCamera =
-        await CameraHelper.openBackCamera(preset: ResolutionPreset.medium);
-    if (_disposed) {
-      await _safeDisposeCamera(openedCamera, wasStreaming: false);
-      return;
-    }
-    camera = openedCamera;
-    if (camera == null) {
-      statusText = 'لا توجد كاميرا متاحة. سيعمل الاستكشاف بالوضع التجريبي.';
-    }
-    _notify();
-    if (autoStart) {
-      await startScan();
+
+    if (cameraPermissionDenied || !cameraReady) {
+      await _openCameraAndMaybeStart(autoStart: _pendingAutoStartAfterGrant);
     }
   }
 
@@ -95,14 +301,46 @@ class LiveVisionViewModel extends ChangeNotifier {
 
   Future<void> startScan() async {
     if (_disposed) return;
-    _mockTimer?.cancel();
-    _mockTimer = null;
+
+    // منع تشغيل نموذج الكشف المحلي أو أي وضع وهمي عند غياب إذن الكاميرا.
+    if (cameraPermissionDenied) {
+      final outcome = await _checkCameraPermission();
+      if (_disposed) return;
+      if (outcome != CameraPermissionOutcome.granted) {
+        await _enterCameraPermissionDenied(
+          permanentlyDenied:
+              outcome == CameraPermissionOutcome.permanentlyDenied,
+          announce: true,
+          forceAnnounce: true,
+        );
+        return;
+      }
+      await _openCameraAndMaybeStart(autoStart: false);
+      if (_disposed || !cameraReady) return;
+    }
+
+    if (!cameraReady) {
+      await _openCameraAndMaybeStart(autoStart: false);
+      if (_disposed || !cameraReady) {
+        scanning = false;
+        detections = const [];
+        lastWasMock = false;
+        if (!cameraPermissionDenied) {
+          statusText = 'الكاميرا غير جاهزة حالياً. تعذر بدء الفحص.';
+          _notify();
+          unawaited(_tts.feedback(statusText, kind: HapticKind.warning));
+        }
+        return;
+      }
+    }
+
     _vision.resetSession();
     _lastCompletedMs = 0;
     _lastSpokenAnnouncement = null;
     _lastSpokenAnnouncementMs = 0;
     scanning = true;
     detections = const [];
+    lastWasMock = false;
     statusText = 'جارٍ الفحص… ${_vision.modeDescription}';
     _notify();
     _tts.haptic(HapticKind.success);
@@ -110,55 +348,38 @@ class LiveVisionViewModel extends ChangeNotifier {
       _tts.speak('بدأ الفحص المباشر');
     }
 
-    if (cameraReady) {
-      if (_streaming) return;
-      try {
-        _streaming = true;
-        await camera!.startImageStream(_onFrame);
-        if (_disposed || !scanning) {
-          try {
-            await camera?.stopImageStream();
-          } catch (_) {}
-          _streaming = false;
-        }
-      } catch (e) {
-        debugPrint('startImageStream failed: $e');
-        _streaming = false;
-        if (scanning && !_disposed) {
-          _startMockTimer();
-        }
-      }
-    } else {
-      // لا كاميرا: العرض التجريبي يعمل بمؤقت (مفيد للمحاكي وللجنة التحكيم).
-      _startMockTimer();
-    }
-  }
-
-  void _startMockTimer() {
-    _mockTimer?.cancel();
-    _mockTimer = Timer.periodic(
-      const Duration(milliseconds: _frameCooldownMs),
-      (_) {
-        if (!scanning || _disposed || _isProcessing) return;
-        final now = DateTime.now().millisecondsSinceEpoch;
-        if (now - _lastCompletedMs < _frameCooldownMs) return;
-        _isProcessing = true;
+    if (_streaming) return;
+    try {
+      _streaming = true;
+      await camera!.startImageStream(_onFrame);
+      if (_disposed || !scanning) {
         try {
-          _apply(_vision.analyzeMockFrame());
-        } catch (e) {
-          debugPrint('mock frame failed: $e');
-        } finally {
-          _lastCompletedMs = DateTime.now().millisecondsSinceEpoch;
-          _isProcessing = false;
-        }
-      },
-    );
+          await camera?.stopImageStream();
+        } catch (_) {}
+        _streaming = false;
+      }
+    } catch (e) {
+      debugPrint('startImageStream failed: $e');
+      _streaming = false;
+      if (CameraHelper.isPermissionCameraException(e)) {
+        await _enterCameraPermissionDenied(
+          permanentlyDenied: false,
+          announce: true,
+          forceAnnounce: true,
+        );
+        return;
+      }
+      scanning = false;
+      detections = const [];
+      lastWasMock = false;
+      statusText = 'تعذر تشغيل بث الكاميرا حالياً.';
+      _notify();
+      unawaited(_tts.feedback(statusText, kind: HapticKind.warning));
+    }
   }
 
   Future<void> stopScan({bool announce = true}) async {
     scanning = false;
-    _mockTimer?.cancel();
-    _mockTimer = null;
     if (_streaming) {
       try {
         await camera?.stopImageStream();
@@ -169,7 +390,9 @@ class LiveVisionViewModel extends ChangeNotifier {
       await _turnTorchOff();
     }
     detections = const [];
-    statusText = 'تم إيقاف الفحص';
+    if (!cameraPermissionDenied) {
+      statusText = 'تم إيقاف الفحص';
+    }
     _notify();
     if (announce && !muted) {
       _tts.haptic(HapticKind.tap);
@@ -287,7 +510,9 @@ class LiveVisionViewModel extends ChangeNotifier {
 
   Future<void> _onFrame(CameraImage image) async {
     // سياسة أحدث إطار فقط: إسقاط أي إطار وارد أثناء المعالجة أو خلال نافذة التهدئة (350ms).
-    if (!scanning || _disposed || _isProcessing) return;
+    if (!scanning || _disposed || _isProcessing || cameraPermissionDenied) {
+      return;
+    }
     final now = DateTime.now().millisecondsSinceEpoch;
     if (now - _lastCompletedMs < _frameCooldownMs) return;
 
@@ -321,7 +546,7 @@ class LiveVisionViewModel extends ChangeNotifier {
   }
 
   void _apply(VisionFrameResult result) {
-    if (!scanning || _disposed) return;
+    if (!scanning || _disposed || cameraPermissionDenied) return;
     detections = result.detections;
     lastInferenceMs = result.inferenceMs;
     lastWasMock = result.isMock;
@@ -378,8 +603,6 @@ class LiveVisionViewModel extends ChangeNotifier {
   void dispose() {
     _disposed = true;
     scanning = false;
-    _mockTimer?.cancel();
-    _mockTimer = null;
     final cam = camera;
     final wasStreaming = _streaming;
     camera = null;
@@ -398,6 +621,7 @@ class LiveVisionScreen extends StatefulWidget {
   const LiveVisionScreen({
     super.key,
     this.autoStartScan = false,
+    this.viewModel,
   });
 
   static const Key previewContainerKey = Key('live_vision_preview_container');
@@ -405,25 +629,38 @@ class LiveVisionScreen extends StatefulWidget {
   /// عند الفتح بالأمر الصوتي (مثل "كشف" أو "أمامي"): يبدأ الفحص المباشر تلقائياً.
   final bool autoStartScan;
 
+  /// يتيح حقن ViewModel مخصص في اختبارات الواجهة فقط.
+  final LiveVisionViewModel? viewModel;
+
   @override
   State<LiveVisionScreen> createState() => _LiveVisionScreenState();
 }
 
 class _LiveVisionScreenState extends State<LiveVisionScreen>
     with WidgetsBindingObserver {
-  final LiveVisionViewModel _vm = LiveVisionViewModel();
+  late final LiveVisionViewModel _vm;
+  late final bool _ownsViewModel;
 
   @override
   void initState() {
     super.initState();
+    _ownsViewModel = widget.viewModel == null;
+    _vm = widget.viewModel ?? LiveVisionViewModel();
     WidgetsBinding.instance.addObserver(this);
-    unawaited(_vm.init(autoStart: widget.autoStartScan));
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || widget.autoStartScan) return;
-      TtsHapticService.instance.speak(
-        'استكشاف المحيط. وجّه الكاميرا أمامك ثم اضغط على زر ابدأ الفحص، أو قل: ابدأ.',
-      );
-    });
+    unawaited(_initViewModel());
+  }
+
+  Future<void> _initViewModel() async {
+    await _vm.init(autoStart: widget.autoStartScan);
+    if (!mounted ||
+        widget.autoStartScan ||
+        _vm.cameraPermissionDenied ||
+        _vm.cameraUnavailable) {
+      return;
+    }
+    TtsHapticService.instance.speak(
+      'استكشاف المحيط. وجّه الكاميرا أمامك ثم اضغط على زر ابدأ الفحص، أو قل: ابدأ.',
+    );
   }
 
   @override
@@ -431,13 +668,17 @@ class _LiveVisionScreenState extends State<LiveVisionScreen>
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       unawaited(_vm.onAppPaused());
+    } else if (state == AppLifecycleState.resumed) {
+      unawaited(_vm.onAppResumed());
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _vm.dispose();
+    if (_ownsViewModel) {
+      _vm.dispose();
+    }
     super.dispose();
   }
 
@@ -599,14 +840,21 @@ class _LiveVisionScreenState extends State<LiveVisionScreen>
                           child: Align(
                             alignment: AlignmentDirectional.centerStart,
                             child: AiBadge(
-                              text: _vm.scanning
-                                  ? EdgeVisionService.instance.modeDescription
-                                  : 'ذكاء اصطناعي يعمل على هاتفك',
-                              icon: Icons.auto_awesome,
+                              text: _vm.cameraPermissionDenied
+                                  ? LiveVisionViewModel
+                                      .cameraPermissionRequiredBadge
+                                  : (_vm.scanning
+                                      ? EdgeVisionService
+                                          .instance.modeDescription
+                                      : 'ذكاء اصطناعي يعمل على هاتفك'),
+                              icon: _vm.cameraPermissionDenied
+                                  ? Icons.no_photography_rounded
+                                  : Icons.auto_awesome,
+                              isWarning: _vm.cameraPermissionDenied,
                             ),
                           ),
                         ),
-                        if (_vm.scanning) ...[
+                        if (_vm.scanning && !_vm.cameraPermissionDenied) ...[
                           const SizedBox(width: 8),
                           Container(
                             padding: const EdgeInsets.symmetric(
@@ -635,7 +883,7 @@ class _LiveVisionScreenState extends State<LiveVisionScreen>
                                   const SizedBox(width: 4),
                                 ],
                                 Text(
-                                  _vm.lastWasMock ? 'وضع تجريبي' : 'فحص مباشر',
+                                  'فحص مباشر',
                                   style: theme.textTheme.bodyMedium?.copyWith(
                                     fontSize: 13.5,
                                     fontWeight: FontWeight.w800,
@@ -835,6 +1083,29 @@ class _PreviewWithBoxes extends StatelessWidget {
     final scheme = theme.colorScheme;
     final extras = BasiraThemeExtras.of(context);
 
+    if (vm.cameraPermissionDenied) {
+      return ClipRRect(
+        key: LiveVisionScreen.previewContainerKey,
+        borderRadius: BorderRadius.circular(AppConstants.radius),
+        child: PermissionGuardPanel(
+          icon: Icons.no_photography_rounded,
+          title: LiveVisionViewModel.cameraPermissionDeniedTitle,
+          subtitle: LiveVisionViewModel.cameraPermissionDeniedSubtitle,
+          secondaryHint: vm.cameraPermissionPermanentlyDenied
+              ? 'سيتم فتح إعدادات التطبيق لتفعيل إذن الكاميرا.'
+              : null,
+          actionLabel: 'تفعيل إذن الكاميرا',
+          actionIcon: vm.cameraPermissionPermanentlyDenied
+              ? Icons.settings_rounded
+              : Icons.videocam_rounded,
+          actionHint: vm.cameraPermissionPermanentlyDenied
+              ? 'يفتح إعدادات التطبيق لتفعيل إذن الكاميرا'
+              : 'يطلب منح إذن الكاميرا لبدء استكشاف المحيط',
+          onAction: vm.requestPermissionOrOpenSettings,
+        ),
+      );
+    }
+
     final overlay = CustomPaint(
       painter: _BoxesPainter(
         vm.detections,
@@ -876,20 +1147,32 @@ class _PreviewWithBoxes extends StatelessWidget {
         },
       );
     } else {
-      inner = Stack(
-        fit: StackFit.expand,
-        children: [
-          Container(
-            color: scheme.surface,
-            alignment: Alignment.center,
-            child: Icon(
-              Icons.videocam_off,
-              size: 64,
+      inner = Container(
+        color: scheme.surface,
+        alignment: Alignment.center,
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.videocam_off_rounded,
+              size: 56,
               color: extras.subtleText,
             ),
-          ),
-          overlay,
-        ],
+            const SizedBox(height: 10),
+            Text(
+              vm.cameraUnavailable
+                  ? 'الكاميرا غير متاحة على هذا الجهاز حالياً'
+                  : 'جارٍ تجهيز الكاميرا…',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontSize: 16.5,
+                fontWeight: FontWeight.w700,
+                color: scheme.onSurface,
+              ),
+            ),
+          ],
+        ),
       );
     }
 

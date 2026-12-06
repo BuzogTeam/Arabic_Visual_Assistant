@@ -40,7 +40,8 @@ class BlindActiveCallScreen extends StatefulWidget {
   State<BlindActiveCallScreen> createState() => _BlindActiveCallScreenState();
 }
 
-class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
+class _BlindActiveCallScreenState extends State<BlindActiveCallScreen>
+    with WidgetsBindingObserver {
   static const Color _highContrastPureBlack = Color(0xFF000000);
   static const Color _darkPreviewBackground = Color(0xFF06111D);
   static const Color _liveRedDark = Color(0xFFEF4444);
@@ -100,6 +101,7 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final callService = _service.callService;
     _connState = callService.currentState;
     _isFrontCamera = callService.isFrontCamera;
@@ -169,6 +171,44 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
     } finally {
       if (mounted) {
         setState(() => _switchingCamera = false);
+      }
+    }
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        !_ending &&
+        !_retrying &&
+        _connState == CallConnectionState.failed &&
+        _service.callService.isPermissionDenied) {
+      unawaited(_checkPermissionsAndAutoRetry());
+    }
+  }
+
+  Future<void> _checkPermissionsAndAutoRetry() async {
+    final granted = await _service.callService
+        .areCallPermissionsCurrentlyGranted(requireCamera: true);
+    if (!mounted || _ending || !granted) return;
+    _retryCall();
+  }
+
+  Future<void> _enablePermissionsAndRetry() async {
+    if (_ending || _retrying) return;
+    setState(() => _retrying = true);
+    try {
+      final granted = await _service.callService
+          .requestCallPermissionsOrOpenSettings(requireCamera: true);
+      if (!mounted || _ending) return;
+      if (granted) {
+        setState(() => _retrying = false);
+        _retryCall();
+        return;
+      }
+      setState(() => _retrying = false);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _retrying = false);
       }
     }
   }
@@ -255,6 +295,7 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _cancelSubscriptions();
     _disposeLocalVideoController();
     // تحرير موارد الكاميرا والصوت بالخلفية عند مغادرة شاشة المكالمة إذا لم تكن قد أُنهيت بعد.
@@ -289,7 +330,9 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
       case CallConnectionState.waitingApproval:
         return 'بانتظار موافقة الخصوصية…';
       case CallConnectionState.failed:
-        return 'تعذّر الاتصال مع $helperName';
+        return _service.callService.isPermissionDenied
+            ? 'الأذونات المطلوبة غير مفعّلة'
+            : 'تعذّر الاتصال مع $helperName';
       case CallConnectionState.disconnected:
         return 'تم إنهاء المكالمة';
       case CallConnectionState.idle:
@@ -491,11 +534,19 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
     final String? caption;
 
     if (isFailed) {
-      iconData = Icons.videocam_off_rounded;
+      final isPermDenied = _service.callService.isPermissionDenied;
+      iconData = isPermDenied
+          ? Icons.no_photography_rounded
+          : Icons.videocam_off_rounded;
       iconColor = scheme.error;
-      headline = _service.callService.lastErrorMessage ??
-          LiveHelpCallService.genericCallFailureMessage;
-      caption = null;
+      headline = isPermDenied
+          ? 'أذونات الكاميرا والميكروفون غير مفعّلة'
+          : (_service.callService.lastErrorMessage ??
+              LiveHelpCallService.genericCallFailureMessage);
+      caption = isPermDenied
+          ? (_service.callService.lastErrorMessage ??
+              'يرجى تفعيل أذونات الكاميرا والميكروفون لبدء المكالمة المرئية.')
+          : null;
     } else if (isConnected) {
       iconData = Icons.videocam_rounded;
       iconColor = callExtras.success;
@@ -584,16 +635,31 @@ class _BlindActiveCallScreenState extends State<BlindActiveCallScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (isFailed) ...[
-          FamilyActionButton(
-            icon: Icons.refresh_rounded,
-            label: 'إعادة المحاولة',
-            hint: 'يعيد محاولة بدء المكالمة المرئية مع $helperName',
-            tone: FamilyButtonTone.primary,
-            minHeight: compactHeight,
-            isLoading: _retrying,
-            speakOnPress: 'جارٍ إعادة محاولة الاتصال',
-            onPressed: (_ending || _retrying) ? null : _retryCall,
-          ),
+          if (_service.callService.isPermissionDenied)
+            FamilyActionButton(
+              icon: Icons.lock_open_rounded,
+              label: 'تفعيل الأذونات',
+              hint:
+                  'يطلب تفعيل أذونات الكاميرا والميكروفون أو يفتح إعدادات التطبيق',
+              tone: FamilyButtonTone.primary,
+              minHeight: compactHeight,
+              isLoading: _retrying,
+              speakOnPress: '',
+              onPressed: (_ending || _retrying)
+                  ? null
+                  : () => unawaited(_enablePermissionsAndRetry()),
+            )
+          else
+            FamilyActionButton(
+              icon: Icons.refresh_rounded,
+              label: 'إعادة المحاولة',
+              hint: 'يعيد محاولة بدء المكالمة المرئية مع $helperName',
+              tone: FamilyButtonTone.primary,
+              minHeight: compactHeight,
+              isLoading: _retrying,
+              speakOnPress: 'جارٍ إعادة محاولة الاتصال',
+              onPressed: (_ending || _retrying) ? null : _retryCall,
+            ),
           const SizedBox(height: 10),
         ],
         if (canSwitchCamera) ...[

@@ -43,6 +43,17 @@ class SttService {
     return e.contains('no_match') || e.contains('nomatch');
   }
 
+  static bool isPermissionError(String? errorMsg) {
+    if (errorMsg == null || errorMsg.trim().isEmpty) return false;
+    final e = errorMsg.toLowerCase();
+    return e.contains('permission') ||
+        e.contains('insufficient') ||
+        e.contains('not_authorized') ||
+        e.contains('notauthorized') ||
+        e.contains('denied') ||
+        e.contains('securityexception');
+  }
+
   /// تهيئة الميكروفون وطلب الصلاحية صراحةً وتحديد أفضل لغة عربية متاحة على الجهاز.
   Future<bool> init() async {
     _lastError = null;
@@ -81,6 +92,9 @@ class SttService {
     } catch (e) {
       debugPrint('خطأ أثناء تهيئة خدمة الاستماع الصوتي: $e');
       _lastError = e.toString();
+      if (isPermissionError(_lastError)) {
+        _microphoneDenied = true;
+      }
       _isInitialized = false;
       return false;
     }
@@ -98,6 +112,19 @@ class SttService {
     required void Function() onDone,
   }) async {
     _lastError = null;
+    if (!kIsWeb && _isInitialized) {
+      try {
+        final status = await Permission.microphone.status;
+        if (!status.isGranted) {
+          _isInitialized = false;
+          _microphoneDenied = true;
+          _microphonePermanentlyDenied =
+              status.isPermanentlyDenied || status.isRestricted;
+          onDone();
+          return;
+        }
+      } catch (_) {}
+    }
     if (!_isInitialized) {
       final bool initialized = await init();
       if (!initialized) {
@@ -154,6 +181,10 @@ class SttService {
     } catch (e) {
       debugPrint('خطأ أثناء بدء الاستماع الصوتي: $e');
       _lastError = e.toString();
+      if (isPermissionError(_lastError)) {
+        _microphoneDenied = true;
+        _isInitialized = false;
+      }
       _notifyDoneOnce();
     }
   }
@@ -198,6 +229,11 @@ class SttService {
 
   void _handleError(SpeechRecognitionError error) {
     _lastError = error.errorMsg;
+    if (isPermissionError(error.errorMsg)) {
+      _microphoneDenied = true;
+      _microphonePermanentlyDenied = error.permanent;
+      _isInitialized = false;
+    }
     debugPrint(
       'خطأ في التعرف على الكلام: ${error.errorMsg} (permanent=${error.permanent})',
     );

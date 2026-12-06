@@ -463,10 +463,12 @@ class AiBadge extends StatelessWidget {
     super.key,
     required this.text,
     this.icon = Icons.auto_awesome,
+    this.isWarning = false,
   });
 
   final String text;
   final IconData icon;
+  final bool isWarning;
 
   @override
   Widget build(BuildContext context) {
@@ -475,18 +477,38 @@ class AiBadge extends StatelessWidget {
     final extras = BasiraThemeExtras.of(context);
     final isLight = theme.brightness == Brightness.light;
 
+    final warningAccent = extras.isHighContrast
+        ? scheme.error
+        : (isLight ? BasiraBrandColors.lightDangerText : scheme.error);
+    final bgColor = isWarning
+        ? (extras.isHighContrast
+            ? scheme.surface
+            : scheme.error.withValues(alpha: isLight ? 0.10 : 0.16))
+        : extras.badgeBackground;
+    final borderColor = isWarning
+        ? (extras.isHighContrast
+            ? warningAccent
+            : warningAccent.withValues(alpha: 0.70))
+        : (extras.isHighContrast
+            ? extras.badgeBorder
+            : extras.badgeBorder.withValues(alpha: 0.55));
+    final fgColor = isWarning
+        ? (extras.isHighContrast ? scheme.onSurface : warningAccent)
+        : extras.badgeForeground;
+    final iconColor = isWarning
+        ? warningAccent
+        : (isLight ? scheme.secondary : extras.badgeForeground);
+
     return Semantics(
       label: text,
       excludeSemantics: true,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
         decoration: BoxDecoration(
-          color: extras.badgeBackground,
+          color: bgColor,
           borderRadius: BorderRadius.circular(999),
           border: Border.all(
-            color: extras.isHighContrast
-                ? extras.badgeBorder
-                : extras.badgeBorder.withValues(alpha: 0.55),
+            color: borderColor,
             width: extras.isHighContrast ? 2 : 1.25,
           ),
         ),
@@ -495,8 +517,8 @@ class AiBadge extends StatelessWidget {
           children: [
             Icon(
               icon,
-              // الأيقونة تستخدم التركوازي في الوضع الفاتح واللون الأساسي في الداكن وعالي التباين.
-              color: isLight ? scheme.secondary : extras.badgeForeground,
+              // الأيقونة تستخدم لون التحذير عند غياب الإذن، أو التركوازي/الأساسي بالوضع الطبيعي.
+              color: iconColor,
               size: 18,
             ),
             const SizedBox(width: 8),
@@ -507,14 +529,325 @@ class AiBadge extends StatelessWidget {
                 overflow: TextOverflow.ellipsis,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   fontSize: 14,
-                  fontWeight: FontWeight.w700,
+                  fontWeight: FontWeight.w800,
                   // في الوضع الفاتح badgeForeground هو #0F2942 (تباين > 14:1).
-                  color: extras.badgeForeground,
+                  color: fgColor,
                 ),
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// مؤشر بصري عالي التباين داخل حاوية المعاينة عند رفض إذن الكاميرا مع زر تفعيل مباشر.
+///
+/// مصمم بدون أي عناصر `Positioned` وبالتوافق الكامل مع السمات الفاتحة والداكنة وعالية التباين.
+class PermissionGuardPanel extends StatelessWidget {
+  const PermissionGuardPanel({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.subtitle,
+    required this.actionLabel,
+    required this.onAction,
+    this.actionIcon = Icons.settings_rounded,
+    this.actionHint,
+    this.secondaryHint,
+  });
+
+  final IconData icon;
+  final String title;
+  final String subtitle;
+  final String actionLabel;
+  final VoidCallback? onAction;
+  final IconData actionIcon;
+  final String? actionHint;
+  final String? secondaryHint;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
+    final isLight = theme.brightness == Brightness.light;
+
+    final warningAccent = extras.isHighContrast
+        ? scheme.primary
+        : (isLight ? BasiraBrandColors.lightDangerText : scheme.error);
+    final iconBadgeBg = extras.isHighContrast
+        ? extras.surfaceElevated
+        : scheme.error.withValues(alpha: isLight ? 0.12 : 0.16);
+    final panelBorder = extras.isHighContrast
+        ? scheme.primary
+        : warningAccent.withValues(alpha: isLight ? 0.45 : 0.55);
+
+    return Container(
+      width: double.infinity,
+      height: double.infinity,
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: BorderRadius.circular(AppConstants.radius),
+        border: Border.all(
+          color: panelBorder,
+          width: extras.interactiveBorderWidth,
+        ),
+      ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final bool compact =
+              constraints.maxHeight.isFinite && constraints.maxHeight < 290;
+          final double badgeSize = compact ? 46 : 64;
+          final double iconSize = compact ? 24 : 34;
+          final double titleSize = compact ? 17 : 20;
+          final double subtitleSize = compact ? 13.5 : 15.5;
+          final double buttonHeight = compact ? 48 : 56;
+          final EdgeInsets padding = compact
+              ? const EdgeInsets.symmetric(horizontal: 16, vertical: 10)
+              : const EdgeInsets.symmetric(horizontal: 20, vertical: 16);
+
+          return Center(
+            child: SingleChildScrollView(
+              padding: padding,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  ExcludeSemantics(
+                    child: Container(
+                      width: badgeSize,
+                      height: badgeSize,
+                      decoration: BoxDecoration(
+                        color: iconBadgeBg,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: warningAccent,
+                          width: extras.interactiveBorderWidth,
+                        ),
+                      ),
+                      child: Icon(icon, size: iconSize, color: warningAccent),
+                    ),
+                  ),
+                  SizedBox(height: compact ? 8 : 14),
+                  Text(
+                    title,
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontSize: titleSize,
+                      fontWeight: FontWeight.w800,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                  SizedBox(height: compact ? 4 : 8),
+                  Text(
+                    subtitle,
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      fontSize: subtitleSize,
+                      fontWeight: FontWeight.w600,
+                      color: extras.subtleText,
+                      height: compact ? 1.3 : 1.45,
+                    ),
+                  ),
+                  if (!compact &&
+                      secondaryHint != null &&
+                      secondaryHint!.trim().isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Text(
+                      secondaryHint!,
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: warningAccent,
+                      ),
+                    ),
+                  ],
+                  SizedBox(height: compact ? 10 : 16),
+                  Semantics(
+                    button: true,
+                    enabled: onAction != null,
+                    label: actionLabel,
+                    hint: actionHint ?? subtitle,
+                    excludeSemantics: true,
+                    onTap: onAction,
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 320),
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            minimumSize: Size(double.infinity, buttonHeight),
+                            backgroundColor: scheme.primary,
+                            foregroundColor: scheme.onPrimary,
+                            side: extras.isHighContrast
+                                ? BorderSide(color: scheme.onSurface, width: 2)
+                                : null,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
+                            ),
+                          ),
+                          onPressed: onAction,
+                          icon: Icon(actionIcon, size: compact ? 20 : 22),
+                          label: Text(
+                            actionLabel,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: compact ? 15.5 : 16.5,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+}
+
+/// شريط تنبيه مدمج وعالي التباين لطلب تفعيل الأذونات المرفوضة (الميكروفون / الموقع / الإشعارات).
+class PermissionWarningBanner extends StatelessWidget {
+  const PermissionWarningBanner({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.actionLabel,
+    required this.onAction,
+    this.subtitle,
+    this.actionHint,
+    this.onDismiss,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final String actionLabel;
+  final String? actionHint;
+  final VoidCallback? onAction;
+  final VoidCallback? onDismiss;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final extras = BasiraThemeExtras.of(context);
+    final isLight = theme.brightness == Brightness.light;
+    final warningAccent = extras.isHighContrast
+        ? scheme.primary
+        : (isLight ? BasiraBrandColors.lightDangerText : scheme.error);
+
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: scheme.surface,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: extras.isHighContrast
+              ? scheme.primary
+              : warningAccent.withValues(alpha: 0.70),
+          width: extras.interactiveBorderWidth,
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ExcludeSemantics(
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 2),
+                  child: Icon(icon, color: warningAccent, size: 24),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w800,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                    if (subtitle != null && subtitle!.trim().isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        subtitle!,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                          color: extras.subtleText,
+                          height: 1.35,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              if (onDismiss != null)
+                Semantics(
+                  button: true,
+                  label: 'إغلاق تنبيه الإذن',
+                  excludeSemantics: true,
+                  child: IconButton(
+                    icon: Icon(Icons.close_rounded, color: scheme.onSurface),
+                    constraints: const BoxConstraints(
+                      minWidth: 48,
+                      minHeight: 48,
+                    ),
+                    onPressed: onDismiss,
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Semantics(
+            button: true,
+            enabled: onAction != null,
+            label: actionLabel,
+            hint: actionHint ?? subtitle ?? title,
+            excludeSemantics: true,
+            onTap: onAction,
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                minimumSize: const Size(double.infinity, 50),
+                backgroundColor: scheme.primary,
+                foregroundColor: scheme.onPrimary,
+                side: extras.isHighContrast
+                    ? BorderSide(color: scheme.onSurface, width: 2)
+                    : null,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+              ),
+              onPressed: onAction,
+              icon: const Icon(Icons.lock_open_rounded, size: 20),
+              label: Text(
+                actionLabel,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 15.5,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }

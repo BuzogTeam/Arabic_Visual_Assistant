@@ -10,6 +10,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../../../config/api_keys.dart';
 import '../../../../core/app_contracts.dart';
+import '../../../../core/services/camera_helper.dart';
 import '../../../../core/services/offline_voice_command_service.dart';
 import '../../../../core/services/tts_haptic_service.dart';
 import '../family_remote_repository.dart';
@@ -49,6 +50,9 @@ class LiveHelpCallService {
     http.Client? httpClient,
     RtcEngine Function()? engineFactory,
     Future<bool> Function({required bool requireCamera})? permissionChecker,
+    Future<bool> Function({required bool requireCamera})?
+        permissionStatusChecker,
+    Future<bool> Function()? settingsOpener,
     Future<void> Function()? beforeJoinAudioCleanup,
     Future<void> Function(bool enable)? wakelockHandler,
     Future<void> Function(String requestId, HelpRequestStatus status)?
@@ -64,6 +68,8 @@ class LiveHelpCallService {
         _httpClient = httpClient,
         _engineFactory = engineFactory ?? createAgoraRtcEngine,
         _permissionChecker = permissionChecker,
+        _permissionStatusChecker = permissionStatusChecker,
+        _settingsOpener = settingsOpener,
         _beforeJoinAudioCleanup = beforeJoinAudioCleanup,
         _wakelockHandler = wakelockHandler,
         _statusUpdater = statusUpdater,
@@ -101,6 +107,9 @@ class LiveHelpCallService {
   final http.Client? _httpClient;
   final RtcEngine Function() _engineFactory;
   final Future<bool> Function({required bool requireCamera})? _permissionChecker;
+  final Future<bool> Function({required bool requireCamera})?
+      _permissionStatusChecker;
+  final Future<bool> Function()? _settingsOpener;
   final Future<void> Function()? _beforeJoinAudioCleanup;
   final Future<void> Function(bool enable)? _wakelockHandler;
   final Future<void> Function(String requestId, HelpRequestStatus status)?
@@ -154,6 +163,7 @@ class LiveHelpCallService {
   bool _isConnectedToChannel = false;
   bool _isSwitchingTransport = false;
   bool _renewingExpiredToken = false;
+  bool _permissionPermanentlyDenied = false;
   int? _remoteUid;
 
   FamilyRemoteRepository get _effectiveRepo =>
@@ -172,6 +182,10 @@ class LiveHelpCallService {
 
   CallConnectionState get currentState => _currentState;
   CallFailureKind get lastFailureKind => _lastFailureKind;
+  bool get isPermissionDenied =>
+      _lastFailureKind == CallFailureKind.permissionDenied;
+  bool get isPermissionPermanentlyDenied =>
+      isPermissionDenied && _permissionPermanentlyDenied;
   String? get lastErrorMessage => _lastErrorMessage;
   String? get lastTokenFetchError => _lastTokenFetchError;
 
@@ -1819,9 +1833,11 @@ class LiveHelpCallService {
 
             if (err == ErrorCodeType.errNoPermission ||
                 err == ErrorCodeType.errVdmCameraNotAuthorized) {
+              _blindMediaStarted = false;
+              _releaseCurrentEngineInBackground();
               _recordFailure(
                 CallFailureKind.permissionDenied,
-                'أذونات الكاميرا أو الميكروفون مرفوضة. يرجى تفعيلها من إعدادات الهاتف.',
+                'أذونات الكاميرا أو الميكروفون مرفوضة. يرجى تفعيل الأذونات للمتابعة.',
               );
               return;
             }
@@ -1976,7 +1992,143 @@ class LiveHelpCallService {
     _recordFailure(CallFailureKind.authOrToken, genericCallFailureMessage);
   }
 
+  /// يتحقق مما إذا كانت أذونات المكالمة مفعّلة حالياً (للتعافي التلقائي عند العودة من الإعدادات).
+  Future<bool> areCallPermissionsCurrentlyGranted({
+    required bool requireCamera,
+  }) async {
+    if (_permissionStatusChecker != null) {
+      try {
+        return await _permissionStatusChecker(requireCamera: requireCamera);
+      } catch (_) {
+        return false;
+      }
+    }
+    if (_permissionChecker != null) {
+      return false;
+    }
+    if (kIsWeb) return true;
+    try {
+      final micStatus = await Permission.microphone.status;
+      if (!micStatus.isGranted) return false;
+      if (requireCamera) {
+        final camStatus = await Permission.camera.status;
+        if (!camStatus.isGranted) return false;
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// يطلب أذونات المكالمة مجدداً أو يفتح إعدادات التطبيق عند الرفض الدائم.
+  ///
+  /// يعيد `true` إذا تم منح الأذونات المطلوبة بنجاح، وإلا `false`.
+  Future<bool> requestCallPermissionsOrOpenSettings({
+    required bool requireCamera,
+  }) async {
+    Future<bool> openSettings() {
+      if (_settingsOpener != null) {
+        return _settingsOpener();
+      }
+      return CameraHelper.openAppPermissionSettings();
+    }
+
+    if (_permissionPermanentlyDenied) {
+      _tts.haptic(HapticKind.tap);
+      unawaited(_tts.speak('جارٍ فتح إعدادات التطبيق لتفعيل الأذونات.'));
+      await openSettings();
+      return false;
+    }
+
+    if (_permissionChecker != null) {
+      try {
+        final granted = await _permissionChecker(requireCamera: requireCamera);
+        if (granted) {
+          _permissionPermanentlyDenied = false;
+          _lastFailureKind = CallFailureKind.none;
+          _lastErrorMessage = null;
+          return true;
+        }
+        _recordFailure(
+          CallFailureKind.permissionDenied,
+          requireCamera
+              ? 'إذن الكاميرا والميكروفون مطلوب لبدء المكالمة المرئية. يرجى تفعيل الأذونات.'
+              : 'إذن الميكروفون مطلوب لإجراء المكالمة الصوتية. يرجى تفعيل الأذونات.',
+        );
+        return false;
+      } catch (_) {
+        return false;
+      }
+    }
+
+    if (kIsWeb) return true;
+    try {
+      var micStatus = await Permission.microphone.status;
+      if (!micStatus.isGranted) {
+        micStatus = await Permission.microphone.request();
+      }
+      if (!micStatus.isGranted) {
+        final permanent =
+            micStatus.isPermanentlyDenied || micStatus.isRestricted;
+        _permissionPermanentlyDenied = permanent;
+        if (permanent) {
+          unawaited(
+            _tts.feedback(
+              'إذن الميكروفون مرفوض بشكل دائم. جارٍ فتح إعدادات التطبيق لتفعيله.',
+              kind: HapticKind.warning,
+            ),
+          );
+          await openSettings();
+        } else {
+          _recordFailure(
+            CallFailureKind.permissionDenied,
+            'إذن الميكروفون مطلوب لإجراء المكالمة. يرجى تفعيل الأذونات.',
+          );
+        }
+        return false;
+      }
+
+      if (requireCamera) {
+        var camStatus = await Permission.camera.status;
+        if (!camStatus.isGranted) {
+          camStatus = await Permission.camera.request();
+        }
+        if (!camStatus.isGranted) {
+          final permanent =
+              camStatus.isPermanentlyDenied || camStatus.isRestricted;
+          _permissionPermanentlyDenied = permanent;
+          if (permanent) {
+            unawaited(
+              _tts.feedback(
+                'إذن الكاميرا مرفوض بشكل دائم. جارٍ فتح إعدادات التطبيق لتفعيله.',
+                kind: HapticKind.warning,
+              ),
+            );
+            await openSettings();
+          } else {
+            _recordFailure(
+              CallFailureKind.permissionDenied,
+              'إذن الكاميرا مطلوب لمشاركة الرؤية مع فرد العائلة. يرجى تفعيل الأذونات.',
+            );
+          }
+          return false;
+        }
+      }
+
+      _permissionPermanentlyDenied = false;
+      _lastFailureKind = CallFailureKind.none;
+      _lastErrorMessage = null;
+      return true;
+    } catch (e) {
+      debugPrint(
+        'LiveHelpCallService.requestCallPermissionsOrOpenSettings failed: $e',
+      );
+      return false;
+    }
+  }
+
   Future<bool> _ensurePermissions({required bool requireCamera}) async {
+    _permissionPermanentlyDenied = false;
     if (_permissionChecker != null) {
       try {
         final granted = await _permissionChecker(requireCamera: requireCamera);
@@ -1984,8 +2136,8 @@ class LiveHelpCallService {
           _recordFailure(
             CallFailureKind.permissionDenied,
             requireCamera
-                ? 'إذن الكاميرا والميكروفون مطلوب لبدء المكالمة المرئية. يرجى تفعيلهما من الإعدادات.'
-                : 'إذن الميكروفون مطلوب لإجراء المكالمة الصوتية. يرجى تفعيله من الإعدادات.',
+                ? 'إذن الكاميرا والميكروفون مطلوب لبدء المكالمة المرئية. يرجى تفعيل الأذونات.'
+                : 'إذن الميكروفون مطلوب لإجراء المكالمة الصوتية. يرجى تفعيل الأذونات.',
           );
         }
         return granted;
@@ -2002,9 +2154,11 @@ class LiveHelpCallService {
     try {
       final micStatus = await Permission.microphone.request();
       if (!micStatus.isGranted) {
+        _permissionPermanentlyDenied =
+            micStatus.isPermanentlyDenied || micStatus.isRestricted;
         _recordFailure(
           CallFailureKind.permissionDenied,
-          'إذن الميكروفون مطلوب لإجراء المكالمة الصوتية. يرجى تفعيله من الإعدادات.',
+          'إذن الميكروفون مطلوب لإجراء المكالمة الصوتية. يرجى تفعيل الأذونات.',
         );
         return false;
       }
@@ -2012,9 +2166,11 @@ class LiveHelpCallService {
       if (requireCamera) {
         final camStatus = await Permission.camera.request();
         if (!camStatus.isGranted) {
+          _permissionPermanentlyDenied =
+              camStatus.isPermanentlyDenied || camStatus.isRestricted;
           _recordFailure(
             CallFailureKind.permissionDenied,
-            'إذن الكاميرا مطلوب لمشاركة الرؤية مع فرد العائلة. يرجى تفعيله من الإعدادات.',
+            'إذن الكاميرا مطلوب لمشاركة الرؤية مع فرد العائلة. يرجى تفعيل الأذونات.',
           );
           return false;
         }

@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/app_contracts.dart';
 import '../../../core/services/family_help_service.dart';
 import '../../../core/services/tts_haptic_service.dart';
+import '../../../core/widgets/accessible_widgets.dart';
 import '../../../theme/app_theme.dart';
 import '../data/family_formatters.dart';
 import '../data/family_remote_repository.dart';
@@ -26,6 +27,8 @@ class FamilyHelperDashboardScreen extends StatefulWidget {
     this.onNewLocationArrival,
     this.onOpenMapsOverride,
     this.nowOverride,
+    this.notificationPermissionChecker,
+    this.onEnableNotificationsOverride,
   });
 
   final String? familyIdOverride;
@@ -36,6 +39,9 @@ class FamilyHelperDashboardScreen extends StatefulWidget {
       onNewLocationArrival;
   final Future<bool> Function(Uri uri)? onOpenMapsOverride;
   final DateTime? nowOverride;
+  final Future<NotificationPermissionState> Function()?
+      notificationPermissionChecker;
+  final Future<bool> Function()? onEnableNotificationsOverride;
 
   @override
   State<FamilyHelperDashboardScreen> createState() =>
@@ -43,7 +49,7 @@ class FamilyHelperDashboardScreen extends StatefulWidget {
 }
 
 class _FamilyHelperDashboardScreenState
-    extends State<FamilyHelperDashboardScreen> {
+    extends State<FamilyHelperDashboardScreen> with WidgetsBindingObserver {
   final FamilyHelpService _service = FamilyHelpService.instance;
   final TtsHapticService _tts = TtsHapticService.instance;
 
@@ -55,6 +61,9 @@ class _FamilyHelperDashboardScreenState
   final Set<String> _deletingHistoryIds = <String>{};
   bool _clearingHistory = false;
   bool _locationsSeeded = false;
+  NotificationPermissionState _notificationPermissionState =
+      NotificationPermissionState.granted;
+  bool _requestingNotificationPermission = false;
   String? _streamFamilyId;
   Timer? _locationFreshnessTimer;
   Stream<List<HelpRequestModel>>? _requestsStream;
@@ -145,9 +154,11 @@ class _FamilyHelperDashboardScreenState
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _syncStreams(_effectiveFamilyId, force: true);
     _service.addListener(_onServiceChanged);
     unawaited(FamilyRemoteRepository.instance.warmUpPushServer());
+    unawaited(_refreshNotificationPermissionState());
     if (widget.nowOverride == null) {
       _locationFreshnessTimer = Timer.periodic(
         const Duration(minutes: 1),
@@ -227,7 +238,68 @@ class _FamilyHelperDashboardScreenState
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_refreshNotificationPermissionState());
+    }
+  }
+
+  Future<void> _refreshNotificationPermissionState() async {
+    final nextState = widget.notificationPermissionChecker != null
+        ? await widget.notificationPermissionChecker!()
+        : await FcmCallNotificationService.instance
+            .checkNotificationPermissionState();
+    if (!mounted) return;
+    if (_notificationPermissionState != nextState) {
+      setState(() => _notificationPermissionState = nextState);
+    }
+    if (nextState == NotificationPermissionState.granted &&
+        _service.uid != null) {
+      unawaited(
+        FcmCallNotificationService.instance.syncFcmTokenForUser(
+          _service.uid!,
+          force: true,
+        ),
+      );
+    }
+  }
+
+  Future<void> _enableNotifications() async {
+    if (_requestingNotificationPermission) return;
+    setState(() => _requestingNotificationPermission = true);
+    try {
+      final granted = widget.onEnableNotificationsOverride != null
+          ? await widget.onEnableNotificationsOverride!()
+          : await FcmCallNotificationService.instance
+              .requestNotificationPermissionOrOpenSettings(uid: _service.uid);
+      if (!mounted) return;
+      if (granted) {
+        setState(() {
+          _notificationPermissionState = NotificationPermissionState.granted;
+        });
+        const msg =
+            'تم تفعيل الإشعارات بنجاح. ستصلك نداءات العون والمواقع فوراً.';
+        _tts.feedback(msg, kind: HapticKind.success);
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+          const SnackBar(content: Text(msg)),
+        );
+      } else {
+        await _refreshNotificationPermissionState();
+        if (!mounted) return;
+        const msg =
+            'يرجى تفعيل إذن الإشعارات لتصلك تنبيهات المكالمات العاجلة عند إغلاق التطبيق.';
+        _tts.feedback(msg, kind: HapticKind.warning);
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _requestingNotificationPermission = false);
+      }
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _locationFreshnessTimer?.cancel();
     _locationFreshnessTimer = null;
     _service.removeListener(_onServiceChanged);
@@ -332,6 +404,9 @@ class _FamilyHelperDashboardScreenState
   Future<void> _toggleAvailability(bool value) async {
     await _service.setAvailability(value);
     if (!mounted) return;
+    if (value) {
+      unawaited(_refreshNotificationPermissionState());
+    }
     _tts.feedback(
       value
           ? 'تم التفعيل: متاح لاستقبال طلبات المساعدة.'
@@ -476,6 +551,28 @@ class _FamilyHelperDashboardScreenState
                   ),
                 ),
 
+                if (_notificationPermissionState !=
+                    NotificationPermissionState.granted)
+                  Padding(
+                    padding: const EdgeInsets.only(top: FamilyDesign.itemGap),
+                    child: PermissionWarningBanner(
+                      icon: Icons.notifications_off_rounded,
+                      title: 'إذن الإشعارات غير مفعّل',
+                      subtitle:
+                          'لن تصلك تنبيهات مكالمات العون العاجلة أو المواقع المُشاركة عند إغلاق التطبيق حتى تفعيل الإشعارات.',
+                      actionLabel: 'تفعيل الإشعارات',
+                      actionHint: _notificationPermissionState ==
+                              NotificationPermissionState.permanentlyDenied
+                          ? 'يفتح إعدادات التطبيق لتفعيل الإشعارات'
+                          : 'يطلب منح إذن الإشعارات لاستقبال مكالمات العون العاجلة',
+                      onAction: _requestingNotificationPermission
+                          ? null
+                          : _enableNotifications,
+                    ),
+                  )
+                else
+                  const SizedBox.shrink(),
+
                 const SizedBox(height: FamilyDesign.itemGap),
 
                 // بطاقة الاسم الظاهر
@@ -565,6 +662,7 @@ class _FamilyHelperDashboardScreenState
                   const FamilySectionHeader(title: 'الموقع الجغرافي المُشارك'),
                   const SizedBox(height: FamilyDesign.itemGap),
                   StreamBuilder<List<SharedLocationModel>>(
+                    key: const ValueKey<String>('helper_locations_stream'),
                     stream: _locationsStream,
                     builder: (context, locSnapshot) {
                       if (locSnapshot.hasError) {
@@ -660,6 +758,7 @@ class _FamilyHelperDashboardScreenState
                   // 2) قسم سجل مكالمات العون الكامل (الأحدث أولاً، جميع الحالات)
                   // ----------------------------------------------------------
                   StreamBuilder<List<HelpRequestModel>>(
+                    key: const ValueKey<String>('helper_requests_stream'),
                     stream: _requestsStream,
                     builder: (context, snapshot) {
                       final requests = List<HelpRequestModel>.from(

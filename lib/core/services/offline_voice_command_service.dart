@@ -5,8 +5,10 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:speech_to_text/speech_recognition_error.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
+import '../../services/stt_service.dart';
 import '../../services/voice_command_router.dart';
 import 'arabic_locale_resolver.dart';
+import 'camera_helper.dart';
 import 'tts_haptic_service.dart';
 
 /// اسم بديل مختصر لخدمة التحكم الصوتي الشامل.
@@ -17,7 +19,8 @@ enum VoiceUiState { idle, prompting, listening, processing }
 
 typedef VoiceAction = VoiceCommandCallback;
 
-enum _MicPermissionResult { granted, denied, permanentlyDenied }
+/// نتيجة فحص أو طلب إذن الميكروفون للأوامر الصوتية.
+enum MicPermissionOutcome { granted, denied, permanentlyDenied }
 
 /// خدمة التقاط الأوامر الصوتية العربية وإدارة الميكروفون وـ AudioFocus على أندرويد والويب.
 ///
@@ -35,9 +38,16 @@ class OfflineVoiceCommandService extends ChangeNotifier {
   static const String _primaryArabicLocale = 'ar-SA';
   static const String _fallbackArabicLocale = 'ar';
 
+  static const String micPermissionDeniedMessage =
+      'يرجى تفعيل إذن الميكروفون لاستخدام الأوامر الصوتية.';
+
   final SpeechToText _speech = SpeechToText();
   final TtsHapticService _tts = TtsHapticService.instance;
   final VoiceCommandRouter _router = VoiceCommandRouter.instance;
+
+  Future<MicPermissionOutcome> Function()? _micPermissionRequesterOverride;
+  Future<MicPermissionOutcome> Function()? _micPermissionStatusCheckerOverride;
+  Future<bool> Function()? _settingsOpenerOverride;
 
   VoiceUiState _state = VoiceUiState.idle;
   String _heardText = '';
@@ -48,6 +58,9 @@ class OfflineVoiceCommandService extends ChangeNotifier {
   bool _busy = false;
   bool _initialized = false;
   bool _userCancelled = false;
+  bool _microphonePermissionDenied = false;
+  bool _microphonePermissionPermanentlyDenied = false;
+  bool _requestingPermission = false;
   VoidCallback? _activeDoneCallback;
   Timer? _doneGraceTimer;
 
@@ -55,7 +68,39 @@ class OfflineVoiceCommandService extends ChangeNotifier {
   String get heardText => _heardText;
   String? get statusHint => _statusHint;
   bool get isBusy => _busy;
+  bool get microphonePermissionDenied => _microphonePermissionDenied;
+  bool get microphonePermissionPermanentlyDenied =>
+      _microphonePermissionPermanentlyDenied;
   VoiceCommandRouter get router => _router;
+
+  /// يتيح حقن دوال أذونات الميكروفون في اختبارات الوحدات والواجهات فقط.
+  @visibleForTesting
+  void configurePermissionTesting({
+    Future<MicPermissionOutcome> Function()? permissionRequester,
+    Future<MicPermissionOutcome> Function()? permissionStatusChecker,
+    Future<bool> Function()? settingsOpener,
+  }) {
+    _micPermissionRequesterOverride = permissionRequester;
+    _micPermissionStatusCheckerOverride = permissionStatusChecker;
+    _settingsOpenerOverride = settingsOpener;
+  }
+
+  @visibleForTesting
+  void resetPermissionTesting() {
+    _micPermissionRequesterOverride = null;
+    _micPermissionStatusCheckerOverride = null;
+    _settingsOpenerOverride = null;
+    _microphonePermissionDenied = false;
+    _microphonePermissionPermanentlyDenied = false;
+    _requestingPermission = false;
+    _statusHint = null;
+    _lastError = null;
+    _heardText = '';
+    _busy = false;
+    _userCancelled = false;
+    _state = VoiceUiState.idle;
+    notifyListeners();
+  }
 
   // ---------------------------------------------------------------------------
   // تفويض تسجيل الشاشات والتحليل إلى الموجه المركزي VoiceCommandRouter
@@ -182,6 +227,12 @@ class OfflineVoiceCommandService extends ChangeNotifier {
 
   void _handleSpeechError(SpeechRecognitionError err) {
     _lastError = err.errorMsg;
+    if (SttService.isPermissionError(err.errorMsg)) {
+      _microphonePermissionDenied = true;
+      _microphonePermissionPermanentlyDenied = err.permanent;
+      _initialized = false;
+      _statusHint = micPermissionDeniedMessage;
+    }
     debugPrint(
       'OfflineVoiceCommandService error: ${err.errorMsg} (permanent=${err.permanent})',
     );
@@ -211,20 +262,132 @@ class OfflineVoiceCommandService extends ChangeNotifier {
   // صلاحية الميكروفون والتهيئة الديناميكية للغة العربية
   // ---------------------------------------------------------------------------
 
-  Future<_MicPermissionResult> _ensureMicrophonePermission() async {
-    if (kIsWeb) return _MicPermissionResult.granted;
+  Future<MicPermissionOutcome> _checkMicrophonePermissionStatus() async {
+    if (_micPermissionStatusCheckerOverride != null) {
+      return _micPermissionStatusCheckerOverride!();
+    }
+    if (_micPermissionRequesterOverride != null) {
+      return _micPermissionRequesterOverride!();
+    }
+    if (kIsWeb) return MicPermissionOutcome.granted;
+    try {
+      final status = await Permission.microphone.status;
+      if (status.isGranted) return MicPermissionOutcome.granted;
+      if (status.isPermanentlyDenied || status.isRestricted) {
+        return MicPermissionOutcome.permanentlyDenied;
+      }
+      return MicPermissionOutcome.denied;
+    } catch (e) {
+      debugPrint('Microphone permission status check failed: $e');
+      return MicPermissionOutcome.denied;
+    }
+  }
+
+  Future<MicPermissionOutcome> _ensureMicrophonePermission() async {
+    if (_micPermissionRequesterOverride != null) {
+      return _micPermissionRequesterOverride!();
+    }
+    if (kIsWeb) return MicPermissionOutcome.granted;
     try {
       var status = await Permission.microphone.status;
-      if (status.isGranted) return _MicPermissionResult.granted;
+      if (status.isGranted) return MicPermissionOutcome.granted;
       status = await Permission.microphone.request();
-      if (status.isGranted) return _MicPermissionResult.granted;
+      if (status.isGranted) return MicPermissionOutcome.granted;
       if (status.isPermanentlyDenied || status.isRestricted) {
-        return _MicPermissionResult.permanentlyDenied;
+        return MicPermissionOutcome.permanentlyDenied;
       }
-      return _MicPermissionResult.denied;
+      return MicPermissionOutcome.denied;
     } catch (e) {
       debugPrint('Microphone permission check failed: $e');
-      return _MicPermissionResult.denied;
+      return MicPermissionOutcome.denied;
+    }
+  }
+
+  Future<bool> _openAppSettings() {
+    if (_settingsOpenerOverride != null) {
+      return _settingsOpenerOverride!();
+    }
+    return CameraHelper.openAppPermissionSettings();
+  }
+
+  /// يعيد طلب إذن الميكروفون أو يفتح إعدادات التطبيق عند الرفض الدائم.
+  Future<void> requestMicrophonePermissionOrOpenSettings() async {
+    if (_requestingPermission) return;
+    _requestingPermission = true;
+    try {
+      if (_microphonePermissionPermanentlyDenied) {
+        _tts.haptic(HapticKind.tap);
+        unawaited(
+          _tts.speak('جارٍ فتح إعدادات التطبيق لتفعيل إذن الميكروفون.'),
+        );
+        await _openAppSettings();
+        return;
+      }
+
+      final outcome = await _ensureMicrophonePermission();
+      if (outcome == MicPermissionOutcome.granted) {
+        _microphonePermissionDenied = false;
+        _microphonePermissionPermanentlyDenied = false;
+        _statusHint = null;
+        notifyListeners();
+        await _tts.feedback(
+          'تم تفعيل إذن الميكروفون. يمكنك استخدام الأوامر الصوتية الآن.',
+          kind: HapticKind.success,
+        );
+        return;
+      }
+
+      _microphonePermissionDenied = true;
+      _microphonePermissionPermanentlyDenied =
+          outcome == MicPermissionOutcome.permanentlyDenied;
+      _statusHint = micPermissionDeniedMessage;
+      _setState(VoiceUiState.idle);
+      notifyListeners();
+
+      if (_microphonePermissionPermanentlyDenied) {
+        unawaited(
+          _tts.feedback(
+            'إذن الميكروفون مرفوض بشكل دائم. جارٍ فتح إعدادات التطبيق لتفعيله.',
+            kind: HapticKind.warning,
+          ),
+        );
+        await _openAppSettings();
+      } else {
+        await _tts.feedback(
+          micPermissionDeniedMessage,
+          kind: HapticKind.warning,
+        );
+      }
+    } finally {
+      _requestingPermission = false;
+    }
+  }
+
+  /// يتحقق تلقائياً من تفعيل إذن الميكروفون عند عودة التطبيق من إعدادات النظام.
+  Future<void> refreshMicrophonePermissionOnResume() async {
+    if (!_microphonePermissionDenied &&
+        _micPermissionStatusCheckerOverride == null) {
+      return;
+    }
+    final outcome = await _checkMicrophonePermissionStatus();
+    if (outcome == MicPermissionOutcome.granted) {
+      if (_microphonePermissionDenied ||
+          _microphonePermissionPermanentlyDenied) {
+        _microphonePermissionDenied = false;
+        _microphonePermissionPermanentlyDenied = false;
+        _statusHint = null;
+        notifyListeners();
+      }
+    } else {
+      final permanentlyDenied =
+          outcome == MicPermissionOutcome.permanentlyDenied;
+      if (!_microphonePermissionDenied ||
+          _microphonePermissionPermanentlyDenied != permanentlyDenied) {
+        _microphonePermissionDenied = true;
+        _microphonePermissionPermanentlyDenied = permanentlyDenied;
+        _statusHint = micPermissionDeniedMessage;
+        notifyListeners();
+      }
     }
   }
 
@@ -308,15 +471,24 @@ class OfflineVoiceCommandService extends ChangeNotifier {
 
       // 1) طلب إذن الميكروفون صراحةً على أندرويد قبل تهيئة speech_to_text.
       final perm = await _ensureMicrophonePermission();
-      if (perm != _MicPermissionResult.granted) {
-        final msg = perm == _MicPermissionResult.permanentlyDenied
-            ? 'إذن الميكروفون مرفوض. يرجى تفعيله من إعدادات الهاتف.'
-            : 'يرجى منح إذن الميكروفون لاستخدام الأوامر الصوتية.';
-        _statusHint = msg;
+      if (perm != MicPermissionOutcome.granted) {
+        _microphonePermissionDenied = true;
+        _microphonePermissionPermanentlyDenied =
+            perm == MicPermissionOutcome.permanentlyDenied;
+        _statusHint = micPermissionDeniedMessage;
+        _busy = false;
         _setState(VoiceUiState.idle);
+        notifyListeners();
         _tts.haptic(HapticKind.warning);
-        await _tts.speak(msg);
+        await _tts.speak(micPermissionDeniedMessage);
         return;
+      }
+
+      if (_microphonePermissionDenied ||
+          _microphonePermissionPermanentlyDenied) {
+        _microphonePermissionDenied = false;
+        _microphonePermissionPermanentlyDenied = false;
+        notifyListeners();
       }
 
       // 2) تهيئة محرك التعرف على الكلام واختيار أفضل لغة عربية متاحة ديناميكياً.
@@ -347,6 +519,18 @@ class OfflineVoiceCommandService extends ChangeNotifier {
       _setState(VoiceUiState.listening);
       final primaryLocale = _resolvedLocaleId ?? _primaryArabicLocale;
       var heard = await _listenOnce(localeId: primaryLocale);
+
+      if (_microphonePermissionDenied ||
+          SttService.isPermissionError(_lastError)) {
+        _microphonePermissionDenied = true;
+        _statusHint = micPermissionDeniedMessage;
+        _busy = false;
+        _setState(VoiceUiState.idle);
+        notifyListeners();
+        _tts.haptic(HapticKind.warning);
+        await _tts.speak(micPermissionDeniedMessage);
+        return;
+      }
 
       // استرداد مضبوط عند انشغال المحرك (error_busy) على أندرويد.
       if (!_userCancelled &&

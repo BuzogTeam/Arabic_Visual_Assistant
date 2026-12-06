@@ -26,7 +26,8 @@ class HelperLiveVideoScreen extends StatefulWidget {
   State<HelperLiveVideoScreen> createState() => _HelperLiveVideoScreenState();
 }
 
-class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
+class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen>
+    with WidgetsBindingObserver {
   final FamilyHelpService _service = FamilyHelpService.instance;
   final TtsHapticService _tts = TtsHapticService.instance;
 
@@ -75,6 +76,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     final callService = _service.callService;
     _connState = callService.currentState;
     _isMuted = callService.isMuted;
@@ -114,6 +116,44 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
     if (!mounted || _ending) return;
     setState(() => _isTorchOn = next);
     unawaited(_tts.haptic(HapticKind.tap));
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed &&
+        !_ending &&
+        !_retrying &&
+        _connState == CallConnectionState.failed &&
+        _service.callService.isPermissionDenied) {
+      unawaited(_checkPermissionsAndAutoRetry());
+    }
+  }
+
+  Future<void> _checkPermissionsAndAutoRetry() async {
+    final granted = await _service.callService
+        .areCallPermissionsCurrentlyGranted(requireCamera: false);
+    if (!mounted || _ending || !granted) return;
+    _retryCall();
+  }
+
+  Future<void> _enablePermissionsAndRetry() async {
+    if (_ending || _retrying) return;
+    setState(() => _retrying = true);
+    try {
+      final granted = await _service.callService
+          .requestCallPermissionsOrOpenSettings(requireCamera: false);
+      if (!mounted || _ending) return;
+      if (granted) {
+        setState(() => _retrying = false);
+        _retryCall();
+        return;
+      }
+      setState(() => _retrying = false);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _retrying = false);
+      }
+    }
   }
 
   void _retryCall() {
@@ -159,6 +199,7 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _connSub?.cancel();
     _connSub = null;
     _remoteVideoController?.dispose();
@@ -219,11 +260,19 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
                         ? FamilyErrorCard(
                             message: callService.lastErrorMessage ??
                                 LiveHelpCallService.genericCallFailureMessage,
-                            retryLabel: 'إعادة المحاولة',
-                            retryHint: 'يعيد محاولة بدء المكالمة المرئية',
+                            retryLabel: callService.isPermissionDenied
+                                ? 'تفعيل الأذونات'
+                                : 'إعادة المحاولة',
+                            retryHint: callService.isPermissionDenied
+                                ? 'يطلب تفعيل إذن الميكروفون أو يفتح إعدادات التطبيق'
+                                : 'يعيد محاولة بدء المكالمة المرئية',
                             isRetrying: _retrying,
-                            onRetry:
-                                (_ending || _retrying) ? null : _retryCall,
+                            onRetry: (_ending || _retrying)
+                                ? null
+                                : (callService.isPermissionDenied
+                                    ? () =>
+                                        unawaited(_enablePermissionsAndRetry())
+                                    : _retryCall),
                           )
                         : FamilyLoadingCard(
                             message: callService.usingCloudProxy
@@ -272,7 +321,9 @@ class _HelperLiveVideoScreenState extends State<HelperLiveVideoScreen> {
                         label: hasVideo
                             ? 'متصل'
                             : _connState == CallConnectionState.failed
-                                ? 'تعذّر الاتصال'
+                                ? (callService.isPermissionDenied
+                                    ? 'إذن مطلوب'
+                                    : 'تعذّر الاتصال')
                                 : 'جارٍ الاتصال',
                         color: hasVideo
                             ? extras.success

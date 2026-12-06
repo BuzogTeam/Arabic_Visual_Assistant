@@ -6,14 +6,20 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../core/app_contracts.dart';
+import '../../../../core/services/camera_helper.dart';
 import '../../../../firebase_options.dart';
 import '../family_formatters.dart';
 import 'incoming_call_bridge.dart';
+
+/// حالة إذن الإشعارات على الجهاز (مفعّل / مرفوض / مرفوض دائماً).
+enum NotificationPermissionState { granted, denied, permanentlyDenied }
 
 /// حالات إشعار المكالمة في شريط الإشعارات على أندرويد.
 enum CallNotificationState {
@@ -511,6 +517,76 @@ class FcmCallNotificationService {
     await androidPlugin.createNotificationChannel(activeChannel);
     await androidPlugin.createNotificationChannel(statusChannel);
     await androidPlugin.createNotificationChannel(locationChannel);
+  }
+
+  /// يتحقق من حالة إذن الإشعارات الحالية دون إزعاج المستخدم بنافذة نظام جديدة.
+  Future<NotificationPermissionState> checkNotificationPermissionState() async {
+    if (kIsWeb) return NotificationPermissionState.granted;
+    try {
+      final status = await Permission.notification.status;
+      if (status.isGranted || status.isProvisional) {
+        return NotificationPermissionState.granted;
+      }
+      if (status.isPermanentlyDenied || status.isRestricted) {
+        return NotificationPermissionState.permanentlyDenied;
+      }
+      return NotificationPermissionState.denied;
+    } on MissingPluginException {
+      // في بيئة الاختبارات بدون قناة منصة: نعامل الإذن كمفعّل ما لم يُحقَن فاحص مخصص.
+      return NotificationPermissionState.granted;
+    } catch (e) {
+      debugPrint('[FCM] checkNotificationPermissionState skipped: $e');
+      return NotificationPermissionState.granted;
+    }
+  }
+
+  /// يطلب إذن الإشعارات أو يفتح إعدادات التطبيق عند الرفض الدائم، ويجدّد `fcmToken` فور المنح.
+  Future<bool> requestNotificationPermissionOrOpenSettings({
+    String? uid,
+    Future<bool> Function()? settingsOpener,
+  }) async {
+    if (kIsWeb) return true;
+    final openSettings = settingsOpener ?? CameraHelper.openAppPermissionSettings;
+    final current = await checkNotificationPermissionState();
+    if (current == NotificationPermissionState.granted) {
+      final activeUid = uid?.trim().isNotEmpty == true
+          ? uid!.trim()
+          : _resolveActiveUid();
+      if (activeUid != null) {
+        unawaited(syncFcmTokenForUser(activeUid, force: true));
+      }
+      return true;
+    }
+    if (current == NotificationPermissionState.permanentlyDenied) {
+      await openSettings();
+      return false;
+    }
+
+    await requestPermissions();
+    try {
+      var status = await Permission.notification.status;
+      if (!status.isGranted && !status.isProvisional) {
+        status = await Permission.notification.request();
+      }
+      if (status.isGranted || status.isProvisional) {
+        final activeUid = uid?.trim().isNotEmpty == true
+            ? uid!.trim()
+            : _resolveActiveUid();
+        if (activeUid != null) {
+          unawaited(syncFcmTokenForUser(activeUid, force: true));
+        }
+        return true;
+      }
+      if (status.isPermanentlyDenied || status.isRestricted) {
+        await openSettings();
+      }
+      return false;
+    } on MissingPluginException {
+      return true;
+    } catch (e) {
+      debugPrint('[FCM] requestNotificationPermissionOrOpenSettings failed: $e');
+      return false;
+    }
   }
 
   /// يطلب أذونات الإشعارات عبر FCM وأندرويد 13+ (`POST_NOTIFICATIONS`).
