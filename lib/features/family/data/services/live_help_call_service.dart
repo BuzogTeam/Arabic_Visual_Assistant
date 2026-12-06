@@ -116,6 +116,8 @@ class LiveHelpCallService {
       StreamController<CallConnectionState>.broadcast();
   final StreamController<bool> _cameraFacingController =
       StreamController<bool>.broadcast();
+  final StreamController<bool> _localPreviewReadyController =
+      StreamController<bool>.broadcast();
 
   RtcEngine? _engine;
   Future<void>? _pendingEngineRelease;
@@ -143,6 +145,7 @@ class LiveHelpCallService {
   bool _isTorchOn = false;
   bool _isFrontCamera = false;
   bool _isSwitchingCamera = false;
+  bool _isLocalPreviewReady = false;
   bool _isLeaving = false;
   bool _isDisposed = false;
   bool _blindMediaStarted = false;
@@ -163,11 +166,26 @@ class LiveHelpCallService {
   /// بث تغيّرات اتجاه الكاميرا (`false` = الخلفية الافتراضية، `true` = الأمامية).
   Stream<bool> get isFrontCameraStream => _cameraFacingController.stream;
 
+  /// بث تغيّرات جهوزية معاينة الكاميرا المحلية للكفيف.
+  Stream<bool> get localPreviewReadyStream =>
+      _localPreviewReadyController.stream;
+
   CallConnectionState get currentState => _currentState;
   CallFailureKind get lastFailureKind => _lastFailureKind;
   String? get lastErrorMessage => _lastErrorMessage;
   String? get lastTokenFetchError => _lastTokenFetchError;
-  RtcEngine? get engine => _engine;
+
+  /// مثيل محرك Agora النشط للقراءة فقط دون تسريب الحالة الداخلية القابلة للتعديل.
+  RtcEngine? get engine => (_isDisposed || _isLeaving) ? null : _engine;
+
+  /// هل معاينة الكاميرا المحلية للكفيف مفعّلة وجاهزة للعرض عبر `AgoraVideoView`؟
+  bool get isLocalPreviewReady =>
+      _isLocalPreviewReady &&
+      _isBlindUser &&
+      !_isDisposed &&
+      !_isLeaving &&
+      _engine != null;
+
   int? get remoteUid => _remoteUid;
   bool get isMuted => _isMuted;
   bool get isTorchOn => _isTorchOn;
@@ -351,6 +369,7 @@ class LiveHelpCallService {
   }
 
   void _releaseCurrentEngineInBackground() {
+    _emitLocalPreviewReady(false);
     final engine = _engine;
     _engine = null;
     if (engine != null) {
@@ -390,6 +409,14 @@ class LiveHelpCallService {
     }
   }
 
+  void _emitLocalPreviewReady(bool ready) {
+    if (_isLocalPreviewReady == ready) return;
+    _isLocalPreviewReady = ready;
+    if (!_isDisposed && !_localPreviewReadyController.isClosed) {
+      _localPreviewReadyController.add(ready);
+    }
+  }
+
   void _resetTransportState() {
     _cancelWatchdogs();
     _activeProxyIndex = 0;
@@ -399,6 +426,7 @@ class LiveHelpCallService {
     _isConnectedToChannel = false;
     _isSwitchingTransport = false;
     _isSwitchingCamera = false;
+    _emitLocalPreviewReady(false);
     _emitCameraFacing(false);
     _renewingExpiredToken = false;
     _lastAgoraState = ConnectionStateType.connectionStateDisconnected;
@@ -719,6 +747,7 @@ class LiveHelpCallService {
     _isConnectedToChannel = false;
     _isSwitchingTransport = false;
     _isSwitchingCamera = false;
+    _emitLocalPreviewReady(false);
     _emitCameraFacing(false);
     _renewingExpiredToken = false;
     _expectedLeaveEvents = 0;
@@ -845,6 +874,7 @@ class LiveHelpCallService {
 
     final engine = _engine;
     _engine = null;
+    _isLocalPreviewReady = false;
     if (engine != null) {
       unawaited(_releaseEngineInstance(engine));
     }
@@ -855,6 +885,9 @@ class LiveHelpCallService {
     }
     if (!_cameraFacingController.isClosed) {
       _cameraFacingController.close();
+    }
+    if (!_localPreviewReadyController.isClosed) {
+      _localPreviewReadyController.close();
     }
   }
 
@@ -1259,22 +1292,19 @@ class LiveHelpCallService {
         ChannelProfileType.channelProfileCommunication,
       );
       await engine.enableAudio();
-      await engine.setCameraCapturerConfiguration(
-        const CameraCapturerConfiguration(
-          cameraDirection: CameraDirection.cameraRear,
-        ),
-      );
-      await engine.enableVideo();
-      await engine.startPreview();
+      final previewStarted = await _startLocalPreviewSafe(engine);
 
       if (_isDisposed || _isLeaving || expectedEpoch != _sessionEpoch) {
         _blindMediaStarted = false;
+        _emitLocalPreviewReady(false);
         if (identical(_engine, engine)) {
           _engine = null;
           unawaited(_releaseEngineInstance(engine));
         }
         return;
       }
+
+      _emitLocalPreviewReady(previewStarted);
 
       await _joinChannelDirectFirst(
         engine: engine,
@@ -1285,6 +1315,7 @@ class LiveHelpCallService {
       debugPrint('LiveHelpCallService._startBlindAgoraSession failed: $e');
       if (expectedEpoch != _sessionEpoch || _isDisposed || _isLeaving) return;
       _blindMediaStarted = false;
+      _emitLocalPreviewReady(false);
       final engine = _engine;
       _engine = null;
       if (engine != null) {
@@ -1295,6 +1326,43 @@ class LiveHelpCallService {
         CallFailureKind.networkRelayTimeout,
         genericCallFailureMessage,
       );
+    }
+  }
+
+  /// يفعّل الفيديو ويشغّل معاينة الكاميرا المحلية بأمان مع حماية كاملة بـ `try-catch`
+  /// حتى لا تنهار الاختبارات أو البيئات التي لا تتوفر فيها كاميرا فعلية.
+  Future<bool> _startLocalPreviewSafe(RtcEngine engine) async {
+    try {
+      await engine.setCameraCapturerConfiguration(
+        const CameraCapturerConfiguration(
+          cameraDirection: CameraDirection.cameraRear,
+        ),
+      );
+    } catch (e) {
+      debugPrint(
+        'LiveHelpCallService.setCameraCapturerConfiguration skipped: $e',
+      );
+    }
+
+    try {
+      await engine.enableVideo();
+    } catch (e) {
+      debugPrint('LiveHelpCallService.enableVideo failed: $e');
+      return false;
+    }
+
+    try {
+      await engine.enableLocalVideo(true);
+    } catch (e) {
+      debugPrint('LiveHelpCallService.enableLocalVideo(true) skipped: $e');
+    }
+
+    try {
+      await engine.startPreview();
+      return true;
+    } catch (e) {
+      debugPrint('LiveHelpCallService.startPreview failed: $e');
+      return false;
     }
   }
 
@@ -1848,11 +1916,18 @@ class LiveHelpCallService {
             ConnectionChangedReasonType.connectionChangedInconsistentAppid;
   }
 
-  /// تحرير مثيل محرك Agora بشكل معزول تماماً عن الواجهة ومغلّف بـ try/catch.
-  static Future<void> _releaseEngineInstance(RtcEngine engine) async {
+  /// يوقف معاينة الكاميرا المحلية بأمان دون السماح لأي استثناء بتعطيل التنظيف.
+  static Future<void> _stopLocalPreviewSafe(RtcEngine engine) async {
     try {
       await engine.stopPreview().timeout(const Duration(seconds: 2));
-    } catch (_) {}
+    } catch (e) {
+      debugPrint('Agora engine stopPreview skipped: $e');
+    }
+  }
+
+  /// تحرير مثيل محرك Agora بشكل معزول تماماً عن الواجهة ومغلّف بـ try/catch.
+  static Future<void> _releaseEngineInstance(RtcEngine engine) async {
+    await _stopLocalPreviewSafe(engine);
     try {
       await engine.disableVideo().timeout(const Duration(seconds: 2));
     } catch (_) {}

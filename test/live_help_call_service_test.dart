@@ -82,16 +82,24 @@ class _FakeRtcEngine implements RtcEngine {
     this.releaseCompleter,
     this.switchCameraCompleter,
     this.throwOnSwitchCamera = false,
+    this.throwOnStartPreview = false,
+    this.throwOnStopPreview = false,
   });
 
   final Completer<void>? leaveCompleter;
   final Completer<void>? releaseCompleter;
   final Completer<void>? switchCameraCompleter;
   final bool throwOnSwitchCamera;
+  final bool throwOnStartPreview;
+  final bool throwOnStopPreview;
 
   RtcEngineEventHandler? handler;
   final List<CloudProxyType> proxyCalls = <CloudProxyType>[];
   final List<String> joinedChannels = <String>[];
+  int enableVideoCalls = 0;
+  int enableLocalVideoTrueCalls = 0;
+  int startPreviewCalls = 0;
+  int stopPreviewCalls = 0;
   int leaveCalls = 0;
   int releaseCalls = 0;
   int switchCameraCalls = 0;
@@ -116,13 +124,17 @@ class _FakeRtcEngine implements RtcEngine {
   Future<void> disableAudio() async {}
 
   @override
-  Future<void> enableVideo() async {}
+  Future<void> enableVideo() async {
+    enableVideoCalls++;
+  }
 
   @override
   Future<void> disableVideo() async {}
 
   @override
-  Future<void> enableLocalVideo(bool enabled) async {}
+  Future<void> enableLocalVideo(bool enabled) async {
+    if (enabled) enableLocalVideoTrueCalls++;
+  }
 
   @override
   Future<void> setCameraCapturerConfiguration(
@@ -132,12 +144,22 @@ class _FakeRtcEngine implements RtcEngine {
   @override
   Future<void> startPreview({
     VideoSourceType sourceType = VideoSourceType.videoSourceCameraPrimary,
-  }) async {}
+  }) async {
+    startPreviewCalls++;
+    if (throwOnStartPreview) {
+      throw Exception('preview-unavailable');
+    }
+  }
 
   @override
   Future<void> stopPreview({
     VideoSourceType sourceType = VideoSourceType.videoSourceCameraPrimary,
-  }) async {}
+  }) async {
+    stopPreviewCalls++;
+    if (throwOnStopPreview) {
+      throw Exception('stop-preview-failed');
+    }
+  }
 
   @override
   Future<void> setCloudProxy(CloudProxyType proxyType) async {
@@ -652,7 +674,7 @@ void main() {
     );
 
     testWidgets(
-      'BlindActiveCallScreen closes immediately on "إنهاء المساعدة" and shows accessible Retry button on failure',
+      'BlindActiveCallScreen closes immediately on "إنهاء المكالمة" and shows accessible Retry button on failure',
       (WidgetTester tester) async {
         final semanticsHandle = tester.ensureSemantics();
         final fakeEngine = _FakeRtcEngine();
@@ -715,8 +737,8 @@ void main() {
         );
         expect(retrySemantics.flagsCollection.isButton, isTrue);
 
-        // Tap "إنهاء المساعدة" -> pops immediately without blocking
-        await tester.tap(find.text('إنهاء المساعدة'));
+        // Tap "إنهاء المكالمة" -> pops immediately without blocking
+        await tester.tap(find.text('إنهاء المكالمة'));
         await tester.pumpAndSettle();
         expect(find.text('open_blind_call'), findsOneWidget);
 
@@ -844,7 +866,7 @@ void main() {
     );
 
     testWidgets(
-      'BlindActiveCallScreen renders accessible "تبديل الكاميرا" button across Light, Dark, and High Contrast themes and toggles front/back live',
+      'BlindActiveCallScreen uses dark background, renders live AgoraVideoView with zero overlays, and keeps accessible controls across Light, Dark, and High Contrast themes',
       (WidgetTester tester) async {
         for (final pref in AppThemePreference.values) {
           final semanticsHandle = tester.ensureSemantics();
@@ -877,6 +899,11 @@ void main() {
             );
           });
           expect(callService.currentState, CallConnectionState.connected);
+          expect(callService.engine, same(fakeEngine));
+          expect(callService.isLocalPreviewReady, isTrue);
+          expect(fakeEngine.enableVideoCalls, 1);
+          expect(fakeEngine.enableLocalVideoTrueCalls, 1);
+          expect(fakeEngine.startPreviewCalls, 1);
 
           await tester.pumpWidget(
             MaterialApp(
@@ -890,17 +917,64 @@ void main() {
           );
           await tester.pumpAndSettle();
 
-          // Button visible with accessible Semantics
-          final switchBtn = find.text('تبديل الكاميرا');
-          expect(switchBtn, findsOneWidget);
-          expect(
-            find.text('البث المباشر نشط — الكاميرا الخلفية تعمل الآن'),
-            findsOneWidget,
+          // Dark glare-free scaffold background (never white even in Light theme)
+          final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+          final expectedBg = pref == AppThemePreference.highContrast
+              ? const Color(0xFF000000)
+              : BasiraBrandColors.darkScaffold;
+          expect(scaffold.backgroundColor, expectedBg);
+          expect(scaffold.backgroundColor, isNot(Colors.white));
+
+          // Top status bar sits cleanly OUTSIDE the preview container
+          final statusBarFinder = find.byKey(
+            BlindActiveCallScreen.topStatusBarKey,
           );
-          final semantics = tester.getSemantics(
+          final previewFinder = find.byKey(
+            BlindActiveCallScreen.previewContainerKey,
+          );
+          expect(statusBarFinder, findsOneWidget);
+          expect(previewFinder, findsOneWidget);
+          expect(
+            find.descendant(of: previewFinder, matching: statusBarFinder),
+            findsNothing,
+          );
+          expect(
+            find.descendant(
+              of: previewFinder,
+              matching: find.byType(Positioned),
+            ),
+            findsNothing,
+          );
+
+          // Local AgoraVideoView renders with VideoCanvas(uid: 0) inside preview box
+          final agoraViewFinder = find.descendant(
+            of: previewFinder,
+            matching: find.byType(AgoraVideoView),
+          );
+          expect(agoraViewFinder, findsOneWidget);
+          final agoraView = tester.widget<AgoraVideoView>(agoraViewFinder);
+          expect(agoraView.controller.rtcEngine, same(fakeEngine));
+          expect(agoraView.controller.canvas.uid, 0);
+
+          // Live status bar shows helper name & rear camera label
+          expect(find.text('بث مباشر إلى أحمد'), findsOneWidget);
+          expect(find.text('الكاميرا الخلفية'), findsOneWidget);
+
+          // Accessible controls ("تبديل الكاميرا" + "إنهاء المكالمة")
+          final switchBtn = find.text('تبديل الكاميرا');
+          final endBtn = find.text('إنهاء المكالمة');
+          expect(switchBtn, findsOneWidget);
+          expect(endBtn, findsOneWidget);
+
+          final switchSemantics = tester.getSemantics(
             find.bySemanticsLabel('تبديل الكاميرا'),
           );
-          expect(semantics.flagsCollection.isButton, isTrue);
+          expect(switchSemantics.flagsCollection.isButton, isTrue);
+
+          final endSemantics = tester.getSemantics(
+            find.bySemanticsLabel('إنهاء المكالمة'),
+          );
+          expect(endSemantics.flagsCollection.isButton, isTrue);
 
           // Tap 1 -> switches to front camera
           await tester.ensureVisible(switchBtn);
@@ -909,10 +983,7 @@ void main() {
 
           expect(fakeEngine.switchCameraCalls, 1);
           expect(callService.isFrontCamera, isTrue);
-          expect(
-            find.text('البث المباشر نشط — الكاميرا الأمامية تعمل الآن'),
-            findsOneWidget,
-          );
+          expect(find.text('الكاميرا الأمامية'), findsOneWidget);
           expect(
             fakeTts.feedbacks.any(
               (f) => f.message == 'تم التبديل إلى الكاميرا الأمامية',
@@ -926,16 +997,146 @@ void main() {
 
           expect(fakeEngine.switchCameraCalls, 2);
           expect(callService.isFrontCamera, isFalse);
-          expect(
-            find.text('البث المباشر نشط — الكاميرا الخلفية تعمل الآن'),
-            findsOneWidget,
-          );
+          expect(find.text('الكاميرا الخلفية'), findsOneWidget);
           expect(
             fakeTts.feedbacks.any(
               (f) => f.message == 'تم التبديل إلى الكاميرا الخلفية',
             ),
             isTrue,
           );
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          semanticsHandle.dispose();
+          callService.dispose();
+        }
+      },
+    );
+
+    testWidgets(
+      'BlindActiveCallScreen gracefully renders dark fallback preview when engine is unavailable or startPreview fails',
+      (WidgetTester tester) async {
+        // Case 1: Engine not initialized yet (connecting/initializing) in Light theme
+        {
+          final semanticsHandle = tester.ensureSemantics();
+          final fakeTts = _FakeTtsHapticService();
+          final callService = LiveHelpCallService(
+            tts: fakeTts,
+            httpClient: MockClient(
+              (_) async => http.Response(jsonEncode({'token': 'tok'}), 200),
+            ),
+            permissionChecker: ({required bool requireCamera}) async => true,
+            beforeJoinAudioCleanup: () async {},
+            wakelockHandler: (_) async {},
+            statusUpdater: (_, __) async {},
+            tokenServerUrlOverride: 'https://example.onrender.com/token',
+          );
+          FamilyHelpService.instance.setCallServiceForTesting(callService);
+
+          final req = _buildTestRequest(requestId: '');
+          expect(callService.engine, isNull);
+          expect(callService.isLocalPreviewReady, isFalse);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.light,
+              home: Directionality(
+                textDirection: TextDirection.rtl,
+                child: BlindActiveCallScreen(request: req),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // Never white even in Light theme
+          final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+          expect(scaffold.backgroundColor, BasiraBrandColors.darkScaffold);
+
+          expect(
+            find.byKey(BlindActiveCallScreen.previewPlaceholderKey),
+            findsOneWidget,
+          );
+          expect(find.byType(AgoraVideoView), findsNothing);
+          expect(find.text('جارٍ تشغيل معاينة الكاميرا...'), findsOneWidget);
+          expect(find.text('إنهاء المكالمة'), findsOneWidget);
+
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
+          semanticsHandle.dispose();
+          callService.dispose();
+        }
+
+        // Case 2: startPreview() throws in a non-camera environment -> call still connects
+        // cleanly and displays dark fallback placeholder ("الكاميرا تبث الآن")
+        {
+          final semanticsHandle = tester.ensureSemantics();
+          final noCamEngine = _FakeRtcEngine(
+            throwOnStartPreview: true,
+            throwOnStopPreview: true,
+          );
+          final fakeTts = _FakeTtsHapticService();
+          final callService = LiveHelpCallService(
+            tts: fakeTts,
+            httpClient: MockClient(
+              (_) async => http.Response(jsonEncode({'token': 'tok_nc'}), 200),
+            ),
+            engineFactory: () => noCamEngine,
+            permissionChecker: ({required bool requireCamera}) async => true,
+            beforeJoinAudioCleanup: () async {},
+            wakelockHandler: (_) async {},
+            statusUpdater: (_, __) async {},
+            tokenServerUrlOverride: 'https://example.onrender.com/token',
+          );
+          FamilyHelpService.instance.setCallServiceForTesting(callService);
+
+          final req = _buildTestRequest(requestId: '');
+          await tester.runAsync(() async {
+            await callService.joinAsBlindUser(
+              channelId: req.agoraChannelId,
+              appId: 'test_app_id',
+              alreadyApproved: true,
+            );
+            noCamEngine.handler!.onJoinChannelSuccess!(
+              RtcConnection(channelId: req.agoraChannelId, localUid: 12),
+              45,
+            );
+          });
+
+          expect(callService.currentState, CallConnectionState.connected);
+          expect(callService.isLocalPreviewReady, isFalse);
+          expect(noCamEngine.startPreviewCalls, 1);
+
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.highContrast,
+              home: Directionality(
+                textDirection: TextDirection.rtl,
+                child: BlindActiveCallScreen(request: req),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          final scaffold = tester.widget<Scaffold>(find.byType(Scaffold));
+          expect(scaffold.backgroundColor, const Color(0xFF000000));
+          expect(find.byType(AgoraVideoView), findsNothing);
+          expect(
+            find.byKey(BlindActiveCallScreen.previewPlaceholderKey),
+            findsOneWidget,
+          );
+          expect(find.text('الكاميرا تبث الآن'), findsOneWidget);
+          expect(find.text('بث مباشر إلى أحمد'), findsOneWidget);
+          expect(find.text('تبديل الكاميرا'), findsOneWidget);
+          expect(find.text('إنهاء المكالمة'), findsOneWidget);
+
+          // Leave call safely even when stopPreview throws
+          callService.leaveCallInBackground(updateFirestore: false);
+          expect(callService.engine, isNull);
+          expect(callService.isLocalPreviewReady, isFalse);
+          await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 30)),
+          );
+          expect(noCamEngine.stopPreviewCalls, 1);
 
           await tester.pumpWidget(const SizedBox.shrink());
           await tester.pump();
