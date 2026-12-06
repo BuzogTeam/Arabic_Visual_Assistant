@@ -113,6 +113,10 @@ void main() {
       await service.syncFcmTokenForUser('user_123');
       expect(saved, hasLength(1));
 
+      // force: true (e.g. toggling «متاح للمساعدة» ON) -> re-syncs immediately
+      await service.syncFcmTokenForUser('user_123', force: true);
+      expect(saved, hasLength(2));
+
       // Token refresh -> saved immediately
       currentToken = 'fcm_token_v2';
       final refreshed = await service.syncFcmTokenForUser(
@@ -120,7 +124,7 @@ void main() {
         explicitToken: 'fcm_token_v2',
       );
       expect(refreshed, 'fcm_token_v2');
-      expect(saved, hasLength(2));
+      expect(saved, hasLength(3));
       expect(saved.last.token, 'fcm_token_v2');
 
       service.dispose();
@@ -181,10 +185,17 @@ void main() {
         expect(android.priority, Priority.max);
         expect(android.category, AndroidNotificationCategory.call);
         expect(android.fullScreenIntent, isTrue);
+        expect(android.visibility, NotificationVisibility.public);
         expect(android.ongoing, isTrue);
         expect(android.playSound, isTrue);
         expect(android.enableVibration, isTrue);
         expect(android.actions, hasLength(2));
+        expect(android.actions![0].id, FcmCallNotificationService.actionAcceptCall);
+        expect(android.actions![0].title, 'قبول');
+        expect(android.actions![0].showsUserInterface, isTrue);
+        expect(android.actions![1].id, FcmCallNotificationService.actionDeclineCall);
+        expect(android.actions![1].title, 'رفض');
+        expect(android.actions![1].showsUserInterface, isFalse);
 
         service.dispose();
       },
@@ -304,7 +315,7 @@ void main() {
     );
 
     test(
-      'default PUSH_DISPATCH_URL points to Render /send-push and builds BOTH data and notification payloads for terminated Android wake-up',
+      'default PUSH_DISPATCH_URL points to Render /send-push and sends high-priority data-only payloads for calls (omitting notification)',
       () {
         expect(
           ApiKeys.pushDispatchUrl,
@@ -338,17 +349,14 @@ void main() {
 
         expect(incomingBody['tokens'], <String>['tok_a', 'tok_b']);
         expect(incomingBody['fcmTokens'], <String>['tok_a', 'tok_b']);
+        expect(incomingBody['priority'], 'high');
         expect(
           incomingBody['android_channel_id'],
           FcmCallNotificationService.incomingCallChannelId,
         );
-        expect(incomingBody.containsKey('dataOnly'), isFalse);
-
-        // Must include BOTH notification: { title, body } AND data so Android wakes terminated devices
-        final notification =
-            incomingBody['notification'] as Map<String, String>;
-        expect(notification['title'], 'اتصال عون وارد من خالد');
-        expect(notification['body'], 'يطلب مساعدتك المرئية المباشرة الآن');
+        // MUST omit notification block for incoming calls so native BasiraFirebaseMessagingService
+        // intercepts onMessageReceived even when terminated and displays Accept/Decline + lock-screen UI!
+        expect(incomingBody.containsKey('notification'), isFalse);
 
         final data = incomingBody['data'] as Map<String, String>;
         expect(data['requestId'], 'req_1');
@@ -357,12 +365,14 @@ void main() {
         expect(data['callerName'], 'خالد');
         expect(data['channelName'], 'ch_req_1');
         expect(data['agoraChannelId'], 'ch_req_1');
+        expect(data['title'], 'اتصال عون وارد من خالد');
+        expect(data['body'], 'يطلب مساعدتك المرئية المباشرة الآن');
         expect(
           data['android_channel_id'],
           FcmCallNotificationService.incomingCallChannelId,
         );
 
-        // Status alerts use callStatusChannelId (never the ringing incoming channel!)
+        // Call status updates are also data-only (never ringing channel, stops lock-screen ringing natively)
         final cancelledBody = FamilyRemoteRepository.buildPushDispatchBody(
           targetExternalIds: const <String>['helper_1'],
           targetFcmTokens: const <String>['tok_a'],
@@ -372,6 +382,7 @@ void main() {
           requestId: 'req_1',
           notificationType: 'call_cancelled',
         );
+        expect(cancelledBody.containsKey('notification'), isFalse);
         expect(
           cancelledBody['android_channel_id'],
           FcmCallNotificationService.callStatusChannelId,
@@ -381,7 +392,7 @@ void main() {
           'cancelled',
         );
 
-        // Location alerts use locationShareChannelId
+        // Non-call location alerts keep notification block and use locationShareChannelId
         final locBody = FamilyRemoteRepository.buildPushDispatchBody(
           targetExternalIds: const <String>['helper_1'],
           targetFcmTokens: const <String>['tok_a'],
@@ -391,6 +402,7 @@ void main() {
           requestId: 'loc_1',
           notificationType: 'location_share',
         );
+        expect(locBody['notification'], isA<Map<String, String>>());
         expect(
           locBody['android_channel_id'],
           FcmCallNotificationService.locationShareChannelId,
@@ -514,7 +526,12 @@ void main() {
           retryDelay: Duration.zero,
         );
         expect(attempts5xx, 2);
-        expect(sentPayload?['notification'], isA<Map<String, dynamic>>());
+        expect(sentPayload?.containsKey('notification'), isFalse);
+        expect(sentPayload?['priority'], 'high');
+        expect(
+          sentPayload?['android_channel_id'],
+          FcmCallNotificationService.incomingCallChannelId,
+        );
         expect(
           (sentPayload?['data'] as Map<String, dynamic>)['channelName'],
           'ch_retry_1',
@@ -612,6 +629,128 @@ void main() {
         );
 
         service.dispose();
+      },
+    );
+
+    test(
+      'background Dart handler skips overwriting or re-ringing when native BasiraFirebaseMessagingService already handled or user declined',
+      () async {
+        final shown = <_ShownNotification>[];
+        final cancelled = <int>[];
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        final nativeEvents = <String, String>{
+          'req_native_ring': 'incoming:$nowMs',
+          'req_native_declined': 'declined:$nowMs',
+          'req_native_cancelled': 'cancelled:$nowMs',
+          'req_native_stale': 'incoming:${nowMs - 300000}',
+        };
+
+        final service = FcmCallNotificationService(
+          showNotificationOverride: (id, title, body, details, payload) async {
+            shown.add(
+              _ShownNotification(
+                id: id,
+                title: title,
+                body: body,
+                details: details,
+                payload: payload,
+              ),
+            );
+          },
+          cancelNotificationOverride: (id) async {
+            cancelled.add(id);
+          },
+          nativeCallEventReader: (requestId) async => nativeEvents[requestId],
+        );
+
+        // 1) Native service already displayed lock-screen incoming call -> do NOT overwrite!
+        await service.handleRemoteMessage(
+          const RemoteMessage(
+            data: <String, dynamic>{
+              'type': 'incoming_call',
+              'requestId': 'req_native_ring',
+              'callerName': 'خالد',
+              'channelName': 'ch_ring',
+            },
+          ),
+          fromBackground: true,
+        );
+        expect(shown, isEmpty);
+
+        // 2) User already tapped Decline natively -> do NOT re-ring when Dart isolate finishes booting!
+        await service.handleRemoteMessage(
+          const RemoteMessage(
+            data: <String, dynamic>{
+              'type': 'incoming_call',
+              'requestId': 'req_native_declined',
+              'callerName': 'خالد',
+              'channelName': 'ch_declined',
+            },
+          ),
+          fromBackground: true,
+        );
+        expect(shown, isEmpty);
+
+        // 3) Native service already handled cancellation -> suppress duplicate status banner, still clear stale IDs
+        await service.handleRemoteMessage(
+          const RemoteMessage(
+            data: <String, dynamic>{
+              'type': 'call_cancelled',
+              'requestId': 'req_native_cancelled',
+              'callerName': 'خالد',
+            },
+          ),
+          fromBackground: true,
+        );
+        expect(shown, isEmpty);
+        expect(
+          cancelled,
+          contains(
+            FcmCallNotificationService.incomingNotificationIdFor(
+              'req_native_cancelled',
+            ),
+          ),
+        );
+
+        // 4) Stale/expired native marker (>2m) -> Dart fallback STILL shows full-screen call alert
+        await service.handleRemoteMessage(
+          const RemoteMessage(
+            data: <String, dynamic>{
+              'type': 'incoming_call',
+              'requestId': 'req_native_stale',
+              'callerName': 'سعد',
+              'channelName': 'ch_stale',
+            },
+          ),
+          fromBackground: true,
+        );
+        expect(shown, hasLength(1));
+        expect(shown.first.title, 'اتصال عون وارد من سعد');
+
+        service.dispose();
+      },
+    );
+
+    test(
+      'extractAvailableTargetsFromDocs falls back to memberProfiles fcmToken for direct member SOS',
+      () {
+        final direct = FamilyRemoteRepository.extractAvailableTargetsFromDocs(
+          candidateUids: const <String>['helper_direct'],
+          excludeUid: 'blind_1',
+          targetMemberId: 'helper_direct',
+          userDocs: const <String, Map<String, dynamic>>{
+            'helper_direct': <String, dynamic>{
+              'isAvailable': false, // direct SOS still targets the chosen member
+            },
+          },
+          memberProfiles: const <String, Map<String, dynamic>>{
+            'helper_direct': <String, dynamic>{
+              'fcmToken': 'tok_from_profile',
+            },
+          },
+        );
+        expect(direct.uids, <String>['helper_direct']);
+        expect(direct.fcmTokens, <String>['tok_from_profile']);
       },
     );
   });

@@ -10,11 +10,11 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.util.Log
 import androidx.annotation.Keep
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
-import androidx.core.app.Person
 
 @Keep
 object IncomingCallNotificationHelper {
@@ -25,6 +25,10 @@ object IncomingCallNotificationHelper {
     private const val CHANNEL_NAME = "نداءات العون العائلي العاجلة"
     private const val STATUS_CHANNEL_NAME = "حالة مكالمات العون العائلي"
     private const val PREFS_NAME = "basira_pending_call_prefs"
+    private const val FLUTTER_PREFS_NAME = "FlutterSharedPreferences"
+    private const val FLUTTER_NATIVE_EVENT_PREFIX = "flutter.basira_native_call_"
+    private const val KEY_ACTIVE_NOTIF_ID = "active_incoming_notif_id"
+    private const val KEY_ACTIVE_REQUEST_ID = "active_incoming_request_id"
 
     const val ACTION_ACCEPT_CALL = "com.example.arabic_visual_assistant.ACTION_ACCEPT_CALL"
     const val ACTION_DECLINE_CALL = "com.example.arabic_visual_assistant.ACTION_DECLINE_CALL"
@@ -37,6 +41,7 @@ object IncomingCallNotificationHelper {
     const val EXTRA_FAMILY_ID = "basira_family_id"
 
     private const val RING_TIMEOUT_MS = 45_000L
+    private const val NATIVE_EVENT_TTL_MS = 120_000L
 
     fun notificationIdFor(requestId: String): Int {
         val clean = requestId.trim()
@@ -46,6 +51,84 @@ object IncomingCallNotificationHelper {
             h = ((31 * h) + ch.code) and 0x7FFFFFFF
         }
         return 90000 + (h and 0x7FFF)
+    }
+
+    /**
+     * Acquires a short timed WakeLock (3–5 seconds) to wake a locked/off screen immediately
+     * when a high-priority incoming help call FCM arrives.
+     */
+    @Suppress("DEPRECATION")
+    fun acquireShortScreenWakeLock(context: Context, durationMs: Long = 4_500L) {
+        val safeDuration = durationMs.coerceIn(3_000L, 5_000L)
+        val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+        try {
+            val flags = PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                PowerManager.ON_AFTER_RELEASE
+            val wakeLock = pm.newWakeLock(flags, "basira:IncomingCallScreenWake")
+            wakeLock.setReferenceCounted(false)
+            wakeLock.acquire(safeDuration)
+        } catch (e: Exception) {
+            try {
+                val cpuLock = pm.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "basira:IncomingCallCpuWake",
+                )
+                cpuLock.setReferenceCounted(false)
+                cpuLock.acquire(safeDuration)
+            } catch (inner: Exception) {
+                Log.w(TAG, "WakeLock skipped: ${inner.message}")
+            }
+        }
+    }
+
+    /**
+     * Records a native call lifecycle event in Flutter's SharedPreferences synchronously
+     * so Dart's slower background isolate will not overwrite the native notification
+     * or re-ring after the user taps Accept/Decline.
+     */
+    fun markNativeCallEvent(context: Context, requestId: String?, state: String) {
+        val cleanReqId = requestId.orEmpty().trim()
+        val cleanState = state.trim().lowercase()
+        if (cleanReqId.isEmpty() || cleanState.isEmpty()) return
+        try {
+            val value = "$cleanState:${System.currentTimeMillis()}"
+            context.getSharedPreferences(FLUTTER_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString("$FLUTTER_NATIVE_EVENT_PREFIX$cleanReqId", value)
+                .commit()
+        } catch (e: Exception) {
+            Log.w(TAG, "markNativeCallEvent failed: ${e.message}")
+        }
+    }
+
+    /**
+     * Returns true if this [requestId] was already declined, accepted, cancelled,
+     * ended, or timed out natively within the last 2 minutes.
+     */
+    fun isAlreadyResolvedOrDismissed(context: Context, requestId: String?): Boolean {
+        val cleanReqId = requestId.orEmpty().trim()
+        if (cleanReqId.isEmpty()) return false
+        return try {
+            val raw = context.getSharedPreferences(FLUTTER_PREFS_NAME, Context.MODE_PRIVATE)
+                .getString("$FLUTTER_NATIVE_EVENT_PREFIX$cleanReqId", null)
+                ?.trim()
+                ?: return false
+            val parts = raw.split(":")
+            val state = parts.firstOrNull().orEmpty().lowercase()
+            val ts = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+            if (ts > 0L && (System.currentTimeMillis() - ts) > NATIVE_EVENT_TTL_MS) {
+                return false
+            }
+            state == "declined" ||
+                state == "accepted" ||
+                state == "cancelled" ||
+                state == "ended" ||
+                state == "missed" ||
+                state == "accepted_by_other"
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun ensureStatusChannel(context: Context) {
@@ -65,13 +148,14 @@ object IncomingCallNotificationHelper {
         nm.createNotificationChannel(channel)
     }
 
+    @Suppress("DEPRECATION")
     fun ensureCallChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (nm.getNotificationChannel(CHANNEL_ID) != null) return
 
         val soundUri = Uri.parse(
-            "${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/raw/family_alert"
+            "${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/raw/family_alert",
         )
         val audioAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE)
@@ -81,7 +165,7 @@ object IncomingCallNotificationHelper {
         val channel = NotificationChannel(
             CHANNEL_ID,
             CHANNEL_NAME,
-            NotificationManager.IMPORTANCE_HIGH,
+            NotificationManager.IMPORTANCE_MAX,
         ).apply {
             description = "تنبيهات مكالمات المساعدة العاجلة من دائرة العون العائلي في بصيرة"
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
@@ -101,15 +185,23 @@ object IncomingCallNotificationHelper {
         familyId: String,
     ) {
         ensureCallChannel(context)
+        val cleanCaller = callerName.trim().ifEmpty { "أحد أفراد العائلة" }
         val notifId = notificationIdFor(requestId)
+
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt(KEY_ACTIVE_NOTIF_ID, notifId)
+            .putString(KEY_ACTIVE_REQUEST_ID, requestId.trim())
+            .apply()
 
         // Full-screen lock-screen ringing activity intent
         val fullScreenIntent = Intent(context, IncomingCallActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
                 Intent.FLAG_ACTIVITY_NO_USER_ACTION or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_REQUEST_ID, requestId)
-            putExtra(EXTRA_CALLER_NAME, callerName)
+            putExtra(EXTRA_CALLER_NAME, cleanCaller)
             putExtra(EXTRA_CHANNEL_ID, channelId)
             putExtra(EXTRA_FAMILY_ID, familyId)
         }
@@ -120,7 +212,7 @@ object IncomingCallNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        // Accept button -> launches MainActivity directly into HelperLiveVideoScreen
+        // Accept button («قبول») -> stops ringing, cancels notification & launches MainActivity into Agora call
         val acceptIntent = Intent(context, MainActivity::class.java).apply {
             action = ACTION_ACCEPT_CALL
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -128,7 +220,7 @@ object IncomingCallNotificationHelper {
                 Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_CALL_ACTION, "accept")
             putExtra(EXTRA_REQUEST_ID, requestId)
-            putExtra(EXTRA_CALLER_NAME, callerName)
+            putExtra(EXTRA_CALLER_NAME, cleanCaller)
             putExtra(EXTRA_CHANNEL_ID, channelId)
             putExtra(EXTRA_FAMILY_ID, familyId)
         }
@@ -139,11 +231,11 @@ object IncomingCallNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        // Decline button -> cancels ringing silently in background
+        // Decline button («رفض») -> stops ringing & dismisses notification + lock screen silently
         val declineIntent = Intent(context, IncomingCallActionReceiver::class.java).apply {
             action = ACTION_DECLINE_CALL
             putExtra(EXTRA_REQUEST_ID, requestId)
-            putExtra(EXTRA_CALLER_NAME, callerName)
+            putExtra(EXTRA_CALLER_NAME, cleanCaller)
         }
         val declinePendingIntent = PendingIntent.getBroadcast(
             context,
@@ -152,17 +244,31 @@ object IncomingCallNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val soundUri = Uri.parse(
-            "${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/raw/family_alert"
+        val acceptAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_call,
+            "قبول",
+            acceptPendingIntent,
         )
-        val callerPerson = Person.Builder()
-            .setName(callerName)
-            .setImportant(true)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_CALL)
+            .setShowsUserInterface(true)
             .build()
+
+        val declineAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_menu_close_clear_cancel,
+            "رفض",
+            declinePendingIntent,
+        )
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_DELETE)
+            .setShowsUserInterface(false)
+            .build()
+
+        val soundUri = Uri.parse(
+            "${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/raw/family_alert",
+        )
 
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("اتصال عون وارد من $callerName")
+            .setContentTitle("اتصال عون وارد من $cleanCaller")
             .setContentText("يطلب مساعدتك المرئية المباشرة الآن")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_CALL)
@@ -174,13 +280,8 @@ object IncomingCallNotificationHelper {
             .setVibrate(longArrayOf(0, 600, 350, 600, 350, 600))
             .setContentIntent(fullScreenPendingIntent)
             .setFullScreenIntent(fullScreenPendingIntent, true)
-            .setStyle(
-                NotificationCompat.CallStyle.forIncomingCall(
-                    callerPerson,
-                    declinePendingIntent,
-                    acceptPendingIntent,
-                )
-            )
+            .addAction(acceptAction)
+            .addAction(declineAction)
 
         val notification = builder.build().apply {
             flags = flags or Notification.FLAG_INSISTENT
@@ -188,7 +289,11 @@ object IncomingCallNotificationHelper {
 
         try {
             NotificationManagerCompat.from(context).notify(notifId, notification)
-            Log.d(TAG, "Posted FullScreenIntent incoming call notification id=$notifId")
+            Log.d(
+                TAG,
+                "Posted CATEGORY_CALL FullScreenIntent notification id=$notifId " +
+                    "requestId=$requestId caller=$cleanCaller",
+            )
         } catch (e: SecurityException) {
             Log.w(TAG, "Notification permission not granted: ${e.message}")
         } catch (e: Exception) {
@@ -199,7 +304,19 @@ object IncomingCallNotificationHelper {
     fun cancelIncomingCall(context: Context, requestId: String?) {
         try {
             val nm = NotificationManagerCompat.from(context)
-            nm.cancel(notificationIdFor(requestId.orEmpty()))
+            val cleanReqId = requestId.orEmpty().trim()
+            nm.cancel(notificationIdFor(cleanReqId))
+
+            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val activeId = prefs.getInt(KEY_ACTIVE_NOTIF_ID, -1)
+            val activeReqId = prefs.getString(KEY_ACTIVE_REQUEST_ID, "").orEmpty()
+            if (activeId > 0 && (cleanReqId.isEmpty() || activeReqId == cleanReqId)) {
+                nm.cancel(activeId)
+                prefs.edit()
+                    .remove(KEY_ACTIVE_NOTIF_ID)
+                    .remove(KEY_ACTIVE_REQUEST_ID)
+                    .apply()
+            }
         } catch (e: Exception) {
             Log.w(TAG, "cancelIncomingCall failed: ${e.message}")
         }
@@ -211,11 +328,46 @@ object IncomingCallNotificationHelper {
         context.sendBroadcast(dismissedIntent)
     }
 
-    fun showMissedCall(context: Context, requestId: String, callerName: String) {
+    fun showCallStatusNotification(
+        context: Context,
+        requestId: String,
+        state: String,
+        callerName: String,
+        fallbackBody: String = "",
+    ) {
         cancelIncomingCall(context, requestId)
         ensureStatusChannel(context)
+
         val cleanName = callerName.trim().ifEmpty { "أحد أفراد العائلة" }
         val statusId = notificationIdFor(requestId) + 200_000
+
+        val (title, body, category) = when (state.trim().lowercase()) {
+            "cancelled", "canceled" -> Triple(
+                "تم إلغاء مكالمة العون",
+                "تم إلغاء طلب العون من $cleanName",
+                NotificationCompat.CATEGORY_STATUS,
+            )
+
+            "ended" -> Triple(
+                "انتهت مكالمة العون",
+                "انتهت مكالمة العون مع $cleanName",
+                NotificationCompat.CATEGORY_STATUS,
+            )
+
+            "missed", "timeout" -> Triple(
+                "مكالمة عون فائتة",
+                "فاتتك مكالمة عون من $cleanName",
+                NotificationCompat.CATEGORY_MISSED_CALL,
+            )
+
+            "accepted_by_other" -> Triple(
+                "تمت الاستجابة لطلب العون",
+                fallbackBody.ifEmpty { "تقدم أحد أفراد العائلة للاستجابة للطلب" },
+                NotificationCompat.CATEGORY_STATUS,
+            )
+
+            else -> return
+        }
 
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -229,10 +381,10 @@ object IncomingCallNotificationHelper {
 
         val notification = NotificationCompat.Builder(context, STATUS_CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("مكالمة عون فائتة")
-            .setContentText("فاتتك مكالمة عون من $cleanName")
+            .setContentTitle(title)
+            .setContentText(body)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setCategory(NotificationCompat.CATEGORY_MISSED_CALL)
+            .setCategory(category)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(openPendingIntent)
@@ -241,10 +393,19 @@ object IncomingCallNotificationHelper {
         try {
             NotificationManagerCompat.from(context).notify(statusId, notification)
         } catch (e: SecurityException) {
-            Log.w(TAG, "Missed call notification permission not granted: ${e.message}")
+            Log.w(TAG, "Call status notification permission not granted: ${e.message}")
         } catch (e: Exception) {
-            Log.e(TAG, "Failed to post missed call notification", e)
+            Log.e(TAG, "Failed to post call status notification", e)
         }
+    }
+
+    fun showMissedCall(context: Context, requestId: String, callerName: String) {
+        showCallStatusNotification(
+            context = context,
+            requestId = requestId,
+            state = "missed",
+            callerName = callerName,
+        )
     }
 
     fun savePendingAction(
@@ -271,11 +432,17 @@ object IncomingCallNotificationHelper {
         val callerName = prefs.getString("callerName", null).orEmpty()
         val channelId = prefs.getString("channelId", null).orEmpty()
         val ts = prefs.getLong("timestamp", 0L)
-        prefs.edit().clear().apply()
+        prefs.edit()
+            .remove("action")
+            .remove("requestId")
+            .remove("callerName")
+            .remove("channelId")
+            .remove("timestamp")
+            .apply()
 
         // Ignore stale pending actions older than 2 minutes
         if (System.currentTimeMillis() - ts > 120_000L) return null
-        if (requestId.isEmpty()) return null
+        if (requestId.isEmpty() && channelId.isEmpty()) return null
 
         return mapOf(
             "action" to action,

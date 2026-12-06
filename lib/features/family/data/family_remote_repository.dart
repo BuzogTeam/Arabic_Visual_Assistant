@@ -159,14 +159,21 @@ class FamilyRemoteRepository {
   Future<void> saveFcmToken({
     required String uid,
     required String fcmToken,
+    String? familyId,
   }) async {
     final cleanUid = uid.trim();
     final cleanToken = fcmToken.trim();
     if (cleanUid.isEmpty || cleanToken.isEmpty) return;
+    final cleanFamilyId = familyId?.trim() ?? '';
 
     await _db.collection('users').doc(cleanUid).set(
       <String, dynamic>{
+        'uid': cleanUid,
         'fcmToken': cleanToken,
+        if (cleanFamilyId.isNotEmpty) ...<String, dynamic>{
+          'activeFamilyId': cleanFamilyId,
+          'familyId': cleanFamilyId,
+        },
         'updatedAt': FieldValue.serverTimestamp(),
       },
       SetOptions(merge: true),
@@ -304,10 +311,19 @@ class FamilyRemoteRepository {
     final userRef = _db.collection('users').doc(uid);
     final userSnap = await userRef.get();
     final currentActive = userSnap.data()?['activeFamilyId'] as String?;
-    if (currentActive == null || currentActive.trim().isEmpty) {
+    final currentFamily = userSnap.data()?['familyId'] as String?;
+    if (currentActive == null ||
+        currentActive.trim().isEmpty ||
+        currentFamily == null ||
+        currentFamily.trim().isEmpty) {
+      final resolvedFamilyId =
+          (currentActive != null && currentActive.trim().isNotEmpty)
+              ? currentActive.trim()
+              : familyId;
       await userRef.set(<String, dynamic>{
         'uid': uid,
-        'activeFamilyId': familyId,
+        'activeFamilyId': resolvedFamilyId,
+        'familyId': resolvedFamilyId,
         if (userSnap.data()?['role'] == null) 'role': role,
         'status': 'active',
         'updatedAt': FieldValue.serverTimestamp(),
@@ -375,6 +391,7 @@ class FamilyRemoteRepository {
         await _db.collection('users').doc(uid).set(<String, dynamic>{
           'uid': uid,
           'activeFamilyId': familyDoc.id,
+          'familyId': familyDoc.id,
           'role': 'family_helper',
           'status': 'active',
           'isAvailable': true,
@@ -406,6 +423,7 @@ class FamilyRemoteRepository {
         'uid': uid,
         'displayName': cleanName,
         'activeFamilyId': familyDoc.id,
+        'familyId': familyDoc.id,
         'role': 'family_helper',
         'status': 'active',
         'isAvailable': true,
@@ -602,11 +620,21 @@ class FamilyRemoteRepository {
   /// 2) يبحث عن العائلة التي ينتمي إليها كعضو في `members` (مع تفضيل عائلة غير مملوكة له).
   /// 3) أخيراً يبحث عن العائلة التي يكون فيها `blindUserId == uid`.
   Future<String?> getUserFamilyId(String uid) async {
-    // 1) activeFamilyId المحفوظ في وثيقة المستخدم
+    // 1) activeFamilyId أو familyId المحفوظ في وثيقة المستخدم (مع التأكد من وجود العائلة فعلياً)
     final userSnap = await _db.collection('users').doc(uid).get();
-    final activeFamilyId = userSnap.data()?['activeFamilyId'] as String?;
-    if (activeFamilyId != null && activeFamilyId.trim().isNotEmpty) {
-      return activeFamilyId.trim();
+    final userData = userSnap.data();
+    final activeFamilyId = (userData?['activeFamilyId'] as String?)?.trim() ??
+        (userData?['familyId'] as String?)?.trim();
+    if (activeFamilyId != null && activeFamilyId.isNotEmpty) {
+      try {
+        final famDoc =
+            await _db.collection('families').doc(activeFamilyId).get();
+        if (famDoc.exists) {
+          return activeFamilyId;
+        }
+      } catch (_) {
+        return activeFamilyId;
+      }
     }
 
     // 2) هل هو عضو مضاف في عائلة؟ (نفضّل العائلة التي انضم إليها كمرافق)
@@ -1212,6 +1240,7 @@ class FamilyRemoteRepository {
   ///
   /// يجمع الأعضاء بدقة من `families/{familyId}` (`members` و `memberProfiles`)
   /// وكذلك من مجموعة `users` المطابقة لـ `activeFamilyId` أو `familyId`،
+  /// مع بحث احتياطي عند اختلاف `familyId`/`activeFamilyId` لضمان عدم عودة قائمة رموز فارغة،
   /// ثم يقرأ `fcmToken` من `users/{uid}` مع تخطي الرموز الفارغة بأمان.
   Future<({List<String> uids, List<String> fcmTokens})>
       getAvailableFamilyMemberTargets(
@@ -1221,59 +1250,59 @@ class FamilyRemoteRepository {
   }) async {
     final cleanFamilyId = familyId.trim();
     final cleanExclude = excludeUid?.trim();
-    final cleanTarget = targetMemberId?.trim();
+    final rawTarget = targetMemberId?.trim() ?? '';
+    // معرّفات الوضع المحلي المؤقتة (`code_...`) ليست UID حقيقياً في Firebase،
+    // لذا نحولها بأمان إلى بحث شامل لأعضاء الدائرة السحابية.
+    final cleanTarget =
+        (rawTarget.isNotEmpty && !rawTarget.startsWith('code_'))
+            ? rawTarget
+            : '';
 
     final candidateUids = <String>{};
     final userDocs = <String, Map<String, dynamic>>{};
     final memberProfiles = <String, Map<String, dynamic>>{};
 
-    if (cleanTarget != null && cleanTarget.isNotEmpty) {
-      candidateUids.add(cleanTarget);
-    } else if (cleanFamilyId.isNotEmpty) {
-      try {
-        final familySnap =
-            await _db.collection('families').doc(cleanFamilyId).get();
-        if (familySnap.exists && familySnap.data() != null) {
-          final data = familySnap.data()!;
-          final rawMembers =
-              List<String>.from(data['members'] ?? const <String>[]);
-          for (final id in rawMembers) {
-            final clean = id.trim();
-            if (clean.isNotEmpty) candidateUids.add(clean);
-          }
-
-          final blindOwnerId = (data['blindUserId'] as String?)?.trim() ?? '';
-          if (blindOwnerId.isNotEmpty) {
-            candidateUids.add(blindOwnerId);
-          }
-
-          final profilesRaw = data['memberProfiles'];
-          if (profilesRaw is Map) {
-            profilesRaw.forEach((key, value) {
-              final uid = key.toString().trim();
-              if (uid.isEmpty || value is! Map) return;
-              final profile = Map<String, dynamic>.from(value);
-              memberProfiles[uid] = profile;
-              final status = (profile['status'] as String?)?.trim();
-              if (status != 'removed' && status != 'declined') {
-                candidateUids.add(uid);
-              }
-            });
-          }
+    void collectFamilyDoc(
+      Map<String, dynamic> data, {
+      required bool includeMembers,
+    }) {
+      if (includeMembers) {
+        final rawMembers =
+            List<String>.from(data['members'] ?? const <String>[]);
+        for (final id in rawMembers) {
+          final clean = id.trim();
+          if (clean.isNotEmpty) candidateUids.add(clean);
         }
-      } catch (e) {
-        debugPrint(
-          '[FCM] Failed reading families/$cleanFamilyId during target lookup: $e',
-        );
+
+        final blindOwnerId = (data['blindUserId'] as String?)?.trim() ?? '';
+        if (blindOwnerId.isNotEmpty) {
+          candidateUids.add(blindOwnerId);
+        }
       }
 
-      // استعلام تكميلي للأعضاء المرتبطين عبر activeFamilyId أو familyId في users/{uid}
-      // حتى لا يُفقد أي عضو قبل مزامنة مصفوفة members.
+      final profilesRaw = data['memberProfiles'];
+      if (profilesRaw is Map) {
+        profilesRaw.forEach((key, value) {
+          final uid = key.toString().trim();
+          if (uid.isEmpty || value is! Map) return;
+          final profile = Map<String, dynamic>.from(value);
+          memberProfiles[uid] = profile;
+          if (includeMembers) {
+            final status = (profile['status'] as String?)?.trim();
+            if (status != 'removed' && status != 'declined') {
+              candidateUids.add(uid);
+            }
+          }
+        });
+      }
+    }
+
+    Future<void> collectLinkedUsersForFamily(String famId) async {
       for (final field in const <String>['activeFamilyId', 'familyId']) {
         try {
           final linkedUsers = await _db
               .collection('users')
-              .where(field, isEqualTo: cleanFamilyId)
+              .where(field, isEqualTo: famId)
               .get();
           for (final doc in linkedUsers.docs) {
             candidateUids.add(doc.id);
@@ -1281,60 +1310,102 @@ class FamilyRemoteRepository {
           }
         } catch (e) {
           debugPrint(
-            '[FCM] Supplemental users.$field lookup skipped for $cleanFamilyId: $e',
+            '[FCM] Supplemental users.$field lookup skipped for $famId: $e',
           );
         }
       }
+    }
+
+    Future<void> fetchMissingUserDocs(Iterable<String> uidsToFetch) async {
+      final missingUids = uidsToFetch
+          .where((uid) => uid.isNotEmpty && !userDocs.containsKey(uid))
+          .toList();
+
+      for (var i = 0; i < missingUids.length; i += 30) {
+        final chunk = missingUids.sublist(
+          i,
+          i + 30 > missingUids.length ? missingUids.length : i + 30,
+        );
+        try {
+          if (chunk.length == 1) {
+            final doc = await _db.collection('users').doc(chunk.first).get();
+            if (doc.exists && doc.data() != null) {
+              userDocs[doc.id] = doc.data()!;
+            }
+          } else {
+            final usersSnap = await _db
+                .collection('users')
+                .where(FieldPath.documentId, whereIn: chunk)
+                .get();
+            for (final doc in usersSnap.docs) {
+              userDocs[doc.id] = doc.data();
+            }
+          }
+        } catch (e) {
+          debugPrint('[FCM] Batch users lookup failed, falling back per-doc: $e');
+          for (final uid in chunk) {
+            try {
+              final doc = await _db.collection('users').doc(uid).get();
+              if (doc.exists && doc.data() != null) {
+                userDocs[doc.id] = doc.data()!;
+              }
+            } catch (docErr) {
+              debugPrint('[FCM] Per-doc users/$uid lookup skipped: $docErr');
+            }
+          }
+        }
+      }
+    }
+
+    // قراءة مستند العائلة دائماً (حتى في النداء المباشر) للاستفادة من memberProfiles كاحتياطي للرموز.
+    if (cleanFamilyId.isNotEmpty) {
+      try {
+        final familySnap =
+            await _db.collection('families').doc(cleanFamilyId).get();
+        if (familySnap.exists && familySnap.data() != null) {
+          collectFamilyDoc(
+            familySnap.data()!,
+            includeMembers: cleanTarget.isEmpty,
+          );
+        }
+      } catch (e) {
+        debugPrint(
+          '[FCM] Failed reading families/$cleanFamilyId during target lookup: $e',
+        );
+      }
+    }
+
+    if (cleanTarget.isNotEmpty) {
+      candidateUids.add(cleanTarget);
+    } else if (cleanFamilyId.isNotEmpty) {
+      // استعلام تكميلي للأعضاء المرتبطين عبر activeFamilyId أو familyId في users/{uid}
+      // حتى لا يُفقد أي عضو قبل مزامنة مصفوفة members.
+      await collectLinkedUsersForFamily(cleanFamilyId);
     }
 
     if (cleanExclude != null && cleanExclude.isNotEmpty) {
       candidateUids.remove(cleanExclude);
     }
 
-    if (candidateUids.isEmpty) {
-      return (uids: const <String>[], fcmTokens: const <String>[]);
-    }
+    await fetchMissingUserDocs(candidateUids);
 
-    // قراءة مستندات users/{uid} الناقصة لاستخلاص fcmToken وحالة التوفر بدقة.
-    final missingUids =
-        candidateUids.where((uid) => !userDocs.containsKey(uid)).toList();
-
-    for (var i = 0; i < missingUids.length; i += 30) {
-      final chunk = missingUids.sublist(
-        i,
-        i + 30 > missingUids.length ? missingUids.length : i + 30,
-      );
+    // في النداء المباشر: إذا لم يُعثر على المستند عبر docId نتحقق من حقل uid داخل مجموعة users.
+    if (cleanTarget.isNotEmpty && !userDocs.containsKey(cleanTarget)) {
       try {
-        if (chunk.length == 1) {
-          final doc = await _db.collection('users').doc(chunk.first).get();
-          if (doc.exists && doc.data() != null) {
-            userDocs[doc.id] = doc.data()!;
-          }
-        } else {
-          final usersSnap = await _db
-              .collection('users')
-              .where(FieldPath.documentId, whereIn: chunk)
-              .get();
-          for (final doc in usersSnap.docs) {
-            userDocs[doc.id] = doc.data();
-          }
+        final byUid = await _db
+            .collection('users')
+            .where('uid', isEqualTo: cleanTarget)
+            .limit(1)
+            .get();
+        if (byUid.docs.isNotEmpty) {
+          userDocs[cleanTarget] = byUid.docs.first.data();
         }
       } catch (e) {
-        debugPrint('[FCM] Batch users lookup failed, falling back per-doc: $e');
-        for (final uid in chunk) {
-          try {
-            final doc = await _db.collection('users').doc(uid).get();
-            if (doc.exists && doc.data() != null) {
-              userDocs[doc.id] = doc.data()!;
-            }
-          } catch (docErr) {
-            debugPrint('[FCM] Per-doc users/$uid lookup skipped: $docErr');
-          }
-        }
+        debugPrint('[FCM] Fallback users.uid lookup skipped for $cleanTarget: $e');
       }
     }
 
-    final resolved = extractAvailableTargetsFromDocs(
+    var resolved = extractAvailableTargetsFromDocs(
       candidateUids: candidateUids,
       userDocs: userDocs,
       memberProfiles: memberProfiles,
@@ -1342,9 +1413,64 @@ class FamilyRemoteRepository {
       targetMemberId: cleanTarget,
     );
 
+    // بحث احتياطي عند النداء العام إذا لم يُعثر على أي fcmToken (بسبب عدم تطابق familyId / activeFamilyId):
+    // نبحث في جميع العائلات التي يملكها أو ينتمي إليها الكفيف.
+    if (cleanTarget.isEmpty &&
+        resolved.fcmTokens.isEmpty &&
+        cleanExclude != null &&
+        cleanExclude.isNotEmpty) {
+      final fallbackFamilyIds = <String>{};
+      try {
+        final ownedSnap = await _db
+            .collection('families')
+            .where('blindUserId', isEqualTo: cleanExclude)
+            .limit(5)
+            .get();
+        for (final doc in ownedSnap.docs) {
+          if (doc.id != cleanFamilyId) {
+            fallbackFamilyIds.add(doc.id);
+            collectFamilyDoc(doc.data(), includeMembers: true);
+          }
+        }
+      } catch (e) {
+        debugPrint('[FCM] Fallback owned families lookup skipped: $e');
+      }
+      try {
+        final joinedSnap = await _db
+            .collection('families')
+            .where('members', arrayContains: cleanExclude)
+            .limit(5)
+            .get();
+        for (final doc in joinedSnap.docs) {
+          if (doc.id != cleanFamilyId) {
+            fallbackFamilyIds.add(doc.id);
+            collectFamilyDoc(doc.data(), includeMembers: true);
+          }
+        }
+      } catch (e) {
+        debugPrint('[FCM] Fallback member families lookup skipped: $e');
+      }
+
+      for (final altFamilyId in fallbackFamilyIds) {
+        await collectLinkedUsersForFamily(altFamilyId);
+      }
+
+      candidateUids.remove(cleanExclude);
+      await fetchMissingUserDocs(candidateUids);
+
+      resolved = extractAvailableTargetsFromDocs(
+        candidateUids: candidateUids,
+        userDocs: userDocs,
+        memberProfiles: memberProfiles,
+        excludeUid: cleanExclude,
+        targetMemberId: cleanTarget,
+      );
+    }
+
     debugPrint(
       '[FCM] Resolved targets for family=$cleanFamilyId '
-      '(candidates=${candidateUids.length}, uids=${resolved.uids.length}, '
+      '(target=${cleanTarget.isEmpty ? "all" : cleanTarget}, '
+      'candidates=${candidateUids.length}, uids=${resolved.uids.length}, '
       'tokens=${resolved.fcmTokens.length})',
     );
 
@@ -1532,10 +1658,45 @@ class FamilyRemoteRepository {
     }
   }
 
-  /// يبني جسم طلب JSON عالي الأولوية المتوافق مع نقطة Render `POST /send-push`
-  /// بحيث يرسل كلاً من `data` و `notification: { title, body }` لإيقاظ أجهزة أندرويد
-  /// المغلقة تماماً (Terminated) أو المقيّدة بالبطارية، مع الحفاظ على معرّفات حتمية
-  /// داخل [FcmCallNotificationService] لمنع تكرار الإشعارات.
+  /// يحدد ما إذا كان نوع الإشعار يجب أن يُرسل كرسالة `data`-only عالية الأولوية
+  /// (بدون كتلة `notification`) حتى يعترضها `BasiraFirebaseMessagingService`
+  /// أصلياً على أندرويد في <200ms ويعرض أزرار «قبول» و«رفض» وشاشة القفل حتى عند الإغلاق التام.
+  static bool isCallDataOnlyType(String notificationType) {
+    switch (notificationType.trim().toLowerCase()) {
+      case 'incoming_call':
+      case 'help_request':
+      case 'ringing':
+      case 'incoming':
+      case 'pending':
+      case 'call_active':
+      case 'active':
+      case 'connected':
+      case 'call_cancelled':
+      case 'help_cancelled':
+      case 'cancelled':
+      case 'canceled':
+      case 'call_ended':
+      case 'help_ended':
+      case 'ended':
+      case 'call_missed':
+      case 'help_missed':
+      case 'missed':
+      case 'timeout':
+      case 'call_timeout':
+      case 'help_accepted':
+      case 'accepted_by_other':
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /// يبني جسم طلب JSON عالي الأولوية المتوافق مع نقطة Render `POST /send-push`.
+  ///
+  /// لمكالمات العون الواردة وحالاتها: يُرسل رسالة **عالية الأولوية `data`-only**
+  /// بدون حقل `notification` حتى لا يتجاوز نظام أندرويد شاشة القفل الكاملة (`FullScreenIntent`)
+  /// وأزرار «قبول» و«رفض» المخصصة عند إغلاق التطبيق تماماً.
+  /// أما التنبيهات غير المرتبطة بالمكالمات (مثل مشاركة الموقع) فتحتفظ بحقل `notification`.
   static Map<String, dynamic> buildPushDispatchBody({
     required List<String> targetExternalIds,
     required List<String> targetFcmTokens,
@@ -1561,6 +1722,7 @@ class FamilyRemoteRepository {
     final resolvedStatus = (status != null && status.trim().isNotEmpty)
         ? status.trim()
         : resolveStatusForType(notificationType);
+    final sendDataOnly = isCallDataOnlyType(notificationType);
 
     final dataPayload = <String, String>{
       'type': notificationType,
@@ -1590,15 +1752,16 @@ class FamilyRemoteRepository {
       'android_channel_id': androidChannelId,
       'priority': 'high',
       'ttl': 45,
-      'notification': <String, String>{
-        'title': title,
-        'body': message,
-      },
+      if (!sendDataOnly)
+        'notification': <String, String>{
+          'title': title,
+          'body': message,
+        },
       'data': dataPayload,
     };
   }
 
-  /// يُرسل إشعار FCM عالي الأولوية (Data + Notification Wake-Up) عبر نقطة Render `POST /send-push`.
+  /// يُرسل إشعار FCM عالي الأولوية (`data`-only للمكالمات) عبر نقطة Render `POST /send-push`.
   ///
   /// يعتمد مهلة 45 ثانية مع إعادة محاولة تلقائية واحدة عند انتهاء المهلة أو أخطاء 5xx
   /// لتجاوز الإقلاع البارد لخادم Render المجاني وضمان وصول الإشعار حتى عند إغلاق التطبيق تماماً.

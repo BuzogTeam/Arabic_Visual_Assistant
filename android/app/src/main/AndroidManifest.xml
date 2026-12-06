@@ -71,6 +71,13 @@
         <receiver
             android:name=".IncomingCallActionReceiver"
             android:exported="false" />
+        <service
+            android:name=".BasiraFirebaseMessagingService"
+            android:exported="false">
+            <intent-filter android:priority="100">
+                <action android:name="com.google.firebase.MESSAGING_EVENT" />
+            </intent-filter>
+        </service>
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
             android:value="basira_incoming_call_v2" />

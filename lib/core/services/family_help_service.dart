@@ -916,6 +916,16 @@ class FamilyHelpService extends ChangeNotifier {
       _evaluatePendingIncomingCalls(_latestFamilyRequests);
     }
     if (_uid == null) return;
+    if (available) {
+      // ضمان تحديث إذن الإشعارات وحفظ fcmToken في users/{uid} فور تفعيل «متاح للمساعدة».
+      unawaited(FcmCallNotificationService.instance.requestPermissions());
+      unawaited(
+        FcmCallNotificationService.instance.syncFcmTokenForUser(
+          _uid!,
+          force: true,
+        ),
+      );
+    }
     try {
       await _repo.setAvailability(_uid!, available);
       if (_familyId != null && _familyId!.isNotEmpty) {
@@ -1039,6 +1049,12 @@ class FamilyHelpService extends ChangeNotifier {
         _lastError = null;
         await _prefs?.setString(_kJoined, clean);
         await _prefs?.setString(_kUserRole, _userRole);
+        unawaited(
+          FcmCallNotificationService.instance.syncFcmTokenForUser(
+            _uid!,
+            force: true,
+          ),
+        );
         notifyListeners();
         return result;
       }
@@ -1157,7 +1173,10 @@ class FamilyHelpService extends ChangeNotifier {
     // ---- محاولة سحابية ----
     if (_uid != null && _familyId != null) {
       try {
-        final String? targetUid = (to != null && to.isCloud) ? to.id : null;
+        final String? targetUid =
+            (to != null && to.isCloud && !to.id.startsWith('code_'))
+                ? to.id
+                : null;
         final targets = await _repo.getAvailableFamilyMemberTargets(
           _familyId!,
           excludeUid: _uid,

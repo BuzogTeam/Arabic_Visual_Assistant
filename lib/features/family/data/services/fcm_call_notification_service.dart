@@ -8,6 +8,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../../../../core/app_contracts.dart';
 import '../../../../firebase_options.dart';
@@ -238,16 +239,22 @@ class FcmCallNotificationService {
       String? payload,
     )? showNotificationOverride,
     Future<void> Function(int id)? cancelNotificationOverride,
+    Future<String?> Function(String requestId)? nativeCallEventReader,
   })  : _localNotifications =
             localNotifications ?? FlutterLocalNotificationsPlugin(),
         _tokenFetcher = tokenFetcher,
         _tokenSaver = tokenSaver,
         _permissionRequester = permissionRequester,
         _showNotificationOverride = showNotificationOverride,
-        _cancelNotificationOverride = cancelNotificationOverride;
+        _cancelNotificationOverride = cancelNotificationOverride,
+        _nativeCallEventReader = nativeCallEventReader;
 
   static final FcmCallNotificationService instance =
       FcmCallNotificationService();
+
+  /// بادئة مفتاح SharedPreferences الذي يكتبه `IncomingCallNotificationHelper` أصلياً
+  /// على أندرويد لمنع إعادة عرض أو استبدال إشعار المكالمة الأصلي من معزول Dart بالخلفية.
+  static const String nativeCallEventPrefPrefix = 'basira_native_call_';
 
   /// معرّف قناة المكالمات الطارئة الواردة (يطابق AndroidManifest و IncomingCallNotificationHelper).
   static const String incomingCallChannelId = 'basira_incoming_call_v2';
@@ -295,6 +302,7 @@ class FcmCallNotificationService {
     String? payload,
   )? _showNotificationOverride;
   final Future<void> Function(int id)? _cancelNotificationOverride;
+  final Future<String?> Function(String requestId)? _nativeCallEventReader;
 
   final StreamController<CallNotificationInteraction> _interactionController =
       StreamController<CallNotificationInteraction>.broadcast();
@@ -714,6 +722,7 @@ class FcmCallNotificationService {
   Future<String?> syncFcmTokenForUser(
     String uid, {
     String? explicitToken,
+    bool force = false,
   }) async {
     final cleanUid = uid.trim();
     if (cleanUid.isEmpty) return null;
@@ -728,7 +737,7 @@ class FcmCallNotificationService {
       return null;
     }
 
-    if (_lastSavedUid == cleanUid && _lastSavedToken == token) {
+    if (!force && _lastSavedUid == cleanUid && _lastSavedToken == token) {
       return token;
     }
 
@@ -741,6 +750,7 @@ class FcmCallNotificationService {
             .doc(cleanUid)
             .set(
           <String, dynamic>{
+            'uid': cleanUid,
             'fcmToken': token,
             'updatedAt': FieldValue.serverTimestamp(),
           },
@@ -803,6 +813,37 @@ class FcmCallNotificationService {
     );
   }
 
+  Future<String?> _readRecentNativeCallState(String requestId) async {
+    final cleanId = requestId.trim();
+    if (cleanId.isEmpty) return null;
+    try {
+      String? raw;
+      if (_nativeCallEventReader != null) {
+        raw = await _nativeCallEventReader(cleanId);
+      } else if (!kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          _showNotificationOverride == null) {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.reload();
+        raw = prefs.getString('$nativeCallEventPrefPrefix$cleanId');
+      }
+      if (raw == null || raw.trim().isEmpty) return null;
+      final parts = raw.trim().split(':');
+      final state = parts.first.trim().toLowerCase();
+      if (parts.length >= 2) {
+        final ts = int.tryParse(parts[1].trim());
+        if (ts != null) {
+          final ageMs = DateTime.now().millisecondsSinceEpoch - ts;
+          if (ageMs < -5000 || ageMs > 120000) return null;
+        }
+      }
+      return state.isEmpty ? null : state;
+    } catch (e) {
+      debugPrint('[FCM] _readRecentNativeCallState skipped: $e');
+      return null;
+    }
+  }
+
   Future<void> handleCallPayload(
     CallNotificationPayload payload, {
     required bool fromBackground,
@@ -810,11 +851,15 @@ class FcmCallNotificationService {
   }) async {
     await initializeLocalNotifications(forBackground: fromBackground);
 
+    final nativeState = fromBackground
+        ? await _readRecentNativeCallState(payload.requestId)
+        : null;
+
     debugPrint(
       '[FCM][${fromBackground ? "Background" : "Foreground"}] '
       'state=${payload.state.name} requestId=${payload.requestId} '
       'channel=${payload.channelName} caller=${payload.callerName} '
-      'osDisplayed=$osAlreadyDisplayedNotification',
+      'osDisplayed=$osAlreadyDisplayedNotification nativeState=$nativeState',
     );
 
     if (payload.requestId.isNotEmpty &&
@@ -824,7 +869,14 @@ class FcmCallNotificationService {
 
     switch (payload.state) {
       case CallNotificationState.incoming:
-        if (!osAlreadyDisplayedNotification) {
+        final nativeAlreadyHandledIncoming = nativeState == 'incoming' ||
+            nativeState == 'accepted' ||
+            nativeState == 'declined' ||
+            nativeState == 'cancelled' ||
+            nativeState == 'ended' ||
+            nativeState == 'missed' ||
+            nativeState == 'accepted_by_other';
+        if (!osAlreadyDisplayedNotification && !nativeAlreadyHandledIncoming) {
           await showIncomingCallNotification(
             requestId: payload.requestId,
             callerName: payload.callerName,
@@ -847,7 +899,11 @@ class FcmCallNotificationService {
       case CallNotificationState.ended:
       case CallNotificationState.missed:
       case CallNotificationState.acceptedByOther:
-        if (osAlreadyDisplayedNotification) {
+        final nativeAlreadyHandledTerminal = nativeState == 'cancelled' ||
+            nativeState == 'ended' ||
+            nativeState == 'missed' ||
+            nativeState == 'accepted_by_other';
+        if (osAlreadyDisplayedNotification || nativeAlreadyHandledTerminal) {
           await dismissIncomingCallNotification(payload.requestId);
           await dismissActiveCallNotification(payload.requestId);
         } else {
@@ -1019,13 +1075,13 @@ class FcmCallNotificationService {
       actions: const <AndroidNotificationAction>[
         AndroidNotificationAction(
           actionAcceptCall,
-          'قبول المساعدة',
+          'قبول',
           showsUserInterface: true,
           cancelNotification: true,
         ),
         AndroidNotificationAction(
           actionDeclineCall,
-          'اعتذار',
+          'رفض',
           showsUserInterface: false,
           cancelNotification: true,
         ),

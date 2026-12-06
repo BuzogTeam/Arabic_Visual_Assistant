@@ -7,8 +7,10 @@ import android.util.Log
 import androidx.annotation.Keep
 
 /**
- * Handles Decline action directly from the incoming call notification
- * without launching the full Flutter UI.
+ * Handles the «رفض» (Decline) action directly from the incoming call notification
+ * (both notification shade and lock screen) without launching the Flutter UI:
+ * stops ringing immediately, cancels the notification, dismisses [IncomingCallActivity],
+ * and marks the call declined so background handlers do not re-ring.
  */
 @Keep
 class IncomingCallActionReceiver : BroadcastReceiver() {
@@ -19,6 +21,7 @@ class IncomingCallActionReceiver : BroadcastReceiver() {
         Log.d("BasiraCallReceiver", "Received action=$action requestId=$requestId")
 
         if (action == IncomingCallNotificationHelper.ACTION_DECLINE_CALL) {
+            IncomingCallNotificationHelper.markNativeCallEvent(context, requestId, "declined")
             IncomingCallNotificationHelper.cancelIncomingCall(context, requestId)
         }
     }

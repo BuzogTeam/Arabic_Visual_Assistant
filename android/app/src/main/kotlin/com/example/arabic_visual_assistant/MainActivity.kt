@@ -1,5 +1,7 @@
 package com.example.arabic_visual_assistant
 
+import android.app.KeyguardManager
+import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.Bundle
@@ -75,15 +77,16 @@ class MainActivity : FlutterActivity() {
             ?: return
         val requestId = intent.getStringExtra(IncomingCallNotificationHelper.EXTRA_REQUEST_ID)
             .orEmpty()
-        if (requestId.isEmpty()) return
+        val channelId = intent.getStringExtra(IncomingCallNotificationHelper.EXTRA_CHANNEL_ID)
+            .orEmpty()
+        if (requestId.isEmpty() && channelId.isEmpty()) return
 
         val callerName = intent.getStringExtra(IncomingCallNotificationHelper.EXTRA_CALLER_NAME)
             ?.takeIf { it.isNotBlank() }
             ?: "أحد أفراد العائلة"
-        val channelId = intent.getStringExtra(IncomingCallNotificationHelper.EXTRA_CHANNEL_ID)
-            .orEmpty()
 
-        // Ensure ringing notification is dismissed immediately on Accept/Open.
+        // Stop ringing & dismiss notification/lock-screen overlay immediately on Accept/Open.
+        IncomingCallNotificationHelper.markNativeCallEvent(this, requestId, action)
         IncomingCallNotificationHelper.cancelIncomingCall(this, requestId)
 
         if (action == "accept") {
@@ -94,8 +97,14 @@ class MainActivity : FlutterActivity() {
                 @Suppress("DEPRECATION")
                 window.addFlags(
                     WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                        WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON,
                 )
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+                if (km != null && km.isKeyguardLocked) {
+                    km.requestDismissKeyguard(this, null)
+                }
             }
         }
 
