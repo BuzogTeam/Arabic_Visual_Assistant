@@ -765,5 +765,64 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'FamilyHelperDashboardScreen shows Android 14+ full-screen intent banner when disabled and opens settings in 1 tap',
+      (WidgetTester tester) async {
+        for (final pref in AppThemePreference.values) {
+          var fullScreenAllowed = false;
+          var settingsOpened = 0;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.forPreference(pref),
+              home: FamilyHelperDashboardScreen(
+                familyIdOverride: 'fam_fsi_1',
+                helpHistoryStreamOverride:
+                    Stream<List<HelpRequestModel>>.value(const []),
+                sharedLocationsStreamOverride:
+                    Stream<List<SharedLocationModel>>.value(const []),
+                memberNamesStreamOverride:
+                    Stream<Map<String, String>>.value(const {}),
+                nowOverride: DateTime(2026, 12, 6, 12, 0),
+                notificationPermissionChecker: () async =>
+                    NotificationPermissionState.granted,
+                fullScreenIntentPermissionChecker: () async =>
+                    fullScreenAllowed,
+                onOpenFullScreenIntentSettingsOverride: () async {
+                  settingsOpened++;
+                  fullScreenAllowed = true;
+                  return true;
+                },
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(
+            find.byIcon(Icons.screen_lock_portrait_rounded),
+            findsOneWidget,
+          );
+          expect(
+            find.text('ظهور المكالمات فوق شاشة القفل غير مفعّل'),
+            findsOneWidget,
+          );
+          expect(
+            find.text('تفعيل ظهور المكالمات فوق شاشة القفل'),
+            findsOneWidget,
+          );
+
+          await tester.tap(find.text('تفعيل ظهور المكالمات فوق شاشة القفل'));
+          await tester.pumpAndSettle();
+          expect(settingsOpened, 1);
+          expect(
+            find.text('تفعيل ظهور المكالمات فوق شاشة القفل'),
+            findsNothing,
+          );
+
+          await tester.pumpWidget(const SizedBox.shrink());
+        }
+      },
+    );
   });
 }

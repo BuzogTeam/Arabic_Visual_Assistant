@@ -4,15 +4,16 @@
 -dontwarn org.tensorflow.lite.gpu.**
 -dontwarn com.google.ai.edge.litert.**
 
-# OneSignal background NotificationServiceExtension & Basira incoming call stack
--keep class com.example.arabic_visual_assistant.MainActivity { *; }
+# Basira native FCM incoming call stack & lock-screen components (never strip in Release APK)
 -keep class com.example.arabic_visual_assistant.BasiraFirebaseMessagingService { *; }
--keep class com.example.arabic_visual_assistant.BasiraNotificationServiceExtension { *; }
+-keep class com.example.arabic_visual_assistant.IncomingCallNotificationHelper { *; }
 -keep class com.example.arabic_visual_assistant.IncomingCallActivity { *; }
 -keep class com.example.arabic_visual_assistant.IncomingCallActionReceiver { *; }
--keep class com.example.arabic_visual_assistant.IncomingCallNotificationHelper { *; }
--keep class com.onesignal.** { *; }
--dontwarn com.onesignal.**
+-keep class com.example.arabic_visual_assistant.MainActivity { *; }
+-keep class com.google.firebase.messaging.** { *; }
+-keep class io.flutter.plugins.firebase.messaging.** { *; }
+-keep class com.dexterous.flutterlocalnotifications.** { *; }
+-dontwarn com.dexterous.flutterlocalnotifications.**
 
 # CallKit / AndroidX NotificationCompat CallStyle
 -keep class com.hiennv.flutter_callkit_incoming.** { *; }

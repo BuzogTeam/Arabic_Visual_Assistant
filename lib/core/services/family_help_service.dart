@@ -829,6 +829,12 @@ class FamilyHelpService extends ChangeNotifier {
           await _prefs?.setString(_kInvite, _inviteCode);
         }
         if (_familyId != null && _familyId!.isNotEmpty) {
+          unawaited(
+            FcmCallNotificationService.instance.syncFcmTokenForUser(
+              _uid!,
+              familyId: _familyId,
+            ),
+          );
           _subscribeToFamilyMembers(_familyId!);
         }
       } catch (e) {
@@ -985,6 +991,16 @@ class FamilyHelpService extends ChangeNotifier {
         continue;
       }
 
+      // احترام قرار الرد أو الرفض الأصلي من شاشة القفل حتى لا تُفتح نافذة مكررة بعد الفتح.
+      final nativeMarker = _prefs?.getString(
+        '${FcmCallNotificationService.nativeCallEventPrefPrefix}$cleanReqId',
+      );
+      if (nativeMarker != null &&
+          (nativeMarker.startsWith('declined:') ||
+              nativeMarker.startsWith('accepted:'))) {
+        continue;
+      }
+
       if (!tryMarkIncomingRequestAutoHandled(cleanReqId)) continue;
 
       final callerName = resolveCallPersonName(
@@ -1091,11 +1107,12 @@ class FamilyHelpService extends ChangeNotifier {
     }
     if (_uid == null) return;
     if (available) {
-      // ضمان تحديث إذن الإشعارات وحفظ fcmToken في users/{uid} فور تفعيل «متاح للمساعدة».
+      // ضمان تحديث إذن الإشعارات وحفظ fcmToken في users/{uid} (ومستند العائلة) فور تفعيل «متاح للمساعدة».
       unawaited(FcmCallNotificationService.instance.requestPermissions());
       unawaited(
         FcmCallNotificationService.instance.syncFcmTokenForUser(
           _uid!,
+          familyId: _familyId,
           force: true,
         ),
       );
@@ -1215,6 +1232,13 @@ class FamilyHelpService extends ChangeNotifier {
           _initialCloudSyncDone = true;
         }
         _subscribeToFamilyMembers(result.familyId!, force: true);
+        unawaited(
+          FcmCallNotificationService.instance.syncFcmTokenForUser(
+            _uid!,
+            familyId: result.familyId,
+            force: true,
+          ),
+        );
       }
 
       if (result.isSuccess) {
@@ -1223,12 +1247,6 @@ class FamilyHelpService extends ChangeNotifier {
         _lastError = null;
         await _prefs?.setString(_kJoined, clean);
         await _prefs?.setString(_kUserRole, _userRole);
-        unawaited(
-          FcmCallNotificationService.instance.syncFcmTokenForUser(
-            _uid!,
-            force: true,
-          ),
-        );
         notifyListeners();
         return result;
       }

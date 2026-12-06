@@ -1724,6 +1724,13 @@ class FamilyRemoteRepository {
         : resolveStatusForType(notificationType);
     final sendDataOnly = isCallDataOnlyType(notificationType);
 
+    final resolvedCallerName = callerName?.trim() ?? '';
+    final effectiveCallerName = resolvedCallerName.isNotEmpty
+        ? resolvedCallerName
+        : (notificationType.trim().toLowerCase() == 'incoming_call'
+            ? CallNotificationPayload.defaultCallerName
+            : '');
+
     final dataPayload = <String, String>{
       'type': notificationType,
       'status': resolvedStatus,
@@ -1732,8 +1739,7 @@ class FamilyRemoteRepository {
       'android_channel_id': androidChannelId,
       'title': title,
       'body': message,
-      if (callerName != null && callerName.trim().isNotEmpty)
-        'callerName': callerName.trim(),
+      if (effectiveCallerName.isNotEmpty) 'callerName': effectiveCallerName,
       if (resolvedChannelName != null &&
           resolvedChannelName.isNotEmpty) ...<String, String>{
         'channelName': resolvedChannelName,

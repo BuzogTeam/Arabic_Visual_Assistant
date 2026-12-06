@@ -263,7 +263,7 @@ class FcmCallNotificationService {
   static const String nativeCallEventPrefPrefix = 'basira_native_call_';
 
   /// معرّف قناة المكالمات الطارئة الواردة (يطابق AndroidManifest و IncomingCallNotificationHelper).
-  static const String incomingCallChannelId = 'basira_incoming_call_v2';
+  static const String incomingCallChannelId = 'basira_incoming_call_v3';
   static const String incomingCallChannelName = 'نداءات العون العائلي العاجلة';
   static const String incomingCallChannelDescription =
       'تنبيهات مكالمات العون الطارئة مع صوت واهتزاز وإيقاظ الشاشة فوق القفل';
@@ -470,12 +470,12 @@ class FcmCallNotificationService {
             AndroidFlutterLocalNotificationsPlugin>();
     if (androidPlugin == null) return;
 
-    // 1) قناة المكالمات الطارئة الواردة (أقصى أولوية + صوت رنين + اهتزاز)
+    // 1) قناة المكالمات الطارئة الواردة (IMPORTANCE_HIGH الرسمي لأندرويد + صوت رنين + اهتزاز)
     final incomingChannel = AndroidNotificationChannel(
       incomingCallChannelId,
       incomingCallChannelName,
       description: incomingCallChannelDescription,
-      importance: Importance.max,
+      importance: Importance.high,
       playSound: true,
       sound: const RawResourceAndroidNotificationSound('family_alert'),
       enableVibration: true,
@@ -794,15 +794,18 @@ class FcmCallNotificationService {
   }
 
   /// يجلب `fcmToken` ويحفظه في `users/{uid}` مع `updatedAt` باستخدام `SetOptions(merge: true)`
-  /// للحفاظ على كافة الحقول القائمة للمستخدم دون المساس بها.
+  /// للحفاظ على كافة الحقول القائمة للمستخدم دون المساس بها، ويعكسه اختيارياً على `memberProfiles`
+  /// في مستند العائلة كاحتياطي إضافي.
   Future<String?> syncFcmTokenForUser(
     String uid, {
     String? explicitToken,
+    String? familyId,
     bool force = false,
   }) async {
     final cleanUid = uid.trim();
     if (cleanUid.isEmpty) return null;
     _currentUid = cleanUid;
+    final cleanFamilyId = familyId?.trim() ?? '';
 
     String? token = explicitToken?.trim();
     if (token == null || token.isEmpty) {
@@ -813,7 +816,10 @@ class FcmCallNotificationService {
       return null;
     }
 
-    if (!force && _lastSavedUid == cleanUid && _lastSavedToken == token) {
+    if (!force &&
+        _lastSavedUid == cleanUid &&
+        _lastSavedToken == token &&
+        cleanFamilyId.isEmpty) {
       return token;
     }
 
@@ -828,10 +834,28 @@ class FcmCallNotificationService {
           <String, dynamic>{
             'uid': cleanUid,
             'fcmToken': token,
+            if (cleanFamilyId.isNotEmpty) ...<String, dynamic>{
+              'activeFamilyId': cleanFamilyId,
+              'familyId': cleanFamilyId,
+            },
             'updatedAt': FieldValue.serverTimestamp(),
           },
           SetOptions(merge: true),
         );
+        if (cleanFamilyId.isNotEmpty) {
+          try {
+            await FirebaseFirestore.instance
+                .collection('families')
+                .doc(cleanFamilyId)
+                .update(<String, dynamic>{
+              'memberProfiles.$cleanUid.fcmToken': token,
+            });
+          } catch (e) {
+            debugPrint(
+              '[FCM] Optional memberProfiles fcmToken mirror skipped for $cleanFamilyId: $e',
+            );
+          }
+        }
       }
       _lastSavedUid = cleanUid;
       _lastSavedToken = token;
@@ -846,11 +870,14 @@ class FcmCallNotificationService {
   }
 
   Future<String?> _fetchFcmTokenWithRetry() async {
+    if (_tokenFetcher == null && (kIsWeb || Firebase.apps.isEmpty)) {
+      return null;
+    }
     for (var attempt = 1; attempt <= 2; attempt++) {
       try {
         final raw = _tokenFetcher != null
             ? await _tokenFetcher()
-            : (kIsWeb ? null : await FirebaseMessaging.instance.getToken());
+            : await FirebaseMessaging.instance.getToken();
         final clean = raw?.trim();
         if (clean != null && clean.isNotEmpty) {
           return clean;
@@ -947,7 +974,9 @@ class FcmCallNotificationService {
       case CallNotificationState.incoming:
         final nativeAlreadyHandledIncoming = nativeState == 'incoming' ||
             nativeState == 'accepted' ||
+            nativeState == 'accept' ||
             nativeState == 'declined' ||
+            nativeState == 'decline' ||
             nativeState == 'cancelled' ||
             nativeState == 'ended' ||
             nativeState == 'missed' ||
@@ -1134,7 +1163,7 @@ class FcmCallNotificationService {
       incomingCallChannelId,
       incomingCallChannelName,
       channelDescription: incomingCallChannelDescription,
-      importance: Importance.max,
+      importance: Importance.high,
       priority: Priority.max,
       category: AndroidNotificationCategory.call,
       fullScreenIntent: true,
@@ -1151,7 +1180,7 @@ class FcmCallNotificationService {
       actions: const <AndroidNotificationAction>[
         AndroidNotificationAction(
           actionAcceptCall,
-          'قبول',
+          'رد',
           showsUserInterface: true,
           cancelNotification: true,
         ),

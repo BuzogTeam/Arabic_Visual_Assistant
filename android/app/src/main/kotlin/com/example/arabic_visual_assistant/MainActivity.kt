@@ -3,13 +3,17 @@ package com.example.arabic_visual_assistant
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.view.WindowManager
+import androidx.annotation.Keep
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 
+@Keep
 class MainActivity : FlutterActivity() {
 
     companion object {
@@ -20,6 +24,10 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Create basira_incoming_call_v3 natively FIRST with IMPORTANCE_HIGH, VISIBILITY_PUBLIC,
+        // bypassDnd, vibration, and raw/family_alert.wav before Flutter plugins initialize channels.
+        IncomingCallNotificationHelper.ensureCallChannel(this)
+        IncomingCallNotificationHelper.ensureStatusChannel(this)
         handleCallIntent(intent, deliverImmediately = false)
     }
 
@@ -59,8 +67,42 @@ class MainActivity : FlutterActivity() {
                         result.success(true)
                     }
 
+                    "canUseFullScreenIntent" -> {
+                        result.success(IncomingCallNotificationHelper.canUseFullScreenIntent(this))
+                    }
+
+                    "openFullScreenIntentSettings" -> {
+                        result.success(openFullScreenIntentSettings())
+                    }
+
                     else -> result.notImplemented()
                 }
+            }
+        }
+    }
+
+    private fun openFullScreenIntentSettings(): Boolean {
+        val packageUri = Uri.parse("package:$packageName")
+        val targetIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, packageUri)
+        } else {
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri)
+        }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+
+        return try {
+            startActivity(targetIntent)
+            true
+        } catch (_: Exception) {
+            try {
+                val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                startActivity(fallback)
+                true
+            } catch (_: Exception) {
+                false
             }
         }
     }

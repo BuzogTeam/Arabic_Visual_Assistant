@@ -84,7 +84,7 @@ class IncomingCallActivity : Activity() {
         handledAction = false
         readCallExtras(intent)
         callerNameView?.text = callerName
-        acceptButton?.contentDescription = "قبول والرد على نداء المساعدة من $callerName"
+        acceptButton?.contentDescription = "رد وقبول نداء المساعدة من $callerName"
         handler.removeCallbacks(timeoutRunnable)
         handler.postDelayed(timeoutRunnable, 45_000L)
     }
@@ -196,10 +196,10 @@ class IncomingCallActivity : Activity() {
         }
         root.addView(subtitleView)
 
-        // Prominent Accept button («قبول / رد»)
+        // Prominent Accept button («رد / قبول»)
         val acceptBtn = Button(this).apply {
-            text = "قبول / رد"
-            contentDescription = "قبول والرد على نداء المساعدة من $callerName"
+            text = "رد / قبول"
+            contentDescription = "رد وقبول نداء المساعدة من $callerName"
             setTextColor(Color.parseColor("#091929"))
             textSize = 21f
             setTypeface(typeface, Typeface.BOLD)

@@ -187,4 +187,37 @@ class IncomingCallBridge {
       debugPrint('IncomingCallBridge.dismissIncomingCall failed: $e');
     }
   }
+
+  /// يتحقق على أندرويد 14+ (API 34+) مما إذا كان إذن `USE_FULL_SCREEN_INTENT` مفعّلاً
+  /// لإيقاظ الشاشة وعرض المكالمات الواردة فوق شاشة القفل.
+  Future<bool> canUseFullScreenIntent() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return true;
+    try {
+      final allowed = await _channel.invokeMethod<bool>(
+        'canUseFullScreenIntent',
+      );
+      return allowed ?? true;
+    } on MissingPluginException {
+      return true;
+    } catch (e) {
+      debugPrint('IncomingCallBridge.canUseFullScreenIntent failed: $e');
+      return true;
+    }
+  }
+
+  /// يفتح شاشة إعدادات النظام الخاصة بتفعيل ظهور المكالمات فوق شاشة القفل (أندرويد 14+).
+  Future<bool> openFullScreenIntentSettings() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return false;
+    try {
+      final opened = await _channel.invokeMethod<bool>(
+        'openFullScreenIntentSettings',
+      );
+      return opened ?? false;
+    } on MissingPluginException {
+      return false;
+    } catch (e) {
+      debugPrint('IncomingCallBridge.openFullScreenIntentSettings failed: $e');
+      return false;
+    }
+  }
 }

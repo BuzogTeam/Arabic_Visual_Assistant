@@ -1,10 +1,14 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:arabic_visual_assistant/config/api_keys.dart';
 import 'package:arabic_visual_assistant/core/app_contracts.dart';
 import 'package:arabic_visual_assistant/features/family/data/family_remote_repository.dart';
 import 'package:arabic_visual_assistant/features/family/data/services/fcm_call_notification_service.dart';
+import 'package:arabic_visual_assistant/features/family/data/services/incoming_call_bridge.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -179,9 +183,13 @@ void main() {
         final android = notif.details.android!;
         expect(
           android.channelId,
+          'basira_incoming_call_v3',
+        );
+        expect(
+          android.channelId,
           FcmCallNotificationService.incomingCallChannelId,
         );
-        expect(android.importance, Importance.max);
+        expect(android.importance, Importance.high);
         expect(android.priority, Priority.max);
         expect(android.category, AndroidNotificationCategory.call);
         expect(android.fullScreenIntent, isTrue);
@@ -191,7 +199,7 @@ void main() {
         expect(android.enableVibration, isTrue);
         expect(android.actions, hasLength(2));
         expect(android.actions![0].id, FcmCallNotificationService.actionAcceptCall);
-        expect(android.actions![0].title, 'قبول');
+        expect(android.actions![0].title, 'رد');
         expect(android.actions![0].showsUserInterface, isTrue);
         expect(android.actions![1].id, FcmCallNotificationService.actionDeclineCall);
         expect(android.actions![1].title, 'رفض');
@@ -751,6 +759,170 @@ void main() {
         );
         expect(direct.uids, <String>['helper_direct']);
         expect(direct.fcmTokens, <String>['tok_from_profile']);
+      },
+    );
+
+    test(
+      'basira_incoming_call_v3 channel, payload keys, AndroidManifest, R8 rules, and Kotlin native service maintain 100% parity',
+      () {
+        expect(
+          FcmCallNotificationService.incomingCallChannelId,
+          'basira_incoming_call_v3',
+        );
+
+        final payloadBody = FamilyRemoteRepository.buildPushDispatchBody(
+          targetExternalIds: const <String>['helper_1'],
+          targetFcmTokens: const <String>['fcm_tok_1'],
+          title: 'اتصال عون وارد من سالم',
+          message: 'أحتاج مساعدة الآن',
+          collapseId: 'req_v3_1',
+          requestId: 'req_v3_1',
+          notificationType: 'incoming_call',
+          status: 'pending',
+          callerName: 'سالم',
+          channelName: 'ch_v3_1',
+          familyId: 'fam_v3_1',
+        );
+
+        expect(payloadBody['tokens'], <String>['fcm_tok_1']);
+        expect(payloadBody['priority'], 'high');
+        expect(payloadBody['android_channel_id'], 'basira_incoming_call_v3');
+        expect(payloadBody.containsKey('notification'), isFalse);
+
+        final data = payloadBody['data'] as Map<String, String>;
+        for (final requiredKey in const <String>[
+          'type',
+          'requestId',
+          'channelName',
+          'callerName',
+          'status',
+          'android_channel_id',
+        ]) {
+          expect(data[requiredKey], isNotNull, reason: 'Missing $requiredKey');
+          expect(
+            data[requiredKey]!.isNotEmpty,
+            isTrue,
+            reason: 'Empty $requiredKey',
+          );
+        }
+        expect(data['android_channel_id'], 'basira_incoming_call_v3');
+
+        // Verify exact Android native parity across Manifest, ProGuard, keep.xml, and Kotlin files
+        final manifest =
+            File('android/app/src/main/AndroidManifest.xml').readAsStringSync();
+        expect(manifest, contains('android:value="basira_incoming_call_v3"'));
+        expect(manifest, contains('android:priority="100"'));
+        expect(manifest, contains('com.google.firebase.MESSAGING_EVENT'));
+        expect(
+          manifest,
+          contains(
+            'io.flutter.plugins.firebase.messaging.FlutterFirebaseMessagingService',
+          ),
+        );
+        expect(manifest, contains('tools:node="remove"'));
+        expect(manifest, contains('android:name=".IncomingCallActivity"'));
+        expect(manifest, contains('android:showWhenLocked="true"'));
+        expect(manifest, contains('android:turnScreenOn="true"'));
+        expect(manifest, contains('android:excludeFromRecents="true"'));
+        expect(manifest, contains('android:name=".IncomingCallActionReceiver"'));
+
+        final proguard =
+            File('android/app/proguard-rules.pro').readAsStringSync();
+        for (final keepRule in const <String>[
+          '-keep class com.example.arabic_visual_assistant.BasiraFirebaseMessagingService { *; }',
+          '-keep class com.example.arabic_visual_assistant.IncomingCallNotificationHelper { *; }',
+          '-keep class com.example.arabic_visual_assistant.IncomingCallActivity { *; }',
+          '-keep class com.example.arabic_visual_assistant.IncomingCallActionReceiver { *; }',
+          '-keep class com.example.arabic_visual_assistant.MainActivity { *; }',
+          '-keep class com.google.firebase.messaging.** { *; }',
+        ]) {
+          expect(proguard, contains(keepRule));
+        }
+
+        final rawKeep =
+            File('android/app/src/main/res/raw/keep.xml').readAsStringSync();
+        expect(rawKeep, contains('@raw/family_alert'));
+
+        final helperKt = File(
+          'android/app/src/main/kotlin/com/example/arabic_visual_assistant/IncomingCallNotificationHelper.kt',
+        ).readAsStringSync();
+        expect(helperKt, contains('const val CHANNEL_ID = "basira_incoming_call_v3"'));
+        expect(helperKt, contains('NotificationManager.IMPORTANCE_HIGH'));
+        expect(helperKt, contains('Notification.VISIBILITY_PUBLIC'));
+        expect(helperKt, contains('setBypassDnd(true)'));
+        expect(helperKt, contains('AudioAttributes.USAGE_NOTIFICATION_RINGTONE'));
+        expect(helperKt, contains('PowerManager.FULL_WAKE_LOCK'));
+        expect(helperKt, contains('PowerManager.ACQUIRE_CAUSES_WAKEUP'));
+        expect(helperKt, contains('NotificationCompat.CATEGORY_CALL'));
+        expect(helperKt, contains('NotificationCompat.PRIORITY_MAX'));
+        expect(helperKt, contains('setFullScreenIntent(fullScreenPendingIntent, true)'));
+        expect(helperKt, contains('"رد"'));
+        expect(helperKt, contains('"رفض"'));
+
+        final fcmServiceKt = File(
+          'android/app/src/main/kotlin/com/example/arabic_visual_assistant/BasiraFirebaseMessagingService.kt',
+        ).readAsStringSync();
+        for (final key in const <String>[
+          'data["type"]',
+          'data["requestId"]',
+          'data["channelName"]',
+          'data["callerName"]',
+          'data["status"]',
+          'data["android_channel_id"]',
+        ]) {
+          expect(fcmServiceKt, contains(key));
+        }
+        expect(fcmServiceKt, contains('acquireShortScreenWakeLock(applicationContext, 5_000L)'));
+
+        final mainActivityKt = File(
+          'android/app/src/main/kotlin/com/example/arabic_visual_assistant/MainActivity.kt',
+        ).readAsStringSync();
+        expect(mainActivityKt, contains('IncomingCallNotificationHelper.ensureCallChannel(this)'));
+        expect(mainActivityKt, contains('"canUseFullScreenIntent"'));
+        expect(mainActivityKt, contains('"openFullScreenIntentSettings"'));
+        expect(
+          mainActivityKt,
+          contains('Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT'),
+        );
+      },
+    );
+
+    test(
+      'IncomingCallBridge checks canUseFullScreenIntent and opens Android 14+ full-screen settings cleanly',
+      () async {
+        TestWidgetsFlutterBinding.ensureInitialized();
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        const channel = MethodChannel(
+          'com.example.arabic_visual_assistant/incoming_call',
+        );
+        final calls = <String>[];
+        var allowed = false;
+
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(channel, (MethodCall call) async {
+          calls.add(call.method);
+          if (call.method == 'canUseFullScreenIntent') return allowed;
+          if (call.method == 'openFullScreenIntentSettings') {
+            allowed = true;
+            return true;
+          }
+          return null;
+        });
+
+        try {
+          expect(await IncomingCallBridge.instance.canUseFullScreenIntent(), isFalse);
+          expect(await IncomingCallBridge.instance.openFullScreenIntentSettings(), isTrue);
+          expect(await IncomingCallBridge.instance.canUseFullScreenIntent(), isTrue);
+          expect(calls, <String>[
+            'canUseFullScreenIntent',
+            'openFullScreenIntentSettings',
+            'canUseFullScreenIntent',
+          ]);
+        } finally {
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+              .setMockMethodCallHandler(channel, null);
+          debugDefaultTargetPlatformOverride = null;
+        }
       },
     );
   });

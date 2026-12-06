@@ -40,6 +40,11 @@ class BasiraFirebaseMessagingService : FlutterFirebaseMessagingService() {
                 ?: data["call_state"]
                 ?: data["status"]
             ).orEmpty().trim().lowercase()
+        val rawStatus = data["status"].orEmpty().trim().lowercase()
+        val requestedChannelId = (
+            data["android_channel_id"]
+                ?: IncomingCallNotificationHelper.CHANNEL_ID
+            ).trim().ifEmpty { IncomingCallNotificationHelper.CHANNEL_ID }
 
         val requestId = (data["requestId"] ?: data["request_id"]).orEmpty().trim()
         val channelName = (
@@ -65,12 +70,26 @@ class BasiraFirebaseMessagingService : FlutterFirebaseMessagingService() {
 
         Log.d(
             TAG,
-            "Native FCM received type=$rawType requestId=$requestId " +
-                "channel=$channelName caller=$callerName",
+            "Native FCM received type=$rawType status=$rawStatus requestId=$requestId " +
+                "channel=$channelName caller=$callerName androidChannel=$requestedChannelId",
         )
 
         when (rawType) {
             "incoming_call", "help_request", "ringing", "incoming", "pending" -> {
+                if (rawStatus == "cancelled" ||
+                    rawStatus == "canceled" ||
+                    rawStatus == "ended" ||
+                    rawStatus == "timeout" ||
+                    rawStatus == "declined"
+                ) {
+                    handleTerminalCallStatus(
+                        requestId = requestId,
+                        state = if (rawStatus == "timeout") "missed" else rawStatus,
+                        callerName = callerName,
+                        fallbackBody = fallbackBody,
+                    )
+                    return
+                }
                 handleIncomingCall(
                     requestId = requestId,
                     callerName = callerName,
@@ -162,8 +181,9 @@ class BasiraFirebaseMessagingService : FlutterFirebaseMessagingService() {
             return
         }
 
-        // 1) Acquire short wake lock (4.5s) to wake a locked/off screen immediately.
-        IncomingCallNotificationHelper.acquireShortScreenWakeLock(applicationContext, 4_500L)
+        // 1) Acquire 5s FULL_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP so Samsung/Android screens
+        //    physically turn ON even when locked and off.
+        IncomingCallNotificationHelper.acquireShortScreenWakeLock(applicationContext, 5_000L)
 
         // 2) Record native handling before posting so Flutter's slower background isolate
         //    does not overwrite our FullScreenIntent notification or re-ring after Decline.
@@ -173,7 +193,8 @@ class BasiraFirebaseMessagingService : FlutterFirebaseMessagingService() {
             "incoming",
         )
 
-        // 3) Post CATEGORY_CALL + FullScreenIntent notification with Accept/Decline buttons.
+        // 3) Post CATEGORY_CALL + FullScreenIntent notification on basira_incoming_call_v3
+        //    with explicit «رد» and «رفض» buttons.
         IncomingCallNotificationHelper.showIncomingCall(
             context = applicationContext,
             requestId = requestId,

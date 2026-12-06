@@ -1,4 +1,5 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
     <!-- الشبكة والإشعارات والاهتزاز وإبقاء الشاشة نشطة ومكالمات العون العائلي في الخلفية -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
@@ -66,11 +67,17 @@
             android:launchMode="singleTop"
             android:showWhenLocked="true"
             android:turnScreenOn="true"
+            android:taskAffinity=""
             android:screenOrientation="portrait"
             android:theme="@style/NormalTheme" />
         <receiver
             android:name=".IncomingCallActionReceiver"
             android:exported="false" />
+        <!-- Prevent firebase_messaging plugin's default service from intercepting MESSAGING_EVENT;
+             BasiraFirebaseMessagingService extends it and forwards onNewToken while handling calls natively. -->
+        <service
+            android:name="io.flutter.plugins.firebase.messaging.FlutterFirebaseMessagingService"
+            tools:node="remove" />
         <service
             android:name=".BasiraFirebaseMessagingService"
             android:exported="false">
@@ -80,7 +87,7 @@
         </service>
         <meta-data
             android:name="com.google.firebase.messaging.default_notification_channel_id"
-            android:value="basira_incoming_call_v2" />
+            android:value="basira_incoming_call_v3" />
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

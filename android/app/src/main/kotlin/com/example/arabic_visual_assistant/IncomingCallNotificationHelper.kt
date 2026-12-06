@@ -20,8 +20,12 @@ import androidx.core.app.NotificationManagerCompat
 object IncomingCallNotificationHelper {
 
     private const val TAG = "BasiraIncomingCall"
-    const val CHANNEL_ID = "basira_incoming_call_v2"
+    const val CHANNEL_ID = "basira_incoming_call_v3"
     const val STATUS_CHANNEL_ID = "basira_call_status_v1"
+    private val LEGACY_INCOMING_CHANNEL_IDS = listOf(
+        "basira_incoming_call_v1",
+        "basira_incoming_call_v2",
+    )
     private const val CHANNEL_NAME = "نداءات العون العائلي العاجلة"
     private const val STATUS_CHANNEL_NAME = "حالة مكالمات العون العائلي"
     private const val PREFS_NAME = "basira_pending_call_prefs"
@@ -54,18 +58,41 @@ object IncomingCallNotificationHelper {
     }
 
     /**
-     * Acquires a short timed WakeLock (3–5 seconds) to wake a locked/off screen immediately
-     * when a high-priority incoming help call FCM arrives.
+     * Checks whether the app is allowed to show full-screen incoming call intents over the
+     * lock screen. Always true below Android 14 (API 34); queries NotificationManager on API 34+.
+     */
+    fun canUseFullScreenIntent(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return true
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return true
+        return nm.canUseFullScreenIntent()
+    }
+
+    /**
+     * Acquires a short timed WakeLock (5 seconds default) with FULL_WAKE_LOCK | ACQUIRE_CAUSES_WAKEUP
+     * (falling back cleanly to SCREEN_BRIGHT_WAKE_LOCK / PARTIAL_WAKE_LOCK) so Samsung/Android
+     * screens physically turn ON even when locked and off.
      */
     @Suppress("DEPRECATION")
-    fun acquireShortScreenWakeLock(context: Context, durationMs: Long = 4_500L) {
+    fun acquireShortScreenWakeLock(context: Context, durationMs: Long = 5_000L) {
         val safeDuration = durationMs.coerceIn(3_000L, 5_000L)
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
         try {
-            val flags = PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+            val fullFlags = PowerManager.FULL_WAKE_LOCK or
                 PowerManager.ACQUIRE_CAUSES_WAKEUP or
                 PowerManager.ON_AFTER_RELEASE
-            val wakeLock = pm.newWakeLock(flags, "basira:IncomingCallScreenWake")
+            val wakeLock = pm.newWakeLock(fullFlags, "basira:IncomingCallFullWake")
+            wakeLock.setReferenceCounted(false)
+            wakeLock.acquire(safeDuration)
+            return
+        } catch (e: Exception) {
+            Log.w(TAG, "FULL_WAKE_LOCK fallback: ${e.message}")
+        }
+        try {
+            val brightFlags = PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                PowerManager.ON_AFTER_RELEASE
+            val wakeLock = pm.newWakeLock(brightFlags, "basira:IncomingCallScreenWake")
             wakeLock.setReferenceCounted(false)
             wakeLock.acquire(safeDuration)
         } catch (e: Exception) {
@@ -89,10 +116,14 @@ object IncomingCallNotificationHelper {
      */
     fun markNativeCallEvent(context: Context, requestId: String?, state: String) {
         val cleanReqId = requestId.orEmpty().trim()
-        val cleanState = state.trim().lowercase()
-        if (cleanReqId.isEmpty() || cleanState.isEmpty()) return
+        val normalizedState = when (state.trim().lowercase()) {
+            "accept" -> "accepted"
+            "decline" -> "declined"
+            else -> state.trim().lowercase()
+        }
+        if (cleanReqId.isEmpty() || normalizedState.isEmpty()) return
         try {
-            val value = "$cleanState:${System.currentTimeMillis()}"
+            val value = "$normalizedState:${System.currentTimeMillis()}"
             context.getSharedPreferences(FLUTTER_PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString("$FLUTTER_NATIVE_EVENT_PREFIX$cleanReqId", value)
@@ -121,7 +152,9 @@ object IncomingCallNotificationHelper {
                 return false
             }
             state == "declined" ||
+                state == "decline" ||
                 state == "accepted" ||
+                state == "accept" ||
                 state == "cancelled" ||
                 state == "ended" ||
                 state == "missed" ||
@@ -148,12 +181,25 @@ object IncomingCallNotificationHelper {
         nm.createNotificationChannel(channel)
     }
 
-    @Suppress("DEPRECATION")
     fun ensureCallChannel(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        // Clean up deprecated older channels (v1/v2) so Settings only shows the active v3 channel.
+        for (legacyId in LEGACY_INCOMING_CHANNEL_IDS) {
+            try {
+                if (nm.getNotificationChannel(legacyId) != null) {
+                    nm.deleteNotificationChannel(legacyId)
+                }
+            } catch (_: Exception) {
+            }
+        }
+
         if (nm.getNotificationChannel(CHANNEL_ID) != null) return
 
+        // Reference R.raw.family_alert explicitly so R8 resource shrinking never strips it,
+        // while keeping the upgrade-safe /raw/family_alert URI string on the channel.
+        val alertSoundResId = R.raw.family_alert
         val soundUri = Uri.parse(
             "${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/raw/family_alert",
         )
@@ -165,7 +211,7 @@ object IncomingCallNotificationHelper {
         val channel = NotificationChannel(
             CHANNEL_ID,
             CHANNEL_NAME,
-            NotificationManager.IMPORTANCE_MAX,
+            NotificationManager.IMPORTANCE_HIGH,
         ).apply {
             description = "تنبيهات مكالمات المساعدة العاجلة من دائرة العون العائلي في بصيرة"
             lockscreenVisibility = Notification.VISIBILITY_PUBLIC
@@ -173,8 +219,10 @@ object IncomingCallNotificationHelper {
             vibrationPattern = longArrayOf(0, 600, 350, 600, 350, 600)
             setSound(soundUri, audioAttrs)
             setBypassDnd(true)
+            setShowBadge(true)
         }
         nm.createNotificationChannel(channel)
+        Log.d(TAG, "Created $CHANNEL_ID (IMPORTANCE_HIGH, VISIBILITY_PUBLIC, soundRes=$alertSoundResId)")
     }
 
     fun showIncomingCall(
@@ -212,7 +260,7 @@ object IncomingCallNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        // Accept button («قبول») -> stops ringing, cancels notification & launches MainActivity into Agora call
+        // Accept button («رد») -> stops ringing, cancels notification & launches MainActivity into Agora call
         val acceptIntent = Intent(context, MainActivity::class.java).apply {
             action = ACTION_ACCEPT_CALL
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -246,7 +294,7 @@ object IncomingCallNotificationHelper {
 
         val acceptAction = NotificationCompat.Action.Builder(
             android.R.drawable.ic_menu_call,
-            "قبول",
+            "رد",
             acceptPendingIntent,
         )
             .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_CALL)
@@ -292,6 +340,7 @@ object IncomingCallNotificationHelper {
             Log.d(
                 TAG,
                 "Posted CATEGORY_CALL FullScreenIntent notification id=$notifId " +
+                    "channel=$CHANNEL_ID canUseFsi=${canUseFullScreenIntent(context)} " +
                     "requestId=$requestId caller=$cleanCaller",
             )
         } catch (e: SecurityException) {

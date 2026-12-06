@@ -11,6 +11,7 @@ import '../../../theme/app_theme.dart';
 import '../data/family_formatters.dart';
 import '../data/family_remote_repository.dart';
 import '../data/services/fcm_call_notification_service.dart';
+import '../data/services/incoming_call_bridge.dart';
 import 'incoming_help_request_sheet.dart';
 import 'widgets/family_ui_components.dart';
 import 'widgets/help_call_history_card.dart';
@@ -29,6 +30,8 @@ class FamilyHelperDashboardScreen extends StatefulWidget {
     this.nowOverride,
     this.notificationPermissionChecker,
     this.onEnableNotificationsOverride,
+    this.fullScreenIntentPermissionChecker,
+    this.onOpenFullScreenIntentSettingsOverride,
   });
 
   final String? familyIdOverride;
@@ -42,6 +45,8 @@ class FamilyHelperDashboardScreen extends StatefulWidget {
   final Future<NotificationPermissionState> Function()?
       notificationPermissionChecker;
   final Future<bool> Function()? onEnableNotificationsOverride;
+  final Future<bool> Function()? fullScreenIntentPermissionChecker;
+  final Future<bool> Function()? onOpenFullScreenIntentSettingsOverride;
 
   @override
   State<FamilyHelperDashboardScreen> createState() =>
@@ -64,6 +69,8 @@ class _FamilyHelperDashboardScreenState
   NotificationPermissionState _notificationPermissionState =
       NotificationPermissionState.granted;
   bool _requestingNotificationPermission = false;
+  bool _canUseFullScreenIntent = true;
+  bool _openingFullScreenIntentSettings = false;
   String? _streamFamilyId;
   Timer? _locationFreshnessTimer;
   Stream<List<HelpRequestModel>>? _requestsStream;
@@ -245,6 +252,7 @@ class _FamilyHelperDashboardScreenState
   }
 
   Future<void> _refreshNotificationPermissionState() async {
+    unawaited(_refreshFullScreenIntentPermissionState());
     final nextState = widget.notificationPermissionChecker != null
         ? await widget.notificationPermissionChecker!()
         : await FcmCallNotificationService.instance
@@ -258,9 +266,46 @@ class _FamilyHelperDashboardScreenState
       unawaited(
         FcmCallNotificationService.instance.syncFcmTokenForUser(
           _service.uid!,
+          familyId: _effectiveFamilyId,
           force: true,
         ),
       );
+    }
+  }
+
+  Future<void> _refreshFullScreenIntentPermissionState() async {
+    final nextFullScreenAllowed = widget.fullScreenIntentPermissionChecker !=
+            null
+        ? await widget.fullScreenIntentPermissionChecker!()
+        : await IncomingCallBridge.instance.canUseFullScreenIntent();
+    if (!mounted) return;
+    if (_canUseFullScreenIntent != nextFullScreenAllowed) {
+      setState(() => _canUseFullScreenIntent = nextFullScreenAllowed);
+    }
+  }
+
+  Future<void> _openFullScreenIntentSettings() async {
+    if (_openingFullScreenIntentSettings) return;
+    setState(() => _openingFullScreenIntentSettings = true);
+    try {
+      final opened = widget.onOpenFullScreenIntentSettingsOverride != null
+          ? await widget.onOpenFullScreenIntentSettingsOverride!()
+          : await IncomingCallBridge.instance.openFullScreenIntentSettings();
+      if (!mounted) return;
+      if (opened) {
+        const msg =
+            'فعّل خيار السماح بإشعارات ملء الشاشة ثم عد إلى التطبيق لتصلك المكالمات فوق شاشة القفل فوراً.';
+        _tts.feedback(msg, kind: HapticKind.tap);
+      } else {
+        const msg =
+            'يرجى تفعيل إذن الإشعارات بملء الشاشة من إعدادات التطبيق في الجهاز.';
+        _tts.feedback(msg, kind: HapticKind.warning);
+      }
+      await _refreshFullScreenIntentPermissionState();
+    } finally {
+      if (mounted) {
+        setState(() => _openingFullScreenIntentSettings = false);
+      }
     }
   }
 
@@ -568,6 +613,25 @@ class _FamilyHelperDashboardScreenState
                       onAction: _requestingNotificationPermission
                           ? null
                           : _enableNotifications,
+                    ),
+                  )
+                else
+                  const SizedBox.shrink(),
+
+                if (!_canUseFullScreenIntent)
+                  Padding(
+                    padding: const EdgeInsets.only(top: FamilyDesign.itemGap),
+                    child: PermissionWarningBanner(
+                      icon: Icons.screen_lock_portrait_rounded,
+                      title: 'ظهور المكالمات فوق شاشة القفل غير مفعّل',
+                      subtitle:
+                          'على أندرويد 14 فأحدث، فعّل إذن إشعارات ملء الشاشة لتوقظ مكالمات العون الشاشة المقفلة وتعرض أزرار الرد والرفض فوراً.',
+                      actionLabel: 'تفعيل ظهور المكالمات فوق شاشة القفل',
+                      actionHint:
+                          'يفتح إعدادات أندرويد لتفعيل ظهور مكالمات العون فوق شاشة القفل بنقرة واحدة',
+                      onAction: _openingFullScreenIntentSettings
+                          ? null
+                          : _openFullScreenIntentSettings,
                     ),
                   )
                 else

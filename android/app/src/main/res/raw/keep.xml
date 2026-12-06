@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Preserve raw ringtone and launcher/splash assets referenced by URI/code when R8 resource shrinking runs in Release APKs. -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@raw/family_alert,@drawable/basira_splash_logo,@mipmap/ic_launcher" />
